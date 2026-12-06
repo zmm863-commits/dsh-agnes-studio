@@ -1,5 +1,16 @@
 # 更新日志
 
+## v1.1.1 — 2026-12-06
+
+补齐 v1.1.0 遗漏的 `oh_story_role` 契约适配（issue #4）。v1.1.0 的 npm 包里的
+vendored Oh Story 仍是旧实现，在 DSH 0.2.2 上调用这个工具会直接报错；本版只含
+这一项修复与配套回归测试。
+
+- `oh_story_role` 改按宿主能力分派：有 `startActivation` 走新契约（含预留 childId），
+  老宿主仍走 `start`。
+- 新增 `agent/created` seam：子代理建立后落地 Role 的人设、工具白名单与 Role 标记。
+- `npm test` 增加新/老两条契约断言。
+
 ## v1.1.0 — 2026-12-06
 
 安全与稳定性版本，回应 GitHub 上的 #4/#5/#6/#7/#8。
