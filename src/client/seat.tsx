@@ -17,7 +17,7 @@ import { useState, useEffect, useRef, createElement } from './react-shim.ts'
 
 import { StudioPanel } from './panel.tsx'
 import { hidePanel, isPanelVisible, subscribePanel } from './panel-state.ts'
-import { getPanelSender, setPanelSender, subscribePanelSender } from './panel-bridge.ts'
+import { type PanelSender, getPanelSender, setPanelSender, subscribePanelSender } from './panel-bridge.ts'
 
 /** Props the slot runtime hands to an occupant of `shell.overlay`. */
 export interface SeatProps {
@@ -44,7 +44,11 @@ export function SessionBridge(props: { sendTask?: (text: string) => void }): unk
 
 export function AgnesSeat(props: SeatProps): unknown {
   const [visible, setVisible] = useState(isPanelVisible())
-  const [sendTask, setSendTask] = useState(getPanelSender())
+  // 注意：getPanelSender() 返回的是**函数**（PanelSender）。直接把它传给 useState 时，
+  // React 会把这个函数当成「惰性初始化器」调用一次 —— 于是 sendTask() 被无参调用，
+  // 内部 props.sendTask(undefined) 抛错，整个 AgnesSeat 渲染失败，侧栏入口点了没反应。
+  // 包一层箭头函数，让被保存的是「函数本身」而不是它的调用结果。
+  const [sendTask, setSendTask] = useState<PanelSender | undefined>(() => getPanelSender())
   const containerRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => subscribePanel(() => { setVisible(isPanelVisible()) }), [])

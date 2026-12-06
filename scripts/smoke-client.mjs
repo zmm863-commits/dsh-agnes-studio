@@ -416,7 +416,11 @@ if (entry !== null) {
   check('no legacy "Agnes 创意工作站" UI title left in the client',
     !source.includes('Agnes 创意工作站'))
   check('first-use key guide ships with the panel',
-    source.includes('platform.agnes-ai.cn') && source.includes('agnes-api-key'))
+    source.includes('platform.agnes-ai.cn') && source.includes('AGNES_API_KEY'))
+  // issue #3：凭据 ref 名不允许连字符，带连字符的名字既存不进凭据文件，
+  // 写进去还会让整份 .credentials.yaml 解析抛错。禁止引导文案再给出这种名字。
+  check('key guide never asks for a kebab-case credential ref',
+    !/code', null, '[a-z]+-api-key'/.test(source))
   // The seat owns the ONLY scrim now (the whole overlay lives in the slot tree),
   // so what must not come back is a second, imperatively created backdrop.
   check('no imperative scrim left behind (the seat owns the only backdrop)',

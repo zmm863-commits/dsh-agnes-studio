@@ -73,9 +73,12 @@ export const formControlStyles = `
   background-size: 12px 12px !important;
   cursor: pointer;
 }
+/* <option> 是原生弹层，不继承 select 的背景与颜色，必须显式声明。
+   背景走主题变量：暗色 #151d36、亮色 #ffffff，两种主题都不再出现
+   「文字与背景同色」（issue #2）。 */
 [data-dsh-agnes-studio] select option {
-  background: #1b2132;
-  color: #eef2fa;
+  background: var(--ag-panel-solid, #1b2132);
+  color: var(--ag-text, #eef2fa);
 }
 
 /* ── 5 · 文件选择 ───────────────────────────────────────────────────── */

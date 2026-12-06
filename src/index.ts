@@ -13,6 +13,7 @@ import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-credentials'
 import { handleDramaRoute, rehydrateDramas, resolveDramaMedia, type DramaHost } from './drama-engine.js'
+import { applySameOriginCors, checkOutboundUrl, containedPath, isSafeId, safeBasename } from './http-guard.js'
 import { handleAnchorRoute, rehydrateAnchors, resolveAnchorMedia, type AnchorHost } from './anchor-engine.js'
 import { handleBgVideoRoute, rehydrateBgVideos, type BgVideoHost } from './bgvideo-engine.js'
 import { handleMvRoute, rehydrateMvTasks, type MvHost } from './mv-engine.js'
@@ -32,7 +33,7 @@ import { handleWechatRoute, handleLocalfilesRoute, rehydrateWechat, rehydrateLoc
 import { COVER_STYLES, analyzeNovelFile, buildCoverPrompt } from './cover-engine.js'
 import { handlePromptExpertRoute, generatePromptExpert, EXPERT_TYPES } from './prompt-expert-engine.js'
 import {
-  listDshWorkspaces, detectCreativeProjects, listEntries, readText, writeText, createProject,
+  isAllowedStoryRoot, listDshWorkspaces, detectCreativeProjects, listEntries, readText, writeText, createProject,
 } from './ohstory-fs.js'
 import { ffmpegStatus, dataRoot } from './ffmpeg.js'
 import { statSync, createReadStream, mkdirSync } from 'node:fs'
@@ -69,7 +70,7 @@ const AGNES_STUDIO_GUIDANCE =
   '代理端点自动按模型名路由到对应厂商 API。' +
   '限制：面板为全局浮层，不影响对话框；API Key 由宿主进程读取，浏览器不接触。' +
   `首次使用需要对应厂商的 API Key：Agnes 在 ${AGNES_PLATFORM_URL} 注册；` +
-  '其他厂商各自的 Key 写入 .env（如 DEEPSEEK_API_KEY=sk-...）或 DSH 凭据（如 deepseek-api-key）。' +
+  '其他厂商各自的 Key 写入 .env（如 DEEPSEEK_API_KEY=sk-...）或在 DSH 设置里的模型页填入（同一个名字 DEEPSEEK_API_KEY）。' +
   'Ollama 无需 Key，需本地运行 11434 端口。' +
   '本插件同时附带 Oh Story 的创作技能与工具（原 @oh-story/dsh 不再是独立插件行），共 37 个技能——' +
   '短剧 11 个（short-drama 及其 develop/write/assets/image-prompts/storyboard/video-prompts/produce/edit/review/novel-analyze）、' +
@@ -154,6 +155,29 @@ function optionalService(ctx: Context, name: string): unknown {
 /** 记录每个厂商最近一次解析出来的 KEY（供 vendorFetch 上报冷却）。 */
 const currentKeyByVendor = new Map<string, string>()
 
+/**
+ * 读一条凭据，返回可直接使用的 Key 字符串。
+ *
+ * 两个坑（issue #3）：
+ * ① `credentials.resolve(ref)` 返回的是 `{ value, source }`，**不是字符串**。
+ *    此前写的 `typeof resolved === 'string'` 恒为 false，凭据分支等于死代码，
+ *    用户把 Key 存进凭据也永远读不到。
+ * ② ref 名必须匹配 `/^[A-Za-z_][A-Za-z0-9_]*$/`，连字符不合法。此前拼的
+ *    `agnes-api-key` 不但存不进去，写进 .credentials.yaml 还会让整份文件解析抛错。
+ *    统一改用 `<VENDOR>_API_KEY`：它与环境变量同名，也与 DSH 设置页写凭据时
+ *    用的名字一致（设置页把厂商名大写后接 _API_KEY），一个名字两处通用。
+ */
+async function readCredential(ctx: Context, ref: string): Promise<string | undefined> {
+  try {
+    const hit = (await ctx.credentials.resolve(ref)) as unknown
+    // 旧宿主可能直接返回字符串，先兼容；返回形状变了也在这里兜住。
+    if (typeof hit === 'string' && hit.length > 0) return hit
+    const value = (hit as { value?: unknown } | undefined)?.value
+    if (typeof value === 'string' && value.length > 0) return value
+  } catch { /* 凭据服务没有这个名字，或宿主版本不支持 */ }
+  return undefined
+}
+
 async function resolveApiKeyForVendor(ctx: Context, vendor: string, modelId = ''): Promise<string> {
   // 池子里有多把 KEY 时优先轮换（限流按账号算，多账号 ≈ 多倍并发）。
   try {
@@ -174,10 +198,7 @@ async function resolveApiKeyForVendor(ctx: Context, vendor: string, modelId = ''
       loadModelConfig(),
       vendor,
       modelId,
-      async (key) => {
-        const value = await ctx.credentials.resolve(key)
-        return typeof value === 'string' && value.length > 0 ? value : undefined
-      },
+      async (key) => readCredential(ctx, key),
     )
     return resolved.key
   } catch (error) {
@@ -186,18 +207,14 @@ async function resolveApiKeyForVendor(ctx: Context, vendor: string, modelId = ''
     // 配置读取/解析出问题不该挡住后面凭据与环境变量的正常路径
   }
 
-  // 1. Try vendor-specific credential
-  const credentialKey = `${vendor}-api-key`
-  try {
-    const resolved = await ctx.credentials.resolve(credentialKey)
-    if (resolved && typeof resolved === 'string' && resolved.length > 0) {
-      return resolved
-    }
-  } catch { /* credentials service may not have the key */ }
-
-  // 2. Try vendor-specific env variable
+  // 1. 厂商自己的凭据（名字与下面的环境变量同名，见 readCredential 注释）
   const envKey = `${vendor.toUpperCase()}_API_KEY`
-  if (process.env[envKey]) return process.env[envKey]!
+  const fromCredential = await readCredential(ctx, envKey)
+  if (fromCredential !== undefined) return fromCredential
+
+  // 2. 厂商自己的环境变量（.env 由 loadLayeredEnv 落进 process.env）
+  const ambient = process.env[envKey]
+  if (ambient !== undefined && ambient.length > 0) return ambient
 
   // NOTE: there is deliberately NO cross-vendor fallback to the Agnes key.
   // Each vendor has its own endpoint, so sending the Agnes key to DeepSeek/Qwen
@@ -205,7 +222,7 @@ async function resolveApiKeyForVendor(ctx: Context, vendor: string, modelId = ''
   // the exact key name the user must configure.
 
   throw new Error(
-    `${vendor} API Key 未配置：请在本机 .env 写入 ${envKey}=... 或在 DSH 凭据(credentials)中新增 ${credentialKey}。` +
+    `${vendor} API Key 未配置：请在 DSH 设置里的模型页填入 ${envKey}，或在本机 .env 写入 ${envKey}=...。` +
     (vendor === 'agnes' ? ` Agnes Key 也可在 ${AGNES_PLATFORM_URL} 注册获取。` : ''),
   )
 }
@@ -222,23 +239,23 @@ async function getKeyStatus(ctx: Context): Promise<Record<string, { configured: 
       status[vendor] = { configured: true, source: 'built-in', envKey: '', credentialKey: '' }
       continue
     }
-    // Check vendor-specific credential
-    try {
-      const resolved = await ctx.credentials.resolve(`${vendor}-api-key`)
-      if (resolved && typeof resolved === 'string' && resolved.length > 0) {
-        status[vendor] = { configured: true, source: 'credentials', envKey: `${vendor.toUpperCase()}_API_KEY`, credentialKey: `${vendor}-api-key` }
-        continue
-      }
-    } catch { /* ignore */ }
+    // 凭据与环境变量同名：设置页存的名字就是读的名字（issue #3）
+    const envKey = `${vendor.toUpperCase()}_API_KEY`
+    const fromCredential = await readCredential(ctx, envKey)
+    if (fromCredential !== undefined) {
+      status[vendor] = { configured: true, source: 'credentials', envKey, credentialKey: envKey }
+      continue
+    }
     // Check vendor-specific env
-    if (process.env[`${vendor.toUpperCase()}_API_KEY`]) {
-      status[vendor] = { configured: true, source: 'env', envKey: `${vendor.toUpperCase()}_API_KEY`, credentialKey: `${vendor}-api-key` }
+    const ambient = process.env[envKey]
+    if (ambient !== undefined && ambient.length > 0) {
+      status[vendor] = { configured: true, source: 'env', envKey, credentialKey: envKey }
       continue
     }
     // A vendor is configured ONLY by its own credential/env. Having an Agnes
     // key does not make DeepSeek usable — report it as unconfigured so the
     // panel tells the truth.
-    status[vendor] = { configured: false, source: null, envKey: `${vendor.toUpperCase()}_API_KEY`, credentialKey: `${vendor}-api-key` }
+    status[vendor] = { configured: false, source: null, envKey, credentialKey: envKey }
   }
   return status
 }
@@ -460,6 +477,10 @@ function serveMediaFile(req: IncomingMessage, res: ServerResponse, file: string)
  * Mount the multi-vendor API proxy routes and agent announcement.
  */
 export function apply(ctx: Context): void {
+  // 本服务对外宣称的地址，用来判定「同源」。取不到就退回 localhost 判定。
+  let selfOrigin = ''
+  try { selfOrigin = String(ctx.webServer.getOrigin() || '') } catch { selfOrigin = '' }
+
   // ── Restore drama tasks from disk ───────────────────────────────
   rehydrateDramas()
   rehydrateAnchors()
@@ -482,10 +503,29 @@ export function apply(ctx: Context): void {
         // 因此这两个引擎必须收到「含 query」的路径（pathname 会丢掉它）。
         const pathWithQuery = reqUrl.pathname + reqUrl.search
 
-        // CORS headers for browser fetch
-        res.setHeader('Access-Control-Allow-Origin', '*')
-        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
+        // CORS：只对同源页面放行（此前是 *，等于把本地接口对任意网页公开）
+        const hostHeader = typeof req.headers.host === 'string' ? req.headers.host : ''
+        const corsOk = applySameOriginCors({
+          origin: typeof req.headers.origin === 'string' ? req.headers.origin : undefined,
+          host: hostHeader,
+          'x-forwarded-proto': typeof req.headers['x-forwarded-proto'] === 'string' ? req.headers['x-forwarded-proto'] : undefined,
+        }, res)
+        if (!corsOk) {
+          textResponse(res, 403, 'cross-origin request rejected')
+          return
+        }
+        // DNS rebinding 防护：攻击者可以让自己的域名解析到 127.0.0.1，
+        // 此时 Origin 与 Host 都是它自己的域名，同源检查会通过。
+        // 所以还要求 Host 的主机名是本机回环，或与本服务宣称的地址一致。
+        if (hostHeader !== '') {
+          const hostName = hostHeader.replace(/:\d+$/, '').toLowerCase()
+          const selfHost = (() => { try { return new URL(selfOrigin).hostname.toLowerCase() } catch { return '' } })()
+          const loopback = hostName === '127.0.0.1' || hostName === 'localhost' || hostName === '[::1]' || hostName === '::1'
+          if (!loopback && hostName !== selfHost) {
+            textResponse(res, 403, 'unexpected host header')
+            return
+          }
+        }
 
         if (method === 'OPTIONS') {
           res.writeHead(204)
@@ -631,10 +671,7 @@ export function apply(ctx: Context): void {
         if (path === '/agnes-studio/api/model-config' && method === 'GET') {
           try {
             const config = loadModelConfig()
-            const credentialResolver = async (key: string): Promise<string | undefined> => {
-              const value = await ctx.credentials.resolve(key)
-              return typeof value === 'string' && value.length > 0 ? value : undefined
-            }
+            const credentialResolver = async (key: string): Promise<string | undefined> => readCredential(ctx, key)
             const vendors = await describeVendors(config, credentialResolver)
 
             // DSH 自己配置好的厂商与模型：只读展示，让用户知道"这里还有一份"，
@@ -845,7 +882,12 @@ export function apply(ctx: Context): void {
             const vendor = parsed.vendor || customModel?.vendor || getVendorFromModel(modelId)
             const apiKey = await resolveApiKeyForVendor(ctx, vendor, modelId)
             // 自定义模型自带端点；否则用厂商配置（用户覆盖优先），最后才是调用方显式指定的 URL
-            const baseUrl = customModel?.baseUrl ?? customUrl ?? vendorBaseUrl(config, vendor)
+            // 安全：忽略调用方传来的 baseUrl —— 否则本机任意网页都能让这里把真实
+            // API Key 以 Bearer 形式发到自己控制的地址。端点只由服务端配置决定。
+            if (customUrl !== undefined && String(customUrl) !== String(vendorBaseUrl(config, vendor))) {
+              return textResponse(res, 400, '自定义 baseUrl 已禁用；请在插件设置里配置厂商端点')
+            }
+            const baseUrl = customModel?.baseUrl ?? vendorBaseUrl(config, vendor)
 
             // Join without duplicating the version segment (see buildUpstreamUrl)
             const url = buildUpstreamUrl(baseUrl, endpoint)
@@ -951,13 +993,14 @@ export function apply(ctx: Context): void {
                   timeoutMs: opts.timeoutMs || 120_000,
                 })
               },
-              resolveCredential: async (name, envName) => {
-                try {
-                  const v = await ctx.credentials.resolve(name)
-                  if (v && typeof v === 'string' && v.length > 0) return v
-                } catch { /* fall through */ }
-                if (process.env[envName]) return process.env[envName]!
-                throw new Error(`未配置 ${envName}（凭据 ${name}）。`)
+              resolveCredential: async (_name, envName) => {
+                // `_name` 是宿主接口带来的连字符标签，凭据服务不认；
+                // `envName` 才是合法 ref（同时也是 .env 里的变量名）。
+                const fromCredential = await readCredential(ctx, envName)
+                if (fromCredential !== undefined) return fromCredential
+                const ambient = process.env[envName]
+                if (ambient !== undefined && ambient.length > 0) return ambient
+                throw new Error(`未配置 ${envName}：请在 DSH 设置里的模型页填入，或在本机 .env 写入 ${envName}=...。`)
               },
             }
             const result = await handleDramaRoute(method, path, body, dramaHost)
@@ -977,12 +1020,11 @@ export function apply(ctx: Context): void {
             const body = method === 'POST' ? JSON.parse(await readBody(req)) : {}
             const anchorHost: AnchorHost = {
               resolveTtsKey: async () => {
-                try {
-                  const v = await ctx.credentials.resolve('mimo-api-key')
-                  if (v && typeof v === 'string' && v.length > 0) return v
-                } catch { /* fall through */ }
-                if (process.env.MIMO_API_KEY) return process.env.MIMO_API_KEY
-                throw new Error('未配置 TTS 配音 Key：请在本机 .env 写入 MIMO_API_KEY=... 或在 DSH 凭据中新增 mimo-api-key。')
+                const fromCredential = await readCredential(ctx, 'MIMO_API_KEY')
+                if (fromCredential !== undefined) return fromCredential
+                const ambient = process.env.MIMO_API_KEY
+                if (ambient !== undefined && ambient.length > 0) return ambient
+                throw new Error('未配置 TTS 配音 Key：请在 DSH 设置里的模型页填入 MIMO_API_KEY，或在本机 .env 写入 MIMO_API_KEY=...。')
               },
               call: async (vendor, endpoint, opts = {}) => {
                 const apiKey = await resolveApiKeyForVendor(ctx, vendor)
@@ -1152,11 +1194,16 @@ export function apply(ctx: Context): void {
           const rest = path.slice('/agnes-studio/api/media/'.length)
           const parts = rest.split('/').map(decodeURIComponent)
 
+          // 安全：id 与文件名都先校验，否则 ../../ 能穿越读任意二进制文件
           let file: string | null = null
           if (parts[0] === 'anchor' && parts.length >= 3) {
-            file = resolveAnchorMedia(parts[1], parts.slice(2).join('/'))
+            const id = parts[1]
+            const name = parts.slice(2).join('/')
+            file = isSafeId(id) && name === safeBasename(name) ? resolveAnchorMedia(id, name) : null
           } else if (parts.length >= 2) {
-            file = resolveDramaMedia(parts[0], parts.slice(1).join('/'))
+            const id = parts[0]
+            const name = parts.slice(1).join('/')
+            file = isSafeId(id) && name === safeBasename(name) ? resolveDramaMedia(id, name) : null
           }
 
           if (!file) {
@@ -1730,6 +1777,14 @@ export function apply(ctx: Context): void {
             const sub = path.slice('/agnes-studio/api/ohstory'.length).replace(/^\//, '')
             const q = new URL(req.url ?? '/', 'http://dsh.invalid')
             const root = q.searchParams.get('root') ?? ''
+            const guardRoot = (candidate: string): string | null => {
+              if (candidate === '') return null
+              const verdict = isAllowedStoryRoot(candidate)
+              return verdict.ok ? candidate : null
+            }
+            const rejected = (): void => {
+              jsonResponse(res, 403, { error: 'root 不在允许范围（仅 $HOME 与 $DSH_HOME 之下）' })
+            }
 
             if (method === 'GET' && sub === 'workspaces') {
               jsonResponse(res, 200, { workspaces: listDshWorkspaces(process.env.DSH_HOME) })
@@ -1737,30 +1792,37 @@ export function apply(ctx: Context): void {
             }
             if (method === 'GET' && sub === 'projects') {
               if (root === '') { jsonResponse(res, 400, { error: '缺少 root' }); return }
+              if (!guardRoot(root)) { rejected(); return }
               jsonResponse(res, 200, { projects: detectCreativeProjects(root) })
               return
             }
             if (method === 'GET' && sub === 'list') {
               if (root === '') { jsonResponse(res, 400, { error: '缺少 root' }); return }
+              if (!guardRoot(root)) { rejected(); return }
               jsonResponse(res, 200, { entries: listEntries(root, q.searchParams.get('rel') ?? '') })
               return
             }
             if (method === 'GET' && sub === 'file') {
               if (root === '') { jsonResponse(res, 400, { error: '缺少 root' }); return }
+              if (!guardRoot(root)) { rejected(); return }
               const rel = q.searchParams.get('rel') ?? ''
               jsonResponse(res, 200, { rel, ...readText(root, rel) })
               return
             }
             if (method === 'POST' && sub === 'file') {
               const body = JSON.parse(await readBody(req))
-              const bytes = writeText(String(body?.root ?? ''), String(body?.rel ?? ''), String(body?.content ?? ''))
+              const writeRoot = String(body?.root ?? '')
+              if (writeRoot === '' || !guardRoot(writeRoot)) { rejected(); return }
+              const bytes = writeText(writeRoot, String(body?.rel ?? ''), String(body?.content ?? ''))
               jsonResponse(res, 200, { ok: true, bytes })
               return
             }
             if (method === 'POST' && sub === 'project') {
               const body = JSON.parse(await readBody(req))
               const kind = body?.kind === 'short' ? 'short' : 'long'
-              const dir = createProject(String(body?.root ?? ''), kind, String(body?.name ?? ''))
+              const projectRoot = String(body?.root ?? '')
+              if (projectRoot === '' || !guardRoot(projectRoot)) { rejected(); return }
+              const dir = createProject(projectRoot, kind, String(body?.name ?? ''))
               jsonResponse(res, 200, { ok: true, dir })
               return
             }

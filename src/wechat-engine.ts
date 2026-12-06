@@ -4,6 +4,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { containedPath, safeBasename } from './http-guard.js'
 import { mkdirSync, readFileSync, writeFileSync, readdirSync, existsSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { dataRoot } from './ffmpeg.js'
@@ -297,21 +298,27 @@ export async function handleLocalfilesRoute(
   // POST /upload - 上传文件
   if (method === 'POST' && sub === 'upload') {
     const { filename, content } = body as { filename: string; content: string }
-    if (!filename) {
-      return { status: 400, data: { error: '缺少 filename' } }
+    const name = safeBasename(filename)
+    if (!name) {
+      // 安全：此前 filename 未净化，\..\..\ 可写出任意文本文件
+      return { status: 400, data: { error: 'filename 只能是纯文件名（不能含路径分隔符或 ..）' } }
     }
     mkdirSync(LOCALFILES_DIR, { recursive: true })
+    const target = containedPath(LOCALFILES_DIR, name)
+    if (!target) return { status: 400, data: { error: 'filename 越界' } }
     try {
-      writeFileSync(join(LOCALFILES_DIR, filename), content, 'utf8')
+      writeFileSync(target, content, 'utf8')
     } catch {}
-    return { status: 200, data: { success: true, filename } }
+    return { status: 200, data: { success: true, filename: name } }
   }
 
   // GET /file/:name - 下载文件
   if (method === 'GET' && sub.startsWith('file/')) {
-    const name = sub.slice('file/'.length)
+    const name = safeBasename(sub.slice('file/'.length))
+    const target = name ? containedPath(LOCALFILES_DIR, name) : null
+    if (!name || !target) return { status: 400, data: { error: '非法文件名' } }
     try {
-      const content = readFileSync(join(LOCALFILES_DIR, name), 'utf8')
+      const content = readFileSync(target, 'utf8')
       return { status: 200, data: { success: true, name, content } }
     } catch {
       return { status: 404, data: { error: '文件不存在' } }
@@ -320,10 +327,12 @@ export async function handleLocalfilesRoute(
 
   // DELETE /file/:name - 删除文件
   if (method === 'DELETE' && sub.startsWith('file/')) {
-    const name = sub.slice('file/'.length)
+    const name = safeBasename(sub.slice('file/'.length))
+    const target = name ? containedPath(LOCALFILES_DIR, name) : null
+    if (!name || !target) return { status: 400, data: { error: '非法文件名' } }
     try {
       const fs = await import('node:fs')
-      fs.unlinkSync(join(LOCALFILES_DIR, name))
+      fs.unlinkSync(target)
       return { status: 200, data: { success: true } }
     } catch {
       return { status: 404, data: { error: '文件不存在' } }

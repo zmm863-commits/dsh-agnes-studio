@@ -161,21 +161,44 @@ export function apply(ctx: ClientContext): void {
   }
   const unsubscribeEntry = subscribePanel(syncEntryActive)
 
+  /**
+   * 侧边栏容器：不依赖 DSH 的私有 class 名。
+   *
+   * 旧实现只认 '[class*="sidebarCol"]'，DSH 一改样式入口就消失（issue #7 P1-4）。
+   * 现在按「语义」找：先试 data-pane / 常见 class，再退回到「新建会话按钮的祖先」。
+   */
   function sidebarRoot(): HTMLElement | undefined {
-    const column = document.querySelector<HTMLElement>('[data-pane="sidebar"], [class*="sidebarCol"]')
-    if (column === null) return undefined
-    const logoOwner = column.querySelector<HTMLElement>('[class*="logoRow"]')?.parentElement
-    return logoOwner ?? (column.firstElementChild as HTMLElement | undefined)
+    const direct = document.querySelector<HTMLElement>(
+      '[data-pane="sidebar"], [class*="sidebarCol"], [class*="sidebar"], aside[class*="col"]',
+    )
+    if (direct !== null) {
+      const logoOwner = direct.querySelector<HTMLElement>('[class*="logoRow"]')?.parentElement
+      const found = logoOwner ?? (direct.firstElementChild as HTMLElement | undefined)
+      if (found) return found
+    }
+    // 语义兜底：任何写着「New Session / 新建会话」的按钮，向上找到它的列容器
+    const label = /new\s*session|新建会话|新建对话/i
+    const buttons = Array.from(document.querySelectorAll<HTMLElement>('button'))
+    for (const button of buttons) {
+      if (!label.test(button.textContent ?? '')) continue
+      let node: HTMLElement | null = button.parentElement
+      for (let depth = 0; node !== null && depth < 4; depth += 1) {
+        // 列容器：至少有 2 个子节点，且宽度够（排除按钮自身的包装层）
+        if (node.children.length >= 2 && node.getBoundingClientRect().width >= 140) return node
+        node = node.parentElement
+      }
+    }
+    return undefined
   }
 
   function anchorRow(root: HTMLElement): HTMLElement | undefined {
-    const nested = root.querySelector<HTMLButtonElement>('button[class*="newSession"]')
-    if (nested !== null) {
-      const row = nested.closest<HTMLElement>('[class*="logoRow"]')
-      if (row !== null && row.parentElement === root) return row
-      return nested
+    const nested = root.querySelector<HTMLElement>('button[class*="newSession"], button[class*="logoRow"]')
+    if (nested !== null) return nested.closest<HTMLElement>('[class*="logoRow"]') ?? nested
+    const label = /new\s*session|新建会话|新建对话/i
+    for (const button of Array.from(root.querySelectorAll<HTMLElement>('button'))) {
+      if (label.test(button.textContent ?? '')) return button.closest<HTMLElement>('[class*="logoRow"]') ?? button
     }
-    for (const child of root.children) {
+    for (const child of Array.from(root.children)) {
       if (child.tagName === 'BUTTON') return child as HTMLElement
     }
     return undefined

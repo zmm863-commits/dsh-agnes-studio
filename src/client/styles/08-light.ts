@@ -406,4 +406,16 @@ export const LIGHT_CSS = `/* ═════════════════
   border-color: var(--ag-accent);
   box-shadow: var(--ag-glow-accent);
 }
+
+/* ── 原生下拉弹层：亮色主题显式对齐（issue #2）─────────────────────────
+   <option> 不继承容器样式，浏览器按 color-scheme + 显式 background/color 画。
+   亮色下必须给白底深字，否则继承暗色兜底 → 深字压深底，展开项不可读。
+   两条都要：color-scheme 管浏览器自绘的其它原生控件，background/color 管
+   option 本体；缺任一条在部分浏览器上仍会漏。 */
+[data-ag-theme="light"][data-dsh-agnes-studio] select option {
+  background: #ffffff !important;
+  color: #0c1a33 !important;
+}
+[data-dsh-agnes-studio] { color-scheme: light; }
+[data-ag-theme="dark"][data-dsh-agnes-studio] { color-scheme: dark; }
 `

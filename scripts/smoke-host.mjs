@@ -112,7 +112,15 @@ const ctx = {
       return d
     },
   },
-  credentials: { resolve: async () => 'test-key' },
+  // 真实凭据服务的 resolve() 返回 { value, source }，不是裸字符串。
+  // 桩必须与真实形状一致，否则「凭据分支永远读不到」这类 bug 测不出来（issue #3）。
+  credentials: {
+    requested: [],
+    async resolve(ref) {
+      this.requested.push(ref)
+      return { value: 'test-key', source: 'file' }
+    },
+  },
   effect(fn) {
     const dispose = fn()
     return () => { if (typeof dispose === 'function') dispose() }
@@ -171,6 +179,11 @@ if (typeof route?.handler === 'function') {
     check('GET /status answers 200', res1.status === 200, `got ${res1.status}`)
     check('status reports the configured key', payload.configured === true, JSON.stringify(payload))
     check('status never echoes the key', !String(res1.body ?? '').includes('test-key'))
+    // issue #3：凭据 ref 名必须合法（不允许连字符），且与设置页写入的名字一致。
+    check('credential ref is env-style (no kebab-case)',
+      ctx.credentials.requested.length > 0
+      && ctx.credentials.requested.every((ref) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(ref)),
+      JSON.stringify(ctx.credentials.requested))
     check('status carries the registration URL',
       String(payload.platformUrl ?? '').startsWith('https://platform.agnes-ai.cn'), String(payload.platformUrl))
   } catch (error) {

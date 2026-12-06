@@ -1,5 +1,33 @@
 # 更新日志
 
+## v1.1.0 — 2026-12-06
+
+安全与稳定性版本，回应 GitHub 上的 #5/#6/#7/#8。
+
+### 修复
+- **面板点不开（#8）**：好友面板入口的 `useState(getPanelSender())` 把「发送函数」当初始值传，
+  React 会把它当惰性初始化器零参调用 → `sendIntoSession(undefined)` 里 `text.trim()` 抛错 →
+  整个 `AgnesSeat` 渲染失败。改为 `useState<PanelSender | undefined>(() => getPanelSender())`。
+- **侧边栏入口依赖私有 class（#7 P1-4）**：改为语义优先查找（`data-pane` → 常见 class →
+  「新建会话」按钮的祖先容器），DSH 换样式不再让入口消失。
+- TTS 凭据引用统一为 `MIMO_API_KEY`（与设置页、环境变量同名，见 #3）。
+
+### 安全加固（#6）
+- **代理接口不再接受调用方自定义 `baseUrl`**：此前本机任意网页可让代理把真正的 API Key
+  以 `Authorization: Bearer` 发往自己的地址。端点只由服务端配置决定。
+- **CORS 改为同源校验**：`Access-Control-Allow-Origin: *` → 仅当 `Origin` 与请求自身
+  `Host`（或 `webServer.getOrigin()`）一致时回显，其余请求 403。
+- **DNS rebinding 防护**：额外要求 `Host` 的主机名是回环地址或与本服务宣称地址一致，
+  否则 403（Origin 检查挡不住「攻击者域名解析到 127.0.0.1」）。
+- **路径穿越**：`localfiles` 的 `filename` 只接受纯文件名并做包含校验；
+  `media/anchor/:id/:file` 与 `media/:id/:file` 先校验 id 形状与文件名；
+  `ohstory` 的 `root` 限定在 `$HOME` 与 `$DSH_HOME` 之下，并显式挡掉系统目录。
+- **SSRF**：口播/短剧素材下载只允许 http(s) 且拒绝本机、内网、链路本地与云元数据地址。
+
+### 其他
+- `engines.dsh` 补上 `: >=0.2.0-rc.1 <0.3.0-0`（此前缺失，装到不兼容版本才会报错）。
+- 开发依赖补 `@deepseek-ai/schemastery`（vendored oh-story 需要），`npm test` 全绿。
+
 ## v1.0.1 — 2026-11-27
 
 ### 修复

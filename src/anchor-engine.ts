@@ -13,6 +13,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { checkOutboundUrl } from './http-guard.js'
 import { writeFileSync, existsSync, statSync, readFileSync, readdirSync } from 'node:fs'
 import { join, basename, resolve } from 'node:path'
 import { modelFor } from './model-defaults.js'
@@ -244,7 +245,10 @@ async function materialize(
       writeFileSync(file, readFileSync(source))
       return { ok: true, file }
     }
-    const r = await fetch(input.value)
+    // 安全：此前接受任意 http(s) URL，可被用来打本机/内网/云元数据（SSRF）
+    const guarded = checkOutboundUrl(input.value)
+    if (!guarded.ok) return { ok: false, error: `素材地址被拒绝：${guarded.reason}` }
+    const r = await fetch(guarded.url)
     if (!r.ok) return { ok: false, error: `下载素材失败 HTTP ${r.status}` }
     const buf = Buffer.from(await r.arrayBuffer())
     const lower = input.value.toLowerCase()

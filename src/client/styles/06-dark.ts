@@ -419,9 +419,12 @@ export const DARK_CSS = `/* ═════════════════�
   box-shadow: 0 0 0 3px rgba(124, 92, 255, 0.22) !important;
 }
 
+/* 原生下拉弹层（<option>）不继承容器背景色，必须显式给。
+   这里用主题变量兜底而不是写死 #16161f —— 写死深色会让亮色主题下
+   深字压深底（issue #2，对比度 1.036:1）。 */
 [data-dsh-agnes-studio] select option {
-  background: #16161f;
-  color: var(--ag-text);
+  background: var(--ag-panel-solid, #16161f);
+  color: var(--ag-text, #eef2fa);
 }
 
 [data-dsh-agnes-studio] input[type="checkbox"] {

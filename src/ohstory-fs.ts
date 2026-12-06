@@ -99,6 +99,27 @@ export function listDshWorkspaces(dshHome: string | undefined): DshWorkspace[] {
  * @returns 绝对路径。
  * @throws 当路径逃出 root 时抛错（消息面向用户）。
  */
+/**
+ * 创作台 root 的白名单校验（安全加固）。
+ *
+ * 这些接口能读写文本文件，而 root 由调用方给定——此前可传 /etc、/proc 等任意路径。
+ * 现在只接受落在 $HOME 或 $DSH_HOME 之下的目录，并显式挡掉系统目录。
+ */
+export function isAllowedStoryRoot(root: string): { ok: true } | { ok: false; reason: string } {
+  const target = resolve(String(root || ''))
+  if (!target || target === '/') return { ok: false, reason: 'root 不能是文件系统根目录' }
+  const home = resolve(process.env.HOME || '/root')
+  const dshHome = resolve(process.env.DSH_HOME || home)
+  const prefixes = [home, dshHome]
+  const inside = prefixes.some((base) => target === base || target.startsWith(base + sep))
+  if (!inside) return { ok: false, reason: `root 必须位于 ${home} 或 ${dshHome} 之下` }
+  const blocked = ['/etc', '/proc', '/sys', '/dev', '/boot', '/bin', '/sbin', '/usr', '/var/lib']
+  if (blocked.some((b) => target === b || target.startsWith(b + '/'))) {
+    return { ok: false, reason: 'root 指向系统目录，已拒绝' }
+  }
+  return { ok: true }
+}
+
 export function safeJoin(root: string, rel: string): string {
   const base = resolve(root)
   const target = resolve(base, rel === '' || rel === '.' ? '.' : rel)

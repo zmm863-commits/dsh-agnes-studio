@@ -122,7 +122,7 @@ vendor/oh-story/    ← 上游 ~23MB 原样存放（index.js/client.js/四套技
 |---|---|---|
 | **ffmpeg + ffprobe** | 视频拼接、字幕烧录、音画合成 | 面板顶部提示安装方法；可设 `AGNES_FFMPEG` 指定路径 |
 | **中文字体** | 烧录中文字幕 | 明确报错（不会静默输出豆腐块）；可设 `AGNES_SUBTITLE_FONT` |
-| **MIMO_API_KEY** | 口播 TTS 配音 | 口播页提示配置（`mimo-api-key` 凭据或环境变量） |
+| **MIMO_API_KEY** | 口播 TTS 配音 | 口播页提示配置（凭据 `MIMO_API_KEY` 或同名环境变量） |
 
 安装 ffmpeg：
 ```bash
@@ -162,8 +162,9 @@ npm install dsh-agnes-studio
 3. 填到本机（任选一种）：
    - 在 DSH 主目录的 `.env` 写入 `AGNES_API_KEY=sk-...`（主目录即 `echo $DSH_HOME`，默认 `~/.dsh`）
    - 或设为同名系统环境变量 `AGNES_API_KEY`（已存在的环境变量优先，`.env` 不会覆盖它）
+   - 或写进 DSH 凭据文件 `.credentials.yaml`，ref 名同样用 `AGNES_API_KEY`
 
-> 不要去「设置 → 模型 → 凭据」里新增 `agnes-api-key`：凭据 ref 名不允许连字符，这个名字存不进去。Key 只在 DSH 启动时读取一次，改完需完全重启 DSH 进程。
+> 名字必须是 `AGNES_API_KEY` 这种**下划线**形态。DSH 凭据的 ref 只接受 `[A-Za-z_][A-Za-z0-9_]*`，带连字符的名字（如 `agnes-api-key`）不但存不进去，写进 `.credentials.yaml` 还会让整份文件解析失败，连带影响其它插件。环境变量只在 DSH 启动时读取一次，改完需完全重启 DSH 进程。
 
 面板首屏会显示同样的指引；Key 只由宿主进程读取，浏览器不会接触。
 

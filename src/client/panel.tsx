@@ -74,8 +74,9 @@ type TabType =
 
 /** True when an error message means "no/invalid API key" rather than a build error. */
 function looksLikeKeyProblem(message: string): boolean {
+  // 只认宿主现在真正会给出的措辞：`未配置` / 401。以前靠 `agnes-api-key`
+  // 这个连字符 ref 名判断，宿主改成 `AGNES_API_KEY` 后那条永远匹配不上（issue #3）。
   return message.includes('未配置')
-    || message.includes('agnes-api-key')
     || /\b401\b/.test(message)
     || /invalid api key|api key is invalid|unauthorized|no api key/i.test(message)
 }
