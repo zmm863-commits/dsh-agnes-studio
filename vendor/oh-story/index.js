@@ -541,6 +541,23 @@ function roleFromLabel(label) {
   return OH_STORY_ROLE_NAMES.find((role) => role === name2);
 }
 var roleSessions = /* @__PURE__ */ new WeakMap();
+
+/**
+ * 新契约（DSH 0.2.2+）下的「人设 / 工具白名单」交接表。
+ *
+ * 0.2.2 起 `subagents.start` 被移除，`SubagentStartRequest` 也不再有
+ * `persona` / `toolFilter` 两个字段，子代理由 `startActivation` 建立。
+ * 于是 Role 的人设与工具白名单只能在**子代理建立之后、首个请求组装之前**
+ * 由我们自己落地 —— 交接键用预留的 childId，等 `agent/created` 到达时消费。
+ */
+var pendingRoleOverrides = /* @__PURE__ */ new Map();
+function takeRoleOverride(sessionId) {
+  if (sessionId === void 0) return void 0;
+  const pending = pendingRoleOverrides.get(sessionId);
+  if (pending === void 0) return void 0;
+  pendingRoleOverrides.delete(sessionId);
+  return pending;
+}
 function observeOhStoryRoleDescriptor(session, event) {
   if (event.type !== "subagent/descriptor" || roleSessions.has(session)) return;
   const role = roleFromLabel(event.data.label);
@@ -899,6 +916,40 @@ async function createOhStoryRoleTool(subagents) {
       const allowed = roleToolFilter(args.role).allow.filter((name2) => exec.agent?.ctx.tools.get(name2, exec.agent) !== void 0);
       const runtime = subagents ?? exec.agent.ctx.get("subagents");
       if (runtime === void 0) throw new Error("oh_story_role requires the DSH subagent runtime.");
+      // 新契约（DSH 0.2.2+）：startActivation 承接全部子代理，start 已不存在。
+      if (typeof runtime.startActivation === "function") {
+        const childId = globalThis.crypto.randomUUID();
+        pendingRoleOverrides.set(childId, { role: args.role, persona, toolFilter: { allow: allowed } });
+        let activation;
+        try {
+          activation = await runtime.startActivation({
+            provider: "spawn",
+            // DSH 把这个 label 持久化进子代理描述符，native hooks 据此反推 Role
+            label: ohStoryRoleLabel(args.role),
+            childId,
+            prompt: [{ type: "text", text: args.prompt }],
+            parent: exec.agent,
+            signal: exec.signal,
+            delivery: "parent"
+          });
+        } catch (error) {
+          pendingRoleOverrides.delete(childId);
+          throw error;
+        }
+        try {
+          const result = await activation.result;
+          if (result.stopReason !== "completed") {
+            throw new Error(`Oh Story Role ${args.role} ended with ${result.stopReason}${result.diagnostic === void 0 ? "" : `: ${result.diagnostic}`}`);
+          }
+          return {
+            role: args.role,
+            runId: String(activation.childId),
+            content: result.output
+          };
+        } finally {
+          await activation.dispose();
+        }
+      }
       const run = await runtime.start("spawn", {
         // DSH persists this label in the child's subagent/descriptor; the
         // native hooks read the Role back from it before the child's first tool call.
@@ -949,6 +1000,32 @@ async function registerOhStoryRoleTool(context) {
     if (name2 === "spawn") unmount();
   });
   if (context.subagents.getProvider("spawn") !== void 0) mount();
+
+  // 新契约（DSH 0.2.2+）的 seam：start 请求已不接受 persona / toolFilter，
+  // 子代理建立后由这里把人设、工具白名单与 Role 标记落地。
+  // 该事件是 serial 派发（监听器抛错会让子代理创建失败），所以整体 try/catch 吞掉。
+  context.on("agent/created", (payload) => {
+    try {
+      const agent = payload?.agent;
+      if (agent === void 0) return;
+      const pending = takeRoleOverride(agent.session?.id ?? agent.id);
+      if (pending === void 0) return;
+      const agentCtx = agent.ctx;
+      if (agentCtx !== void 0 && pending.persona !== void 0) {
+        agentCtx.systemPrompt.section({
+          name: "deployment:persona-prefix",
+          order: agentCtx.systemPrompt.getSectionOrder("DEPLOYMENT_PERSONA_PREFIX"),
+          text: pending.persona
+        });
+      }
+      if (agentCtx !== void 0 && pending.toolFilter !== void 0) {
+        agentCtx.tools.restrict(pending.toolFilter);
+      }
+      if (agent.session !== void 0) markOhStoryRoleSession(agent.session, pending.role);
+    } catch {
+      // 子代理已经建立成功；人设落地失败只影响该 Role 的附加约束，不该让创建失败
+    }
+  });
 }
 
 // src/production-tool.ts

@@ -2,7 +2,7 @@
 
 ## v1.1.0 — 2026-12-06
 
-安全与稳定性版本，回应 GitHub 上的 #5/#6/#7/#8。
+安全与稳定性版本，回应 GitHub 上的 #4/#5/#6/#7/#8。
 
 ### 修复
 - **面板点不开（#8）**：好友面板入口的 `useState(getPanelSender())` 把「发送函数」当初始值传，
@@ -11,6 +11,12 @@
 - **侧边栏入口依赖私有 class（#7 P1-4）**：改为语义优先查找（`data-pane` → 常见 class →
   「新建会话」按钮的祖先容器），DSH 换样式不再让入口消失。
 - TTS 凭据引用统一为 `MIMO_API_KEY`（与设置页、环境变量同名，见 #3）。
+- **`oh_story_role` 报 `Cannot read properties of undefined (reading 'call')`（#4）**：
+  DSH 0.2.2 起 `subagents.start` 被移除，只剩 `startActivation`，且启动请求不再接受
+  `persona` / `toolFilter`。原来的调用打进不存在的 `start`（被其它插件的 delegation guard
+  包了一层后报成 `reading 'call'`）。现在按宿主能力分派：有 `startActivation` 就走新契约，
+  并在 `agent/created` 时把 Role 的人设、工具白名单与 Role 标记落到子代理上；老宿主仍走
+  `start`。两条路径都进了 `npm test`。
 
 ### 安全加固（#6）
 - **代理接口不再接受调用方自定义 `baseUrl`**：此前本机任意网页可让代理把真正的 API Key

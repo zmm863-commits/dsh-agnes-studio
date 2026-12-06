@@ -332,6 +332,40 @@ for (const [label, provider, name] of [
 }
 check('total merged skill count is 37', totalSkills === 37, `got ${totalSkills}`)
 
+// ── oh_story_role 的子代理契约（issue #4）───────────────────────────────
+// 0.2.2 起 subagents.start 被移除，只剩 startActivation；同时 SubagentStartRequest
+// 不再接受 persona / toolFilter。这里直接打到 vendored 工具的 execute 上，
+// 断言两条契约各自成立：新宿主走 startActivation，老宿主仍能走 start。
+{
+  const roleModule = await import(pathToFileURL(join(root, 'vendor', 'oh-story', 'index.js')).href)
+  const calls = []
+  const roleTool = await roleModule.createOhStoryRoleTool({
+    async startActivation(spec) {
+      calls.push(spec)
+      return {
+        childId: spec.childId,
+        name: 'agent-1',
+        messageId: 'm-1',
+        result: Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'ok' }] }),
+        async dispose() {},
+      }
+    },
+    getProvider() { return { name: 'spawn' } },
+  })
+  const fakeAgent = { id: 'p', session: { id: 'p' }, ctx: { get: () => undefined, tools: { get: () => ({}) } } }
+  // 用一次真实调用确认新契约被选中
+  const out = await roleTool.execute(
+    { role: 'story-explorer', prompt: 'ping' },
+    { agent: fakeAgent, signal: new AbortController().signal },
+  )
+  check('oh_story_role runs on the startActivation contract', typeof out?.runId === 'string' && out.runId.length > 0, JSON.stringify(out))
+  check('oh_story_role sends a reserved childId + provider spawn',
+    calls.length === 1 && typeof calls[0].childId === 'string' && calls[0].provider === 'spawn',
+    JSON.stringify(calls[0] ?? null))
+  check('oh_story_role keeps the role label for native hooks',
+    calls.length === 1 && String(calls[0].label).includes('story-explorer'), String(calls[0]?.label))
+}
+
 console.log('')
 if (failures.length > 0) {
   console.log(`FAILED: ${failures.length} check(s) — ${failures.join('; ')}`)

@@ -38,8 +38,6 @@
     },
     "client": {
       "inject": [
-        "@deepseek-ai/dsh-client-runtime",
-        "@deepseek-ai/dsh-client-store",
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-layout",
         "@deepseek-ai/dsh-client-ui-tool"
@@ -97,7 +95,9 @@
     ],
     "compatibility": {
       "dshVersions": [
-        "0.2.0-rc.2"
+        "0.2.1-rc.2",
+        "0.2.2-rc.3",
+        "0.2.2-rc.5"
       ]
     },
     "capability": {
