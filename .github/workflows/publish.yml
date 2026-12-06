@@ -94,9 +94,22 @@ jobs:
 
       - name: Publish (trusted publishing / OIDC)
         if: steps.exists.outputs.skip != 'true'
-        run: npm publish --provenance --access public
         env:
           NPM_CONFIG_REGISTRY: https://registry.npmjs.org
+        run: |
+          # 上面那步查的是 registry 的公开读路径，它有几分钟到十几分钟的缓存延迟：
+          # 版本刚在本机手动 `npm publish` 过、紧接着推 tag，这里仍可能读到 404，
+          # 于是走进 publish 再撞 E409。手动发布与 tag 触发本来就该并存，
+          # 所以「版本已存在」在这里按成功处理，只有其它错误才让 job 红。
+          set +e
+          out=$(npm publish --provenance --access public 2>&1)
+          code=$?
+          printf '%s\n' "$out"
+          if [ "$code" -ne 0 ] && printf '%s' "$out" | grep -qiE 'previously published|cannot publish over|E409|409 Conflict'; then
+            echo "::notice title=版本已存在::这个版本已由其它通道发布，跳过 npm publish"
+            exit 0
+          fi
+          exit "$code"
 
 
       - name: Verify on registry (long window, warn-only on timeout)
