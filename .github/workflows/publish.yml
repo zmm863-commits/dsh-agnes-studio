@@ -93,7 +93,10 @@ jobs:
           fi
 
       - name: Publish (trusted publishing / OIDC)
-        if: steps.exists.outputs.skip != 'true'
+        # 本仓库的发布是手工 npm publish（Terminal/本机流水线），CI 只负责建 Release。
+        # 直接跑这一步会因为没有登记 Trusted Publisher 而红，每个 tag 留一条失败记录。
+        # 需要改成 CI 发布时，在仓库 Variables 里设 PUBLISH_FROM_CI=true 即可。
+        if: vars.PUBLISH_FROM_CI == 'true' && steps.exists.outputs.skip != 'true'
         env:
           NPM_CONFIG_REGISTRY: https://registry.npmjs.org
         run: |
