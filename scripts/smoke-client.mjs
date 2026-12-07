@@ -303,6 +303,14 @@ check('inject declares slots',
 check('inject stays minimal (slots only)',
   (exportsObj.inject ?? []).length === 1 && exportsObj.inject.includes('slots'),
   (exportsObj.inject ?? []).join(','))
+// 回归：PanelSender 是函数，任何 setState(sender) 都会被 React 当 updater 调用，
+// 进而 sendIntoSession(undefined) → text.trim() 抛错，整个浮层崩掉（issue #8）。
+check('sender state is stored, never invoked as an updater',
+  !/setSendTask\(\s*getPanelSender\(\)\s*\)/.test(source)
+    && /setSendTask\(\(\) => getPanelSender\(\)\)/.test(source),
+  'every setSendTask must wrap the sender in an arrow function')
+check('sendIntoSession guards non-string input',
+  /typeof text !== [\x27"]string[\x27"]/.test(source))
 check('exports apply', typeof exportsObj.apply === 'function')
 check('resolved react from the shell', requested.includes('react'))
 check('does NOT require the withdrawn vendored sibling',
