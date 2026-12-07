@@ -74,7 +74,9 @@ const SIDEBAR_ICON =
  * 任何一步失败都只吞掉并告警：面板不能因为发不出去而崩。
  */
 function sendIntoSession(ctx: ClientContext, sessionId: string, text: string): void {
-  if (text.trim() === '') return
+  // 防御：历史上这里收到过 undefined（React 把 sender 当 updater 调用），
+  // 一个类型判断就能把那条崩溃路径彻底关掉。
+  if (typeof text !== 'string' || text.trim() === '') return
   const sessions = (ctx as unknown as {
     sessions?: {
       retain?: (id: string, options: { source: string }) => {

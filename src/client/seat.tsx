@@ -52,7 +52,11 @@ export function AgnesSeat(props: SeatProps): unknown {
   const containerRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => subscribePanel(() => { setVisible(isPanelVisible()) }), [])
-  useEffect(() => subscribePanelSender(() => { setSendTask(getPanelSender()) }), [])
+  // 同一类陷阱在「订阅回调」里还有一份：setSendTask(getPanelSender()) 时，
+  // 若当时已有发送函数，React 会把它当成 updater 调用一次（sender(prevState)），
+  // 于是 sendIntoSession(undefined) → text.trim() 抛错 → 面板在这次更新后崩掉。
+  // 表现就是「刚刷新能用，用一会儿又打不开」。包一层箭头函数，存进去的是函数本身。
+  useEffect(() => subscribePanelSender(() => { setSendTask(() => getPanelSender()) }), [])
 
   // Opening hands the screen back: sibling panels close on this event.
   useEffect(() => {

@@ -1,5 +1,16 @@
 # 更新日志
 
+## v1.1.4 — 2026-12-07
+
+### 修复
+- **面板时好时坏（刷新能用、用一会儿又打不开）**：订阅回调里写的是
+  `setSendTask(getPanelSender())`。发送通道一旦被设置，`getPanelSender()` 返回的是**函数**，
+  `setState(函数)` 会被 React 当成 updater 调用一次（`sender(prevState)`），于是
+  `sendIntoSession(undefined)` → `text.trim()` 抛错 → 那次更新后整个面板崩掉。
+  改为 `setSendTask(() => getPanelSender())`，并在 `sendIntoSession` 入口加 `typeof text === string` 防御。
+- 这一条与 v1.1.0 修的 `useState(getPanelSender())` 是同一个陷阱的两个入口（初始化与更新），
+  当时只修了初始化那一处。
+
 ## v1.1.3 — 2026-12-07
 
 ### 修复
