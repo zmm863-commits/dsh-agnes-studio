@@ -295,12 +295,12 @@ try {
 
 check('inject declares slots',
   Array.isArray(exportsObj.inject) && exportsObj.inject.includes('slots'))
-// sessions / conversation 是 **DSH 官方服务**，不是 Oh Story 的私有物。
-// 撤销创作套件时客户端不再需要它们，故当时一并去掉；现在为了「从面板向当前会话
-// 发起创作任务」重新需要（槽位 inject(sessionId) → conversation.send）。
+// sessions / uiConversation 是 **DSH 官方服务**，不是 Oh Story 的私有物。
+// 名字必须与宿主实际注册的一致：DSH 0.2.x 是 uiConversation（不是 conversation），
+// 写错时 apply() 永不执行，插件表现为「装好了但没入口、点了没反应」。
 // 真正要防 Oh Story 残留的是下面那条：不得 require 已撤下的 vendored sibling。
 check('inject declares the DSH-native task-dispatch services',
-  ['sessions', 'conversation'].every(s => (exportsObj.inject ?? []).includes(s)),
+  ['sessions', 'uiConversation'].every(s => (exportsObj.inject ?? []).includes(s)),
   (exportsObj.inject ?? []).join(','))
 check('exports apply', typeof exportsObj.apply === 'function')
 check('resolved react from the shell', requested.includes('react'))

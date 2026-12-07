@@ -23,10 +23,13 @@ import { AgnesSeat, SessionBridge } from './seat.tsx'
 import { hidePanel, isPanelVisible, subscribePanel, togglePanel } from './panel-state.ts'
 
 /** Required services. */
-// sessions / conversation 是为了「从面板发起创作任务」：
-// 槽位注册支持 inject(sessionId)，据此可以拿到该会话的 conversation.send。
-// Oh Story 的客户端也是这么声明与使用的。
-export const inject = ['slots', 'sessions', 'conversation']
+// sessions / uiConversation 是为了「从面板发起创作任务」：
+// 槽位注册支持 inject(sessionId)，据此可以拿到该会话的 uiConversation.send。
+//
+// ⚠ 服务名以宿主实际注册的为准：DSH 0.2.x 里是 **uiConversation**，不是 conversation。
+// 名字写错时 apply() 永远不会执行 —— 插件"装好了但侧边栏没有入口、点了没反应"，
+// 而且控制台不报错（只是插件一直在等服务）。issue #7 的 P0-2 指的就是这类问题。
+export const inject = ['slots', 'sessions', 'uiConversation']
 
 /** The slice of the client slot service this plugin uses. */
 interface SlotService {
@@ -84,9 +87,10 @@ function sendIntoSession(ctx: ClientContext, sessionId: string, text: string): v
   try {
     const reference = sessions.retain(sessionId, { source: 'gateway' })
     try {
-      const conversation = reference.binding?.ctx?.get?.('conversation') as { send?: (t: string) => unknown } | undefined
+      const conversation = (reference.binding?.ctx?.get?.('uiConversation')
+        ?? reference.binding?.ctx?.get?.('conversation')) as { send?: (t: string) => unknown } | undefined
       if (typeof conversation?.send === 'function') void conversation.send(text)
-      else console.warn('[dsh-agnes-studio] conversation service unavailable; task not sent')
+      else console.warn('[dsh-agnes-studio] uiConversation service unavailable; task not sent')
     } finally {
       reference.release?.()
       released = true

@@ -1,5 +1,14 @@
 # 更新日志
 
+## v1.1.2 — 2026-12-07
+
+### 修复
+- **插件在 DSH 0.2.x 上根本不加载（面板无入口 / 点了没反应）**：客户端的 `inject` 里写的是
+  `conversation`，而宿主注册的服务名是 **`uiConversation`**。服务等不到时 `apply()` 永远不执行，
+  于是侧边栏入口与浮层都不会注册，浏览器控制台也不报错——表现为「装好了但点不开」。
+  已改为 `[slots, sessions, uiConversation]`，取值处优先 `uiConversation`，兼容旧名。
+- smoke 断言同步改成校验 `uiConversation`，防止再写错名字。
+
 ## v1.1.1 — 2026-12-06
 
 补齐 v1.1.0 遗漏的 `oh_story_role` 契约适配（issue #4）。v1.1.0 的 npm 包里的
