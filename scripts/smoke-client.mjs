@@ -299,8 +299,9 @@ check('inject declares slots',
 // 名字必须与宿主实际注册的一致：DSH 0.2.x 是 uiConversation（不是 conversation），
 // 写错时 apply() 永不执行，插件表现为「装好了但没入口、点了没反应」。
 // 真正要防 Oh Story 残留的是下面那条：不得 require 已撤下的 vendored sibling。
-check('inject declares the DSH-native task-dispatch services',
-  ['sessions', 'uiConversation'].every(s => (exportsObj.inject ?? []).includes(s)),
+// 只硬依赖 slots；对话通道在运行时按需解析，避免服务名变动把 apply() 挂死。
+check('inject stays minimal (slots only)',
+  (exportsObj.inject ?? []).length === 1 && exportsObj.inject.includes('slots'),
   (exportsObj.inject ?? []).join(','))
 check('exports apply', typeof exportsObj.apply === 'function')
 check('resolved react from the shell', requested.includes('react'))

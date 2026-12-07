@@ -29,7 +29,11 @@ import { hidePanel, isPanelVisible, subscribePanel, togglePanel } from './panel-
 // ⚠ 服务名以宿主实际注册的为准：DSH 0.2.x 里是 **uiConversation**，不是 conversation。
 // 名字写错时 apply() 永远不会执行 —— 插件"装好了但侧边栏没有入口、点了没反应"，
 // 而且控制台不报错（只是插件一直在等服务）。issue #7 的 P0-2 指的就是这类问题。
-export const inject = ['slots', 'sessions', 'uiConversation']
+// 只硬性依赖 slots：它是插件注册浮层与入口的唯一必需服务。
+// sessions / uiConversation 改为**运行时按需获取**（ctx.sessions / ctx.get(...)），
+// 不写进 inject —— 服务名在 DSH 各版本间变过（conversation → uiConversation），
+// 写错或该版本没有时，apply() 会被无限期挂起：入口与浮层都不注册、控制台无报错。
+export const inject = ['slots']
 
 /** The slice of the client slot service this plugin uses. */
 interface SlotService {
