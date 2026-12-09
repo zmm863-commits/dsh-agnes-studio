@@ -650,7 +650,24 @@ export function apply(ctx: Context): void {
             }
             return out
           }
+          // 哪些内置模型现在**真的能用**：厂商有 Key 才算。
+          // 否则下拉里会列出一堆没配 Key 的模型，选中就报错（用户反馈）。
+          const keyStatus = await getKeyStatus(ctx)
+          const vendorReady = (vendor: string): boolean => keyStatus[vendor]?.configured === true
+          const unavailableModels: string[] = []
+          const markUnavailable = (options: Record<string, string>): void => {
+            for (const id of Object.keys(options)) {
+              const vendor = getVendorFromModel(id)
+              if (vendor !== 'ollama' && !vendorReady(vendor)) unavailableModels.push(id)
+            }
+          }
+          markUnavailable(TEXT_MODEL_OPTIONS)
+          markUnavailable(IMAGE_MODEL_OPTIONS)
+          markUnavailable(VIDEO_MODEL_OPTIONS)
+
           jsonResponse(res, 200, {
+            unavailableModels,
+            configuredVendors: Object.keys(keyStatus).filter(v => vendorReady(v)),
             capabilityDefaults: {
               defaults: loadModelConfig().defaults ?? {},
               effectiveDefaults: { text: modelFor('text'), vision: modelFor('vision'), image: modelFor('image'), video: modelFor('video'), tts: modelFor('tts') },

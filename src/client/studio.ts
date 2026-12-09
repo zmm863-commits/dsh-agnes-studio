@@ -368,10 +368,21 @@ export async function fetchModels(): Promise<{
       // 导致调用方拿到的 models.image 是 undefined → {...undefined} = {}，
       // 把图像/视频模型列表清空成 0 个（文本因未被覆盖而侥幸正常）。
       const data = await resp.json() as Record<string, unknown>
+      // 宿主会告诉我们哪些内置模型"厂商还没配 Key"。这些在这里直接过滤掉——
+      // 本函数服务的都是"现在就要跑一个任务"的下拉，选了跑不通的模型只会浪费时间。
+      // 过滤后为空则保留原列表，免得用户以为一个模型都没有。
+      const unavailable = new Set<string>(
+        Array.isArray(data.unavailableModels) ? (data.unavailableModels as string[]) : [],
+      )
+      const keep = (record: Record<string, string>): Record<string, string> => {
+        const filtered: Record<string, string> = {}
+        for (const [id, label] of Object.entries(record)) if (!unavailable.has(id)) filtered[id] = label
+        return Object.keys(filtered).length > 0 ? filtered : record
+      }
       return {
-        text: (data.textModels ?? data.text ?? TEXT_MODEL_OPTIONS) as Record<string, string>,
-        image: (data.imageModels ?? data.image ?? IMAGE_MODEL_OPTIONS) as Record<string, string>,
-        video: (data.videoModels ?? data.video ?? VIDEO_MODEL_OPTIONS) as Record<string, string>,
+        text: keep((data.textModels ?? data.text ?? TEXT_MODEL_OPTIONS) as Record<string, string>),
+        image: keep((data.imageModels ?? data.image ?? IMAGE_MODEL_OPTIONS) as Record<string, string>),
+        video: keep((data.videoModels ?? data.video ?? VIDEO_MODEL_OPTIONS) as Record<string, string>),
       }
     }
   } catch { /* fall through */ }

@@ -26,6 +26,8 @@ export interface ModelOption {
   source: 'builtin' | 'custom' | 'live'
   /** 在线来源的厂商（其他为空）。 */
   vendor?: string
+  /** 现在是否真的能用（厂商有 Key / DSH 有该路由）。未配置的仍然列出，但会被禁用。 */
+  usable?: boolean
 }
 
 /** 分类后的清单。 */
@@ -81,7 +83,13 @@ function mergeOptions(...groups: ModelOption[][]): ModelOption[] {
       out.push(option)
     }
   }
-  return out.sort((a, b) => a.id.localeCompare(b.id))
+  // 可用的排前面；未配置 Key 的沉到末尾，但保留在列表里（用户可能正准备去配）。
+  return out.sort((a, b) => {
+    const ua = a.usable === false ? 1 : 0
+    const ub = b.usable === false ? 1 : 0
+    if (ua !== ub) return ua - ub
+    return a.id.localeCompare(b.id)
+  })
 }
 
 /**
@@ -97,6 +105,7 @@ export async function loadModelCatalog(force = false): Promise<ModelCatalog> {
     const failures: Array<{ vendor: string; reason: string }> = []
 
     // ── 1. 宿主给的内置清单 + 自定义 ──
+    const unavailable = new Set<string>()
     let builtinText: Record<string, string> = {}
     let builtinImage: Record<string, string> = {}
     let builtinVideo: Record<string, string> = {}
@@ -107,10 +116,12 @@ export async function loadModelCatalog(force = false): Promise<ModelCatalog> {
         textModels?: Record<string, string>
         imageModels?: Record<string, string>
         videoModels?: Record<string, string>
+        unavailableModels?: string[]
       }
       builtinText = data.textModels ?? {}
       builtinImage = data.imageModels ?? {}
       builtinVideo = data.videoModels ?? {}
+      for (const id of data.unavailableModels ?? []) unavailable.add(id)
     } catch { /* 内置清单拿不到就只显示在线/自定义 */ }
 
     try {
@@ -125,9 +136,16 @@ export async function loadModelCatalog(force = false): Promise<ModelCatalog> {
       }))
     } catch { /* 没有自定义模型 */ }
 
-    const builtinTextOptions: ModelOption[] = Object.entries(builtinText).map(([id, label]) => ({ id, label, source: 'builtin' as const }))
-    const builtinImageOptions: ModelOption[] = Object.entries(builtinImage).map(([id, label]) => ({ id, label, source: 'builtin' as const }))
-    const builtinVideoOptions: ModelOption[] = Object.entries(builtinVideo).map(([id, label]) => ({ id, label, source: 'builtin' as const }))
+    const builtin = (entries: Record<string, string>): ModelOption[] =>
+      Object.entries(entries).map(([id, label]) => ({
+        id,
+        label: unavailable.has(id) ? `${label}（未配置 Key）` : label,
+        source: 'builtin' as const,
+        usable: !unavailable.has(id),
+      }))
+    const builtinTextOptions = builtin(builtinText)
+    const builtinImageOptions = builtin(builtinImage)
+    const builtinVideoOptions = builtin(builtinVideo)
 
     // ── 2. 在线：对每个配了 Key 的厂商读一次 /models ──
     const live: Record<'text' | 'image' | 'video', ModelOption[]> = { text: [], image: [], video: [] }
@@ -160,6 +178,7 @@ export async function loadModelCatalog(force = false): Promise<ModelCatalog> {
               label: `${id}（${vendor.label}）`,
               source: 'live',
               vendor: vendor.id,
+              usable: true,
             })
           }
         } catch (error) {

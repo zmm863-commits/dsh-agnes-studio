@@ -193,7 +193,14 @@ function DefaultsSection(props: {
     createElement('div', { style: { ...HINT, marginBottom: '10px' } },
       catalog === null
         ? (props.catalogError === '' ? '正在读取模型清单…' : `读取模型清单失败：${props.catalogError}`)
-        : `可选模型：内置 ${catalog.counts.builtin} 个、自定义 ${catalog.counts.custom} 个、厂商在线返回 ${catalog.counts.live} 个。` +
+        : (() => {
+            const all = [...catalog.text, ...catalog.image, ...catalog.video]
+            const usable = all.filter(o => o.usable !== false).length
+            const blocked = all.length - usable
+            return `可选模型：可用 ${usable} 个` +
+              (blocked > 0 ? `、未配置 Key ${blocked} 个（已置灰）` : '') +
+              `；来源：内置 ${catalog.counts.builtin}、自定义 ${catalog.counts.custom}、厂商在线 ${catalog.counts.live}。`
+          })() +
           (catalog.failures.length > 0
             ? `（${catalog.failures.map(f => f.vendor).join('、')} 没能返回列表，已用内置清单兜底）`
             : '')),
@@ -223,9 +230,12 @@ function DefaultsSection(props: {
           },
         },
           createElement('option', { value: '' }, `跟随默认（${effective === '' ? '未返回' : effective}）`),
-          ...list.map(option => createElement('option', { key: option.id, value: option.id },
-            option.source === 'live' ? `${option.label}` : option.source === 'custom' ? option.label : `${option.label}`,
-          )),
+          ...list.map(option => createElement('option', {
+            key: option.id,
+            value: option.id,
+            // 未配置 Key 的模型仍然列出（用户可能正准备去配），但禁用，避免选中后跑不通。
+            disabled: option.usable === false,
+          }, option.label)),
         ),
         createElement('span', { style: { ...HINT, minWidth: '190px' } }, row.hint),
       )
