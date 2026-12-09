@@ -121,6 +121,16 @@ const ctx = {
       return { value: 'test-key', source: 'file' }
     },
   },
+  // 展示名与路由 id 故意不同：listModels 只认前者就会立刻暴露。
+  llm: {
+    asked: [],
+    listProviders() { return [{ id: 'route-deepseek', name: 'DeepSeek Account' }] },
+    async listModels(provider) {
+      this.asked.push(provider)
+      if (provider !== 'route-deepseek') throw new Error('unknown provider route: ' + provider)
+      return [{ id: 'deepseek-v4.1-flash' }]
+    },
+  },
   effect(fn) {
     const dispose = fn()
     return () => { if (typeof dispose === 'function') dispose() }
@@ -364,6 +374,22 @@ check('total merged skill count is 37', totalSkills === 37, `got ${totalSkills}`
     JSON.stringify(calls[0] ?? null))
   check('oh_story_role keeps the role label for native hooks',
     calls.length === 1 && String(calls[0].label).includes('story-explorer'), String(calls[0]?.label))
+}
+
+// ── model-config：DSH 厂商模型必须按**路由 id** 查询，不能拿展示名 ─────
+{
+  const res = {
+    status: null, headers: {}, body: null,
+    setHeader(k, v) { this.headers[k] = v },
+    writeHead(code, extra) { this.status = code; Object.assign(this.headers, extra ?? {}) },
+    end(body) { this.body = body },
+  }
+  await route.handler({ method: 'GET', url: '/agnes-studio/api/model-config', on() {}, headers: {} }, res)
+  const payload = JSON.parse(res.body ?? '{}')
+  const row = payload.dsh?.providers?.[0]
+  check('model-config queries DSH providers by route id', ctx.llm.asked[0] === 'route-deepseek', JSON.stringify(ctx.llm.asked))
+  check('model-config surfaces the provider models', Array.isArray(row?.models) && row.models.includes('deepseek-v4.1-flash'), JSON.stringify(row))
+  check('model-config keeps the human name for display', row?.name === 'DeepSeek Account', JSON.stringify(row))
 }
 
 console.log('')

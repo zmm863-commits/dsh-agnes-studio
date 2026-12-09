@@ -38,7 +38,7 @@ interface CustomModelView {
 
 interface DshView {
   available: boolean
-  providers: Array<{ id: string; models: string[] }>
+  providers: Array<{ id: string; name?: string; models: string[]; error?: string }>
 }
 
 interface ConfigView {
@@ -687,12 +687,13 @@ export function ModelConfigPanel(): unknown {
     // DSH 会把同一家厂商再挂一份「+ 自动识图」的视觉路由，列表里全是重复项，
     // 这里按「去掉后缀」归并，只展示真正可用的厂商。
     (() => {
-      const merged = new Map<string, string[]>()
+      const merged = new Map<string, { models: string[]; error?: string }>()
       for (const provider of view.dsh.providers) {
-        const name = provider.id.replace(/\s*\+\s*自动识图$/, '')
-        const existing = merged.get(name) ?? []
-        for (const model of provider.models) if (!existing.includes(model)) existing.push(model)
-        merged.set(name, existing)
+        const label = (provider.name ?? provider.id).replace(/\s*\+\s*自动识图$/, '')
+        const entry = merged.get(label) ?? { models: [] }
+        for (const model of provider.models) if (!entry.models.includes(model)) entry.models.push(model)
+        if (entry.error === undefined && provider.error !== undefined) entry.error = provider.error
+        merged.set(label, entry)
       }
       const rows = [...merged.entries()]
       return createElement('div', { className: 'agnes-section' },
@@ -701,13 +702,15 @@ export function ModelConfigPanel(): unknown {
           ? createElement('div', null,
               createElement('div', { style: { ...HINT, marginBottom: '8px' } },
                 `DSH 里有 ${rows.length} 个厂商路由（已按「+ 自动识图」归并）。它们由 DSH 自己管密钥，本页只做展示；想在这里用，就把同一把 Key 填到上面。`),
-              ...rows.map(([name, models]) =>
+              ...rows.map(([name, entry]) =>
                 createElement('div', { key: name, className: 'agnes-mcfg-dsh' },
                   createElement('span', { className: 'agnes-mcfg-name' }, name),
-                  createElement('span', { style: HINT },
-                    models.length === 0
-                      ? '未列出模型（可用性取决于该厂商是否暴露 /models）'
-                      : `${models.length} 个模型：${models.slice(0, 6).join('、')}${models.length > 6 ? '…' : ''}`),
+                  createElement('span', { style: entry.error !== undefined ? { ...HINT, color: 'var(--ag-warn, #f0b46a)' } : HINT },
+                    entry.models.length > 0
+                      ? `${entry.models.length} 个模型：${entry.models.slice(0, 6).join('、')}${entry.models.length > 6 ? '…' : ''}`
+                      : entry.error !== undefined
+                        ? `读取失败：${entry.error}`
+                        : '适配器没有列出模型（部分厂商不暴露 /models）'),
                 ),
               ),
             )

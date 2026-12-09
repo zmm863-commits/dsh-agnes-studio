@@ -676,26 +676,40 @@ export function apply(ctx: Context): void {
 
             // DSH 自己配置好的厂商与模型：只读展示，让用户知道"这里还有一份"，
             // 避免以为插件没读到他填的 Key。
-            let dsh: { available: boolean; providers: Array<{ id: string; models: string[] }> } = { available: false, providers: [] }
+            let dsh: {
+              available: boolean
+              providers: Array<{ id: string; name: string; models: string[]; error?: string }>
+            } = { available: false, providers: [] }
             const llm = optionalService(ctx, 'llm') as {
-              listProviders?: () => Array<{ name?: string; id?: string }>
-              listModels?: (p: string) => Promise<Array<{ id: string; name?: string }>>
+              listProviders?: () => Array<{ id?: string; name?: string }>
+              listModels?: (provider: string) => Promise<Array<{ id: string; name?: string }>>
             } | undefined
             if (llm !== undefined && typeof llm.listProviders === 'function') {
               try {
                 const providers = llm.listProviders()
-                const rows: Array<{ id: string; models: string[] }> = []
+                const rows: Array<{ id: string; name: string; models: string[]; error?: string }> = []
                 for (const provider of providers) {
-                  const id = String(provider.name ?? provider.id ?? '')
-                  if (id === '') continue
+                  // 关键：listModels 收的是**路由 id**（LlmProviderInfo.id），
+                  // 不是展示名 name。此前优先用 name，绝大多数厂商都查不到模型 ——
+                  // 界面就显示「未列出模型」，看起来像没读到配置。
+                  const routeId = String(provider.id ?? '')
+                  const displayName = String(provider.name ?? provider.id ?? '')
+                  if (routeId === '') continue
                   let models: string[] = []
+                  let error: string | undefined
                   if (typeof llm.listModels === 'function') {
                     try {
-                      const list = await llm.listModels(id)
+                      const list = await llm.listModels(routeId)
                       models = list.map(m => m.id).slice(0, 40)
-                    } catch { /* 某个 provider 查不到模型不影响整体 */ }
+                    } catch (e) {
+                      // 别再吞掉原因：适配器抛错（缺 Key、端点 404、厂商不暴露 /models）
+                      // 都要能在界面上看见，否则用户只会以为"没读取出来"。
+                      error = e instanceof Error ? e.message : String(e)
+                    }
+                  } else {
+                    error = '宿主 llm 服务没有 listModels'
                   }
-                  rows.push({ id, models })
+                  rows.push({ id: routeId, name: displayName, models, ...(error ? { error } : {}) })
                 }
                 dsh = { available: true, providers: rows }
               } catch { /* DSH 没暴露 llm 服务就当作不可用 */ }
