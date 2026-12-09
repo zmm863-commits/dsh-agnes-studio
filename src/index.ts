@@ -33,8 +33,12 @@ import { handleWechatRoute, handleLocalfilesRoute, rehydrateWechat, rehydrateLoc
 import { COVER_STYLES, analyzeNovelFile, buildCoverPrompt } from './cover-engine.js'
 import { handlePromptExpertRoute, generatePromptExpert, EXPERT_TYPES } from './prompt-expert-engine.js'
 import {
-  isAllowedStoryRoot, listDshWorkspaces, detectCreativeProjects, listEntries, readText, writeText, createProject,
+  isAllowedStoryRoot, evaluateStoryRoot, listDshWorkspaces, detectCreativeProjects, listEntries, readText, writeText,
+  createProject, safeJoin,
 } from './ohstory-fs.js'
+
+// 创作台路径白名单判定对外可见：smoke 测试要在非 Windows 上验证 Windows 规则。
+export { isAllowedStoryRoot, evaluateStoryRoot, safeJoin }
 import { ffmpegStatus, dataRoot } from './ffmpeg.js'
 import { statSync, createReadStream, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -1813,8 +1817,12 @@ export function apply(ctx: Context): void {
               const verdict = isAllowedStoryRoot(candidate)
               return verdict.ok ? candidate : null
             }
-            const rejected = (): void => {
-              jsonResponse(res, 403, { error: 'root 不在允许范围（仅 $HOME 与 $DSH_HOME 之下）' })
+            // 403 时回传具体原因（允许哪些根、或为何被拦），前端直接展示给用户。
+            const rejected = (candidate: string): void => {
+              const verdict = isAllowedStoryRoot(candidate)
+              jsonResponse(res, 403, {
+                error: verdict.ok ? `root 不在允许范围：${candidate}` : verdict.reason,
+              })
             }
 
             if (method === 'GET' && sub === 'workspaces') {
@@ -1823,19 +1831,19 @@ export function apply(ctx: Context): void {
             }
             if (method === 'GET' && sub === 'projects') {
               if (root === '') { jsonResponse(res, 400, { error: '缺少 root' }); return }
-              if (!guardRoot(root)) { rejected(); return }
+              if (!guardRoot(root)) { rejected(root); return }
               jsonResponse(res, 200, { projects: detectCreativeProjects(root) })
               return
             }
             if (method === 'GET' && sub === 'list') {
               if (root === '') { jsonResponse(res, 400, { error: '缺少 root' }); return }
-              if (!guardRoot(root)) { rejected(); return }
+              if (!guardRoot(root)) { rejected(root); return }
               jsonResponse(res, 200, { entries: listEntries(root, q.searchParams.get('rel') ?? '') })
               return
             }
             if (method === 'GET' && sub === 'file') {
               if (root === '') { jsonResponse(res, 400, { error: '缺少 root' }); return }
-              if (!guardRoot(root)) { rejected(); return }
+              if (!guardRoot(root)) { rejected(root); return }
               const rel = q.searchParams.get('rel') ?? ''
               jsonResponse(res, 200, { rel, ...readText(root, rel) })
               return
@@ -1843,7 +1851,8 @@ export function apply(ctx: Context): void {
             if (method === 'POST' && sub === 'file') {
               const body = JSON.parse(await readBody(req))
               const writeRoot = String(body?.root ?? '')
-              if (writeRoot === '' || !guardRoot(writeRoot)) { rejected(); return }
+              if (writeRoot === '') { jsonResponse(res, 400, { error: '缺少 root' }); return }
+              if (!guardRoot(writeRoot)) { rejected(writeRoot); return }
               const bytes = writeText(writeRoot, String(body?.rel ?? ''), String(body?.content ?? ''))
               jsonResponse(res, 200, { ok: true, bytes })
               return
@@ -1852,7 +1861,8 @@ export function apply(ctx: Context): void {
               const body = JSON.parse(await readBody(req))
               const kind = body?.kind === 'short' ? 'short' : 'long'
               const projectRoot = String(body?.root ?? '')
-              if (projectRoot === '' || !guardRoot(projectRoot)) { rejected(); return }
+              if (projectRoot === '') { jsonResponse(res, 400, { error: '缺少 root' }); return }
+              if (!guardRoot(projectRoot)) { rejected(projectRoot); return }
               const dir = createProject(projectRoot, kind, String(body?.name ?? ''))
               jsonResponse(res, 200, { ok: true, dir })
               return

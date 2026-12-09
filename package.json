@@ -1,7 +1,7 @@
 {
   "name": "dsh-agnes-studio",
-  "version": "1.1.5",
-  "description": "🎬 泡泡猫的影视工具 — 生图/生视频/短剧/口播/画布/封面 + 全量并入的 Oh Story。v1.1.0：修复面板点不开（React 惰性初始化器陷阱），并加固本地 HTTP 接口（CORS 同源校验、DNS rebinding 防护、路径穿越与 SSRF 拦截）。需 DSH >=0.2.0-rc.1 <0.3.0。",
+  "version": "1.1.6",
+  "description": "🎬 泡泡猫的影视工具 — 生图/生视频/短剧/口播/画布/封面 + 全量并入的 Oh Story。v1.1.6：创作台 root 白名单按平台取家目录（Windows 用 USERPROFILE）并接入 DSH 工作区注册表。需 DSH >=0.2.0-rc.1 <0.3.0。",
   "type": "module",
   "license": "MIT",
   "author": "zmm863-commits",

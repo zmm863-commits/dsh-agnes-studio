@@ -42,6 +42,59 @@ check('injects credentials', (mod.inject ?? []).includes('credentials'))
 check('exports apply', typeof mod.apply === 'function')
 if (typeof mod.apply !== 'function') process.exit(1)
 
+// ── 创作台 root 白名单（Windows 上没有 HOME，判据要按平台取） ──────────
+{
+  const ev = mod.evaluateStoryRoot
+  check('exports evaluateStoryRoot', typeof ev === 'function')
+  if (typeof ev !== 'function') {
+    console.log('')
+    console.log(`FAILED: ${failures.length} check(s) — ${failures.join('; ')}`)
+    process.exit(1)
+  }
+
+  // POSIX：家目录内放行，系统目录与根目录拦住
+  const posixEnv = { HOME: '/root', DSH_HOME: '/dsh' }
+  check('posix: 家目录下的工作区放行', ev('/root/办公/小说', { platform: 'linux', env: posixEnv }).ok === true)
+  check('posix: DSH_HOME 下放行', ev('/dsh/profiles/web', { platform: 'linux', env: posixEnv }).ok === true)
+  check('posix: /etc 拦住', ev('/etc', { platform: 'linux', env: posixEnv }).ok === false)
+  check('posix: 家目录外拦住', ev('/tmp/x', { platform: 'linux', env: posixEnv }).ok === false)
+  check('posix: 文件系统根拦住', ev('/', { platform: 'linux', env: posixEnv }).ok === false)
+  check('posix: 空串拦住', ev('  ', { platform: 'linux', env: posixEnv }).ok === false)
+
+  // Windows：HOME 不存在，只能靠 USERPROFILE + 工作区注册表
+  const winEnv = {
+    USERPROFILE: 'C:\\Users\\Administrator',
+    DSH_HOME: 'D:\\dsh',
+    SystemRoot: 'C:\\Windows',
+    ProgramFiles: 'C:\\Program Files',
+    ProgramData: 'C:\\ProgramData',
+  }
+  const winPolicy = {
+    platform: 'win32', env: winEnv,
+    workspaces: ['D:\\dsh-workspace'],
+  }
+  check('win: 用户目录放行', ev('C:\\Users\\Administrator\\Documents', winPolicy).ok === true)
+  check('win: 已登记工作区放行', ev('D:\\dsh-workspace', winPolicy).ok === true)
+  check('win: 工作区子目录放行', ev('D:\\dsh-workspace\\小说', winPolicy).ok === true)
+  check('win: 大小写不敏感', ev('d:\\DSH-Workspace\\小说', winPolicy).ok === true)
+  check('win: 正斜杠也认', ev('D:/dsh-workspace/小说', winPolicy).ok === true)
+  check('win: 未登记盘符目录拦住', ev('D:\\other-dir', winPolicy).ok === false)
+  check('win: 盘符根拦住', ev('D:\\', winPolicy).ok === false)
+  check('win: C:\\Windows 拦住', ev('C:\\Windows', winPolicy).ok === false)
+  check('win: Program Files 拦住', ev('C:\\Program Files\\App', winPolicy).ok === false)
+  const winNoBases = { platform: 'win32', env: {} }
+  check('win: 无任何家目录时不放行任意路径', ev('D:\\dsh-workspace', winNoBases).ok === false)
+
+  // 拒绝原因要能指导用户（不是固定一句废话）
+  const reason = ev('D:\\other-dir', winPolicy).reason
+  check('win: 403 原因列出允许的根', typeof reason === 'string' && reason.includes('dsh-workspace'))
+
+  // safeJoin：Windows 大小写不同不得判成越界（仅校验函数存在与 POSIX 行为）
+  let escaped = false
+  try { mod.safeJoin('/root/base', '../etc/passwd') } catch { escaped = true }
+  check('safeJoin: 仍拦住 .. 越界', escaped === true)
+}
+
 // ── merged plugin entry (what the profile's bundle row loads) ──────────
 let merged
 try {

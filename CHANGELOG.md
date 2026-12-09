@@ -1,5 +1,22 @@
 # 更新日志
 
+## v1.1.6 — 2026-12-10
+
+### 修复
+- **Windows 上创作台无法新建项目（列目录/读文件/新建全部 403）**：root 白名单只认
+  `$HOME` 与 `$DSH_HOME`，而 Windows 没有 `HOME`，回退值 `/root` 被 `resolve()`
+  拼成 `D:\root`，用户的实际工作区永远进不了白名单。现在按平台取家目录来源
+  （POSIX 用 `HOME` + `os.homedir()`，Windows 用 `USERPROFILE` + `os.homedir()`），
+  并把 DSH 工作区注册表（`storages/workspace.json`）里登记的目录一并放行——
+  `/workspaces` 能列出的工作区，`/projects` 不再拒绝。系统目录黑名单也按平台取：
+  Windows 用 `SystemRoot` / `ProgramFiles` / `ProgramData`，不再是形同虚设的 `/etc` 们。
+- Windows 路径比较改为大小写不敏感、正反斜杠都认；`safeJoin` 的越界判定同步修正，
+  避免同一目录因大小写不同被误判为越界。
+- 403 文案从固定的「仅 $HOME 与 $DSH_HOME 之下」改为回传具体原因：列出当前允许的
+  根目录，或说明命中了哪条系统目录拦截，用户知道该把项目放哪儿。
+- 新增回归测试：POSIX 与 Windows 两套规则（家目录 / 工作区注册表 / 盘符根 /
+  `C:\Windows` / 大小写 / 正斜杠 / 无家目录兜底）与 `..` 越界拦截。
+
 ## v1.1.5 — 2026-12-09
 
 ### 修复

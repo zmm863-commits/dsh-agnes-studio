@@ -19,7 +19,8 @@
  */
 import { readFileSync, writeFileSync, statSync, mkdirSync, existsSync } from 'node:fs'
 import { readdirSync } from 'node:fs'
-import { join, resolve, sep, dirname, extname, basename } from 'node:path'
+import { homedir } from 'node:os'
+import { join, resolve, sep, dirname, extname, basename, posix, win32 } from 'node:path'
 
 /** 可编辑的文本扩展名（与 Oh Story 自带浏览器的口径一致）。 */
 const TEXT_EXTS = new Set(['.md', '.txt', '.json', '.yaml', '.yml', '.toml'])
@@ -92,6 +93,121 @@ export function listDshWorkspaces(dshHome: string | undefined): DshWorkspace[] {
   }
 }
 
+/** 白名单判定的外部依赖（便于在非 Windows 上测 Windows 规则）。 */
+export interface StoryRootPolicy {
+  /** 平台；缺省 process.platform。 */
+  platform?: NodeJS.Platform
+  /** 环境变量表；缺省 process.env。 */
+  env?: NodeJS.ProcessEnv
+  /** 家目录（os.homedir() 的结果）；缺省空串。 */
+  homeDir?: string
+  /** 额外允许的根（DSH 工作区注册表里的 path）；缺省空数组。 */
+  workspaces?: string[]
+}
+
+/**
+ * 创作台 root 的白名单判定（纯函数，便于测试）。
+ *
+ * 允许的根：HOME / USERPROFILE / os.homedir() / DSH_HOME，以及 DSH 工作区
+ * 注册表里登记的目录（`/workspaces` 能列出的工作区，这里也必须能放行）。
+ * 系统目录一律拒绝，且按平台取清单——Windows 上没有 `/etc`，只有
+ * SystemRoot / Program Files / ProgramData。
+ */
+export function evaluateStoryRoot(
+  root: string,
+  policy: StoryRootPolicy = {},
+): { ok: true } | { ok: false; reason: string } {
+  const platform = policy.platform ?? process.platform
+  const env = policy.env ?? process.env
+  const win = platform === 'win32'
+  const P = win ? win32 : posix
+
+  const raw = String(root ?? '').trim()
+  if (raw === '') return { ok: false, reason: 'root 不能为空' }
+
+  let target: string
+  try {
+    target = P.resolve(raw)
+  } catch {
+    return { ok: false, reason: `root 不是合法路径：${raw}` }
+  }
+  if (target === P.sep || (win && /^[A-Za-z]:\\?$/.test(target))) {
+    return { ok: false, reason: 'root 不能是文件系统根目录' }
+  }
+
+  /** 比较用归一化：Windows 折叠大小写与正反斜杠。 */
+  const fold = (value: string): string => {
+    let out = win ? value.replace(/\//g, '\\') : value
+    if (out.length > 1) out = out.replace(/[\\/]+$/, '')
+    return win ? out.toLowerCase() : out
+  }
+  /** target 是否等于 base 或在其之下。 */
+  const inside = (base: string, path: string): boolean => {
+    if (base.trim() === '') return false
+    let norm: string
+    try {
+      norm = fold(P.resolve(base))
+    } catch {
+      return false
+    }
+    if (norm === '') return false
+    return path === norm || path.startsWith(norm + '\\') || path.startsWith(norm + '/')
+  }
+
+  const candidates = [
+    env.HOME,
+    win ? env.USERPROFILE : undefined,
+    env.DSH_HOME,
+    policy.homeDir,
+    ...(policy.workspaces ?? []),
+  ]
+  const bases: string[] = []
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim() !== '') bases.push(c)
+  }
+
+  const entry = fold(target)
+  if (!bases.some((base) => inside(base, entry))) {
+    const shown = Array.from(new Set(bases.map((b) => P.resolve(b)))).join('、')
+    return {
+      ok: false,
+      reason: shown === ''
+        ? 'root 不在允许范围，且未找到可用的家目录或 DSH 工作区'
+        : `root 必须位于以下目录之下：${shown}（也可在 DSH 里把目录添加为工作区）`,
+    }
+  }
+
+  const blocked = win
+    ? [env.SystemRoot, env.windir, env.ProgramFiles, env['ProgramFiles(x86)'], env.ProgramData]
+    : ['/etc', '/proc', '/sys', '/dev', '/boot', '/bin', '/sbin', '/usr', '/var/lib']
+  for (const b of blocked) {
+    if (typeof b === 'string' && b.trim() !== '' && inside(b, entry)) {
+      return { ok: false, reason: 'root 指向系统目录，已拒绝' }
+    }
+  }
+  return { ok: true }
+}
+
+/**
+ * 创作台 root 的白名单校验（安全加固）。
+ *
+ * 这些接口能读写文本文件，而 root 由调用方给定——此前可传 /etc、/proc 等任意路径。
+ * 现在只接受落在用户家目录、$DSH_HOME 或 DSH 已登记工作区之下的目录，
+ * 并显式挡掉系统目录。
+ */
+export function isAllowedStoryRoot(root: string): { ok: true } | { ok: false; reason: string } {
+  let homeDir = ''
+  try { homeDir = homedir() } catch { /* ignore */ }
+  let workspaces: string[] = []
+  try { workspaces = listDshWorkspaces(process.env.DSH_HOME).map((w) => w.path) } catch { /* ignore */ }
+  return evaluateStoryRoot(root, {
+    platform: process.platform,
+    env: process.env,
+    homeDir,
+    workspaces,
+  })
+}
+
 /**
  * 校验并解析一个 root 下的相对路径。
  * @param root - 工作区根目录（绝对路径）。
@@ -99,31 +215,14 @@ export function listDshWorkspaces(dshHome: string | undefined): DshWorkspace[] {
  * @returns 绝对路径。
  * @throws 当路径逃出 root 时抛错（消息面向用户）。
  */
-/**
- * 创作台 root 的白名单校验（安全加固）。
- *
- * 这些接口能读写文本文件，而 root 由调用方给定——此前可传 /etc、/proc 等任意路径。
- * 现在只接受落在 $HOME 或 $DSH_HOME 之下的目录，并显式挡掉系统目录。
- */
-export function isAllowedStoryRoot(root: string): { ok: true } | { ok: false; reason: string } {
-  const target = resolve(String(root || ''))
-  if (!target || target === '/') return { ok: false, reason: 'root 不能是文件系统根目录' }
-  const home = resolve(process.env.HOME || '/root')
-  const dshHome = resolve(process.env.DSH_HOME || home)
-  const prefixes = [home, dshHome]
-  const inside = prefixes.some((base) => target === base || target.startsWith(base + sep))
-  if (!inside) return { ok: false, reason: `root 必须位于 ${home} 或 ${dshHome} 之下` }
-  const blocked = ['/etc', '/proc', '/sys', '/dev', '/boot', '/bin', '/sbin', '/usr', '/var/lib']
-  if (blocked.some((b) => target === b || target.startsWith(b + '/'))) {
-    return { ok: false, reason: 'root 指向系统目录，已拒绝' }
-  }
-  return { ok: true }
-}
-
 export function safeJoin(root: string, rel: string): string {
   const base = resolve(root)
   const target = resolve(base, rel === '' || rel === '.' ? '.' : rel)
-  if (target !== base && !target.startsWith(base + sep)) {
+  // Windows 路径大小写不敏感，比较时折叠大小写；其余平台逐字比较。
+  const fold = (value: string): string => (process.platform === 'win32' ? value.toLowerCase() : value)
+  const a = fold(base)
+  const b = fold(target)
+  if (b !== a && !b.startsWith(a + sep)) {
     throw new Error('路径超出工作区范围')
   }
   return target
