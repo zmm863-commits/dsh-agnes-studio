@@ -62,8 +62,15 @@ const SHELL_OVERLAY = 'shell.overlay'
 const SESSION_ACTIONS_SLOT = 'conversation.session.header.actions'
 
 /** Sidebar entry icon (16px nav-icon look). */
+/**
+ * 侧边栏入口图标（16px nav-icon 观感）。
+ *
+ * 与包根目录的 icon.svg 同一个形象（场记板 + 播放三角），但这里必须是
+ * currentColor 的线条版：侧栏会跟随宿主主题换底色，带固定深色底板的图标
+ * 在浅色主题下会变成一块黑砖。
+ */
 const SIDEBAR_ICON =
-  '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="3" width="13" height="10" rx="2.5"/><path d="M4 8.5l2.5 2.5L12 5.5"/></svg>'
+  '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.6" y="4.7" width="12.8" height="9.1" rx="1.6"/><path d="M1.6 7.5h12.8"/><path d="M3.5 4.7 5.1 2.3M6.7 4.7 8.3 2.3M9.9 4.7 11.5 2.3"/><path d="M6.9 9.5v3.5l3-1.75Z" fill="currentColor" stroke="none"/></svg>'
 
 /**
  * 把一段文本发进指定会话。

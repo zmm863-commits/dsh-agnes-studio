@@ -1,27 +1,70 @@
 # 🎬 dsh-agnes-studio — 泡泡猫的影视工具
 
+[![npm version](https://img.shields.io/npm/v/dsh-agnes-studio)](https://www.npmjs.com/package/dsh-agnes-studio)
+[![DSH](https://img.shields.io/badge/DSH-0.2.2--rc.5%20tested-2ea44f)](#兼容性)
+[![License](https://img.shields.io/badge/license-MIT-3b82f6)](LICENSE)
+
+一个 DSH 侧边栏插件：把**生图 → 生视频 → 短剧 / 口播 / 封面 / 提示词**这条创作流水线放进同一个浮层面板，并全量并入 Oh Story 的短剧、网文、视频解说、小说改游戏技能集（原 `@oh-story/dsh` 不再是独立插件行）。
+
+需要 DSH `>=0.2.0-rc.1 <0.3.0`（本机实测 `0.2.2-rc.5`）。**插件包里不含任何 API Key**，Key 由你在各厂商申请后配置，宿主进程读取，浏览器不接触。
+
+## 3 步上手
+
+### ① 装
+
+```bash
+dsh plugin --profile web add dsh-agnes-studio
+# 装完重启 DSH（宿主半有变），再刷新浏览器页面
+```
+
+`dsh plugin` 会装包并维护 profile 里 `dsh.profile.bundles` 的那一行。旧版 profile 的手工 `npm install` 流程（本仓库长期实测的写法）保留在下方[手动安装](#手动安装旧版-profile)。
+
+### ② 配 Key
+
+至少配**一个**厂商，否则模型下拉全是灰的。变量名是「厂商名大写 + `_API_KEY`」：
+
+| 厂商 | 变量名 | 去哪申请 |
+|---|---|---|
+| Agnes | `AGNES_API_KEY` | <https://platform.agnes-ai.cn> 注册后在控制台创建（图 / 视频有免费额度） |
+| DeepSeek | `DEEPSEEK_API_KEY` | DeepSeek 开放平台 `platform.deepseek.com` → API keys |
+| Qwen（阿里云百炼） | `QWEN_API_KEY` | 百炼控制台 `bailian.console.aliyun.com` |
+| 豆包（火山方舟） | `DOUBAO_API_KEY` | 方舟控制台 `console.volcengine.com/ark` |
+| MiniMax | `MINIMAX_API_KEY` | MiniMax 开放平台 `platform.minimaxi.com` |
+| Ollama | 不需要 Key | 本机跑着 `11434` 端口即可 |
+| MiMo（仅口播 TTS） | `MIMO_API_KEY` | 从小米 MiMo 平台自行申请 |
+
+填到哪（优先级从高到低）：
+
+1. **面板「设置」→ 厂商密钥**：直接填、保存、点「测试」。填完立刻生效，不用重启。
+2. **DSH 设置 / 凭据**：名字同上（`AGNES_API_KEY` 等）。
+3. **本机 `.env`**（`$DSH_HOME/.env` 或启动目录）：写法同上；`.env` 只在 DSH 启动时读一次，改完要完整重启。
+
+### ③ 验证
+
+1. 侧边栏点「🎬 泡泡猫的影视工具」，浮层应打开、对话框仍可用。
+2. 进「设置」→「默认模型（按用途）」，顶部应显示 `可选模型：可用 N 个、未配置 Key M 个（已置灰）`。
+3. 点「刷新模型列表」：配好的厂商会让 M 变小、N 变大。
+4. 切到「生图」出一张图 —— 出图即代表「Key → 宿主代理 → 厂商端点」整条链路通了，视频 / 短剧 / 口播复用同一条链路。
+
+## 配置与排错
+
+- **读不到 Key / 生图失败**：`docs/agnes-key-troubleshooting.md` 里的整段提示词可以直接贴给 DSH 助手，它会自己检查 `.env`、调 `/agnes-studio/api/status`、写入 Key，并告诉你何时重启。常见原因见下方[故障排查](#故障排查面板读不到-key--生图失败)。
+- **装完点不开 / 某个任务跑到一半失败**：见 `docs/DETAIL.zh.md` 的「失败处置说明」，按安装、宿主重启、Key 读取路径、单模型报错的顺序排查。
+- **页签全览与各厂商 Key 细节**（含手动安装、端点覆盖、卸载复位）：[`docs/DETAIL.zh.md`](docs/DETAIL.zh.md)。
+
+## 版本说明
+
 > **v1.0.0 重构版** · 15 个页面统一为「左展示 / 右参数」两列骨架，统一深色皮肤与表单控件，
 > 此前的空壳功能（背景视频 / MTV / 公众号 / 小说工具 / 工具箱 TTS / 视频反推）全部换成真实实现。
 > 📖 完整发布说明（每项都带截图或成片）：[完整发布说明](https://gitee.com/paopaocat/dsh-agnes-studio/blob/main/docs/release/v1.0.0/README.md)
-
-## 兼容性
-
-| 项目 | 要求 |
-|---|---|
-| **DSH 版本** | **0.2.2-rc.3（实测通过）** |
-| 官方包范围 | `dsh-host-webserver` / `dsh-client-runtime`：`^0.1.0-rc.6 \|\| ^0.2.0-rc.1` |
-| Cordis | `^4.0.1` |
-| 客户端注入 | runtime / store / ui-conversation / ui-layout / ui-tool（缺一不可） |
-| 平台 | web（桌面版与 `dsh web` 均可） |
-| 本机依赖 | ffmpeg + ffprobe、任一 CJK 字体；口播另需 `MIMO_API_KEY` |
-
-> 宿主半改动需**重启 DSH**；客户端半刷新页面即可。
+>
+> 各版本修复细节看 [CHANGELOG.md](CHANGELOG.md)。
 
 充分利用 Agnes AI 免费生图/视频大模型的 DSH 插件（内部名：Agnes 创意工作站）。
 
 ## 界面
 
-15 个功能页，全部实数截图（v0.7.0）。
+15 个功能页，全部为真机实拍截图。**截图集对应 v0.7.0 的界面**；1.1.7 新增的「生成阅历」（历史参数回填、种子、批量、A/B 对比）与短剧逐镜审核不在其中，细节见 [CHANGELOG](CHANGELOG.md) 与 [docs/开发周期-1.1.7-20261213.md](docs/开发周期-1.1.7-20261213.md)。
 
 | 🎨 生图 | 🎬 生视频 |
 |---|---|
@@ -114,6 +157,19 @@ vendor/oh-story/    ← 上游 ~23MB 原样存放（index.js/client.js/四套技
 > 已并入的实例请把 `@oh-story/dsh` 从 profile 的 `dsh.profile.bundles` 与 `dependencies` 中移除，避免技能重复注册。
 
 
+## 兼容性
+
+| 项目 | 要求 |
+|---|---|
+| **DSH 版本** | **0.2.2-rc.5（本机实测）**；设计范围 `>=0.2.0-rc.1 <0.3.0` |
+| 官方包范围 | `dsh-host-webserver` / `dsh-client-runtime`：`^0.1.0-rc.6 \|\| ^0.2.0-rc.1` |
+| Cordis | `^4.0.1` |
+| 客户端注入 | runtime / store / ui-conversation / ui-layout / ui-tool（缺一不可） |
+| 平台 | web（桌面版与 `dsh web` 均可） |
+| 本机依赖 | ffmpeg + ffprobe、任一 CJK 字体；口播另需 `MIMO_API_KEY` |
+
+> 宿主半改动需**重启 DSH**；客户端半刷新页面即可。
+
 ## 环境依赖
 
 短剧合成与口播需要本机具备：
@@ -142,13 +198,15 @@ brew install ffmpeg && brew install --cask font-noto-sans-cjk-sc
 - **拼接自动归一化** — 镜头分辨率或帧率不一致时逐个归一化再拼，避免时间轴错乱
 
 
-## 安装
+## 手动安装（旧版 profile）
+
+没有 `dsh plugin` 命中的环境里，按 profile 手工装（这也是本仓库长期实测的路径）：
 
 ```bash
 cd /dsh/profiles/web
 npm install dsh-agnes-studio
 # 编辑 package.json 的 dsh.profile.bundles 添加 "dsh-agnes-studio"
-# 编辑 package.json 的 dependencies 添加 "dsh-agnes-studio": "^0.7.1"
+# 编辑 package.json 的 dependencies 添加 "dsh-agnes-studio": "^1.1.0"（按 npm 上的最新版本填）
 # 若 profile 里还有 "@oh-story/dsh"：从 bundles 和 dependencies 中移除（能力已并入），否则技能会重复注册
 # 重启 DSH 容器
 ```
@@ -192,11 +250,11 @@ npm install dsh-agnes-studio
 6. **封面**：切到「📕 封面」→ 上传 TXT/DOCX 或手填书名 → 选风格 → 生成封面
 7. **提示词**：切到「✨ 提示词」→ 选专家类型 → 中文想法 → 生成中英文提示词
 8. **创作台**：切到「✍️ 创作台」→ 选工作区 → 输入名字建项目 → 照流程逐步点「✨ 生成」→ 点「🔄 刷新进度」看结果
-9. **模型**：切到「🧩 模型」→ 查看全部可用模型（标注厂商）→ 增删自定义模型
-10. **设置**：切到「⚙ 设置」→ 查看各厂商 API Key 状态与配置指引
+9. **转提示词**：切到「🔁 转提示词」→ 上传图片或视频 → 选 Target（通用 / Veo / 可灵 / Wan / Midjourney / FLUX 等）→ 得到可复用的提示词
+10. **设置**：切到「⚙ 设置」→ 各厂商 Key 与 Base URL、自定义模型、按用途的默认模型、DSH 已配置模型；模型清单已并入这一页
 11. 关闭：标题栏 ✕、Esc，或再次点击侧边栏入口
 
-> **导航分三组**：生成（生图 / 生视频）· 创作（短剧 / 画布 / 口播 / 封面 / 提示词）· 配置（模型 / 设置）。
+> **导航分三组**：生成（生图 / 生视频）· 创作（创作台 / 短剧 / 背景视频 / MTV / 小说工具 / 多能宝箱 / 视频解析 / 公众号 / 画布 / 口播 / 封面 / 提示词 / 转提示词）· 配置（设置）。
 > **标题栏 🪟** 切换面板尺寸；**生图/生视频右侧参数栏**可点「⇥ 收起参数」让预览占满。
 
 > ⚠️ 改动了插件**宿主半**（`lib/index.js`）后需**重启 DSH** 才生效；只改客户端刷新页面即可。

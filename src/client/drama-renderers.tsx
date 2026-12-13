@@ -8,7 +8,12 @@
  * 留在 drama-panel.tsx 的只有 DramaPanelProps 与主组件（状态、轮询、确认动作）。
  */
 import { createElement } from './react-shim.ts'
-import { type DramaTask, type DramaShot, type VideoResult } from './drama.ts'
+import {
+  type DramaTask, type DramaShot, type VideoResult, type VideoVersion, type ReviewStatus,
+  type ReworkReason, type DramaPreflightReport,
+  REWORK_REASONS, versionsOf, reviewStatusOf, previewVersion, versionMediaUrl,
+  reviewCounts, ledgerTotals,
+} from './drama.ts'
 
 export const TEXT_MODELS: { value: string; label: string }[] = [
   { value: 'agnes-3.0-flash', label: 'Agnes 3.0 Flash (免费)' },
@@ -84,6 +89,56 @@ export function getStepIndex(task: DramaTask): number {
   if (byStep >= 0) return byStep
 
   return 0   // started / pending / failed / stopped：退回第一步，至少不误导
+}
+
+// ─── 制片台账的格式化 / 标签 ────────────────────────────────────────────────
+
+/** 审核状态中文标签 */
+export const REVIEW_LABELS: Record<ReviewStatus, string> = {
+  pending: '待审',
+  approved: '已通过',
+  rework: '需重做',
+  skipped: '已跳过',
+}
+
+/** 秒 → 「1 分 05 秒」/「42.3 秒」 */
+export function formatDuration(seconds: number): string {
+  const s = Number(seconds) || 0
+  if (s <= 0) return '—'
+  if (s < 60) return s.toFixed(1) + ' 秒'
+  const m = Math.floor(s / 60)
+  const rest = Math.round(s - m * 60)
+  return `${m} 分 ${String(rest).padStart(2, '0')} 秒`
+}
+
+/** 毫秒 → 「48 分钟」/「3 分 20 秒」/「—」 */
+export function formatElapsed(ms: number): string {
+  const total = Math.round((Number(ms) || 0) / 1000)
+  if (total <= 0) return '—'
+  if (total < 60) return `${total} 秒`
+  const m = Math.floor(total / 60)
+  const rest = total - m * 60
+  return rest > 0 ? `${m} 分 ${rest} 秒` : `${m} 分钟`
+}
+
+/**
+ * 成本文案。
+ *
+ * 单价为 0 时显示「未设单价」而不是 ¥0.00：0 是「不估算」，不是「免费」，
+ * 显示成 0 会让人以为生成不要钱。
+ */
+export function formatCost(estCost: number, priced: boolean): string {
+  if (!priced) return '未设单价（不估算）'
+  return '估算 ¥' + (Number(estCost) || 0).toFixed(2)
+}
+
+/** 审核徽标（颜色只走 class，深浅色主题在 31 层统一定义）。 */
+function reviewBadge(status: ReviewStatus, reason?: ReworkReason) {
+  return createElement(
+    'span',
+    { className: 'agdr-badge agdr-badge-' + status },
+    REVIEW_LABELS[status] + (status === 'rework' && reason ? `（${reason}）` : ''),
+  )
 }
 
 export function getTaskPreview(task: DramaTask): string {
@@ -370,8 +425,117 @@ export function renderAssets(task: DramaTask) {
   )
 }
 
-/** Storyboard shot list with video generation controls. */
-export function renderShots(task: DramaTask, onConfirmVideo: (shotIndex: number) => void) {
+/** 分镜卡片的交互回调（由 drama-panel 提供）。 */
+export interface ShotRenderOptions {
+  /** 生成 / 重做单镜（每次都会新增一个版本） */
+  onGenerate: (shotIndex: number) => void
+  onReview: (
+    shotIndex: number,
+    action: 'approve' | 'rework' | 'skip' | 'reset',
+    reason?: ReworkReason,
+    versionId?: string,
+  ) => void
+  /** 每镜当前预览的版本 id（本地视图状态，不写回 Host） */
+  previews: Record<number, string>
+  onPreview: (shotIndex: number, versionId: string) => void
+  /** 视频单价（元/秒），0 = 不估算 */
+  costPerSecond: number
+  onCostPerSecondChange: (value: number) => void
+}
+
+/**
+ * 分镜区顶部的汇总条。
+ *
+ * 第一行是审核进度，第二行是花钱进度：逐镜验收时这两组数字必须同时可见，
+ * 否则「还差 5 镜」和「已经抽了 31 次」会各看各的，很容易在返工里超支。
+ */
+export function renderReviewSummary(
+  task: DramaTask,
+  opts: Pick<ShotRenderOptions, 'costPerSecond' | 'onCostPerSecondChange'>,
+) {
+  const counts = reviewCounts(task)
+  const ledger = ledgerTotals(task, opts.costPerSecond)
+
+  return createElement(
+    'div',
+    { className: 'agdr-summary' },
+    createElement(
+      'div',
+      { className: 'agdr-summary-line' },
+      createElement('span', { className: 'agdr-summary-strong' }, `已通过 ${counts.approved}/${counts.total}`),
+      createElement('span', null, ` · 需重做 ${counts.rework}`),
+      createElement('span', null, ` · 待审 ${counts.pending}`),
+      counts.skipped > 0 ? createElement('span', null, ` · 跳过 ${counts.skipped}`) : null,
+    ),
+    createElement(
+      'div',
+      { className: 'agdr-summary-line' },
+      createElement('span', null, `抽卡 ${ledger.attempts} 次`),
+      createElement('span', null, ` · ${formatCost(ledger.est_cost, ledger.priced)}`),
+      createElement('span', null, ` · 累计 ${formatElapsed(ledger.elapsed_ms)}`),
+      createElement(
+        'label',
+        { className: 'agdr-price-wrap', title: '视频单价（元/秒），只用于估算成本；填 0 表示不估算' },
+        createElement('span', null, '单价 ¥/秒'),
+        createElement('input', {
+          className: 'agnes-input agdr-price',
+          type: 'number',
+          min: 0,
+          step: 0.01,
+          value: String(opts.costPerSecond || 0),
+          onChange: (e: Event) => {
+            const v = Number((e.target as HTMLInputElement).value)
+            opts.onCostPerSecondChange(isFinite(v) && v > 0 ? v : 0)
+          },
+        }),
+      ),
+    ),
+  )
+}
+
+/** 版本条：v1 / v2 / v3；失败版本置灰不可点，通过版本打勾。 */
+function renderVersionBar(task: DramaTask, vr: VideoResult, opts: ShotRenderOptions, selectedId?: string) {
+  const versions = versionsOf(vr)
+  if (versions.length === 0) return null
+
+  return createElement(
+    'div',
+    { className: 'agdr-versions' },
+    createElement('span', { className: 'agdr-versions-label' }, '版本'),
+    ...versions.map((v: VideoVersion) => {
+      const active = v.id === selectedId
+      const approved = v.id === vr.approved_version_id
+      const failed = v.status === 'failed'
+      return createElement(
+        'button',
+        {
+          key: v.id,
+          type: 'button',
+          className:
+            'agdr-version-chip' +
+            (active ? ' active' : '') +
+            (approved ? ' approved' : '') +
+            (failed ? ' failed' : ''),
+          // 失败版本没有文件，点开只会得到 404；原因放在 tooltip 里
+          disabled: failed,
+          title: failed
+            ? (v.note || '这一版生成失败')
+            : `${v.model || '未知模型'} · ${formatDuration(v.duration)}${v.note ? ' · ' + v.note : ''}`,
+          onClick: () => opts.onPreview(vr.shot_index, v.id),
+        },
+        v.id + (approved ? ' ✓' : failed ? ' ✕' : ''),
+      )
+    }),
+  )
+}
+
+/**
+ * 分镜列表：每镜一张卡片。
+ *
+ * 卡片同时承载三件事：版本（哪一版能看）、审核（过 / 退回 / 重做）、台账（花了多少）。
+ * 验收时这三件事必须一起看，拆成三块就得来回滚。
+ */
+export function renderShots(task: DramaTask, opts: ShotRenderOptions) {
   const shots: DramaShot[] = task.shots || task.storyboard?.shots || []
   const videoResults: VideoResult[] = task.video_results || []
 
@@ -396,149 +560,232 @@ export function renderShots(task: DramaTask, onConfirmVideo: (shotIndex: number)
       { className: 'agnes-section-title' },
       '分镜 (' + shots.length + ' 个镜头)',
     ),
+    renderReviewSummary(task, opts),
     ...shots.map((shot, idx) => {
       const vr = videoResults.find((v) => v.shot_index === shot.shot_index)
-      const isGenerating = vr?.status === 'generating' || vr?.status === 'pending'
+      const review = reviewStatusOf(vr)
+      const versions = versionsOf(vr)
+      // generating = 正在花钱：所有会再次提交的按钮都必须禁用（双击 = 双扣费）
+      const busy = vr?.status === 'generating'
+      const pv = previewVersion(vr, opts.previews[shot.shot_index])
+      const canApprove = Boolean(pv && pv.status === 'completed' && !busy)
+      const previewUrl = versionMediaUrl(task.drama_id, pv) || vr?.video_url || null
 
       return createElement(
         'div',
         {
           key: idx,
-          className: 'agnes-custom-model-item',
-          style: {
-            flexDirection: 'column',
-            alignItems: 'flex-start',
-            padding: '12px',
-          },
+          className: 'agnes-custom-model-item agdr-shot',
+          style: { flexDirection: 'column', alignItems: 'stretch', padding: '12px' },
         },
-        // Header row
+        // 头部：镜号 + 审核徽标 + 生成状态
         createElement(
           'div',
-          { style: { display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center' } },
-          createElement(
-            'span',
-            { style: { fontWeight: 600, fontSize: '13px' } },
-            '镜头 ' + shot.shot_index,
-          ),
-          vr
-            ? vr.status === 'completed'
+          { className: 'agdr-shot-head' },
+          createElement('span', { className: 'agdr-shot-title' }, '镜头 ' + shot.shot_index),
+          reviewBadge(review, vr?.rework_reason),
+          busy
+            ? createElement('span', { className: 'agnes-badge agnes-badge-generating' }, '生成中')
+            : vr?.status === 'completed'
               ? createElement('span', { className: 'agnes-badge agnes-badge-free' }, '已生成')
-              : isGenerating
-                ? createElement('span', { className: 'agnes-badge agnes-badge-generating' }, '生成中')
-                : vr.status === 'failed'
-                  ? createElement('span', { className: 'agnes-badge agnes-badge-error' }, '失败')
-                  : null
-            : null,
+              : vr?.status === 'failed'
+                ? createElement('span', { className: 'agnes-badge agnes-badge-error' }, '失败')
+                : createElement('span', { className: 'agnes-badge agnes-badge-generating' }, '未生成'),
         ),
-        // Scene description
+        // 版本条
+        vr ? renderVersionBar(task, vr, opts, pv?.id) : null,
+        // 分镜信息
         createElement(
           'div',
-          {
-            style: {
-              fontSize: '12px',
-              color: 'var(--ag-text-3, #6e80a3)',
-              marginTop: '4px',
-              lineHeight: '1.5',
-            },
-          },
+          { className: 'agdr-shot-desc' },
           (shot.scene_desc || '').slice(0, 100) +
             (shot.scene_desc && shot.scene_desc.length > 100 ? '…' : ''),
         ),
-        // Camera info
         shot.camera
           ? createElement(
               'div',
-              {
-                style: {
-                  fontSize: '11px',
-                  color: 'var(--ag-text-2, #2a3c5e)',
-                  marginTop: '2px',
-                },
-              },
-              '' +
-                shot.camera +
-                (shot.camera_movement ? ' / ' + shot.camera_movement.intent : ''),
+              { className: 'agdr-shot-meta' },
+              shot.camera + (shot.camera_movement ? ' / ' + shot.camera_movement.intent : ''),
             )
           : null,
-        // Action
-        shot.action
+        shot.action ? createElement('div', { className: 'agdr-shot-meta' }, shot.action) : null,
+        shot.dialogue ? createElement('div', { className: 'agdr-shot-dialogue' }, shot.dialogue) : null,
+        // 当前预览版本的视频
+        previewUrl
+          ? createElement('video', { src: previewUrl, controls: true, className: 'agdr-video' })
+          : null,
+        // 台账
+        vr
           ? createElement(
               'div',
-              {
-                style: {
-                  fontSize: '11px',
-                  color: 'var(--ag-text-2, #2a3c5e)',
-                  marginTop: '2px',
+              { className: 'agdr-shot-ledger' },
+              // 成本按「当前单价 × 计费秒数」现算：Host 侧 est_cost 可能按旧单价算过
+              `抽卡 ${vr.attempts || versions.length} 次 · ${formatCost(
+                (Number(vr.billed_seconds) || 0) * (opts.costPerSecond > 0 ? opts.costPerSecond : 0),
+                opts.costPerSecond > 0,
+              )} · 耗时 ${formatElapsed(vr.elapsed_ms)}`,
+            )
+          : null,
+        // 审核 + 重做
+        createElement(
+          'div',
+          { className: 'agdr-actions' },
+          createElement(
+            'button',
+            {
+              className: 'agnes-btn agnes-btn-sm agnes-btn-primary',
+              disabled: !canApprove,
+              title: canApprove ? '把当前预览的这一版设为通过' : '还没有可用的视频版本',
+              onClick: () => {
+                if (vr) opts.onReview(shot.shot_index, 'approve', undefined, pv?.id)
+              },
+            },
+            '✓ 通过',
+          ),
+          createElement(
+            'select',
+            {
+              className: 'agnes-select agdr-reason',
+              disabled: busy,
+              value: review === 'rework' ? (vr?.rework_reason || '') : '',
+              title: '选择退回原因（选中即记录）',
+              onChange: (e: Event) => {
+                const val = (e.target as HTMLSelectElement).value
+                if (!val) return
+                opts.onReview(shot.shot_index, 'rework', val as ReworkReason)
+              },
+            },
+            createElement('option', { value: '' }, '↺ 退回原因…'),
+            ...REWORK_REASONS.map((r) => createElement('option', { key: r, value: r }, r)),
+          ),
+          createElement(
+            'button',
+            {
+              className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
+              disabled: busy,
+              title: busy ? '这一镜正在生成，等它结束再重做' : '再生成一个新版本（会产生费用）',
+              onClick: () => opts.onGenerate(shot.shot_index),
+            },
+            busy ? '生成中…' : versions.length > 0 ? '重做' : '生成视频',
+          ),
+          // 手滑点错「通过」时的退路，免得只能靠重做来重置
+          review !== 'pending'
+            ? createElement(
+                'button',
+                {
+                  className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+                  disabled: busy,
+                  title: '撤销审核结论，回到待审',
+                  onClick: () => opts.onReview(shot.shot_index, 'reset'),
                 },
-              },
-              '' + shot.action,
-            )
-          : null,
-        // Dialogue
-        shot.dialogue
-          ? createElement(
-              'div',
-              {
-                style: {
-                  fontSize: '12px',
-                  fontStyle: 'italic',
-                  marginTop: '4px',
-                  color: '#a29bfe',
-                  padding: '4px 8px',
-                  borderRadius: '4px',
-                  background: 'rgba(162,155,254,0.08)',
-                },
-              },
-              '' + shot.dialogue,
-            )
-          : null,
-        // Generate button
-        vr?.status !== 'completed' &&
-        vr?.status !== 'generating' &&
-        vr?.status !== 'pending'
-          ? createElement(
-              'button',
-              {
-                className: 'agnes-btn agnes-btn-sm agnes-btn-primary',
-                style: { marginTop: '6px' },
-                onClick: () => onConfirmVideo(shot.shot_index),
-              },
-              '生成视频',
-            )
-          : null,
-        // Video preview
-        vr?.video_url
-          ? createElement('video', {
-              src: vr.video_url,
-              controls: true,
-              style: {
-                width: '100%',
-                marginTop: '8px',
-                borderRadius: '8px',
-              },
-            })
-          : null,
-        // Error message
-        vr?.error
-          ? createElement(
-              'div',
-              {
-                style: {
-                  fontSize: '11px',
-                  color: '#ff6b6b',
-                  marginTop: '4px',
-                },
-              },
-              '' + vr.error,
-            )
-          : null,
+                '撤销审核',
+              )
+            : null,
+        ),
+        vr?.error ? createElement('div', { className: 'agdr-error' }, vr.error) : null,
       )
     }),
   )
 }
 
 /**
- * 成片区：一键生成全部镜头 → 合成成片（可烧字幕）→ 预览/下载。
+ * 合成前检查报告（成片区展示）。
+ *
+ * 门禁的重点是「别静默跳过」：哪些镜号通过了、哪些没通过、哪些根本没视频，
+ * 必须逐条列出来，而不是合成完才发现少了两镜。
+ */
+export function renderPreflightReport(
+  report: DramaPreflightReport,
+  opts: {
+    includeUnreviewed: boolean
+    merging: boolean
+    onToggleIncludeUnreviewed: (value: boolean) => void
+  },
+) {
+  const blocked = report.unapproved.length > 0 && !report.include_unreviewed
+  const verdict = report.ok
+    ? '可以合成'
+    : blocked
+      ? '被审核门禁拦住（先审核，或显式包含未审镜头）'
+      : report.included_shots.length === 0
+        ? '没有可拼接的镜头'
+        : '暂不可合成'
+
+  const row = (label: string, value: string, cls?: string) =>
+    createElement(
+      'div',
+      { className: 'agdr-report-row' },
+      createElement('span', { className: 'agdr-report-label' }, label),
+      createElement('span', { className: cls || 'agdr-report-value' }, value),
+    )
+
+  return createElement(
+    'div',
+    { className: 'agdr-report' + (report.ok ? ' ok' : ' blocked') },
+    createElement(
+      'div',
+      { className: 'agdr-report-head' },
+      createElement('span', null, '合成前检查'),
+      createElement('span', { className: 'agdr-report-verdict' }, verdict),
+    ),
+    row(
+      '镜头',
+      `${report.total_shots} 镜 · 已通过 ${report.approved.length} · 未通过 ${report.unapproved.length} · 缺失 ${report.missing.length}`,
+    ),
+    row(
+      '时长',
+      `${formatDuration(report.total_duration)} / 目标 ${formatDuration(report.target_duration)}` +
+        `（将拼接 ${report.included_shots.length} 镜）`,
+    ),
+    row(
+      '视频文件',
+      report.all_have_video ? '全部有视频文件' : `缺 ${report.missing.length} 镜的视频文件`,
+      report.all_have_video ? 'agdr-report-value good' : 'agdr-report-value warn',
+    ),
+    row('字幕', `字幕条数 ${report.subtitle_count}`),
+    report.approved.length > 0
+      ? row('已通过', report.approved.map((a) => `镜头 ${a.shot_index}`).join('、'))
+      : null,
+    report.unapproved.length > 0
+      ? row(
+          '未通过',
+          report.unapproved.map((u) => `镜头 ${u.shot_index}（${u.note}）`).join('、'),
+          'agdr-report-value warn',
+        )
+      : null,
+    report.missing.length > 0
+      ? row(
+          '缺失',
+          report.missing.map((m) => `镜头 ${m.shot_index}（${m.note}）`).join('、'),
+          'agdr-report-value warn',
+        )
+      : null,
+    createElement(
+      'label',
+      {
+        className: 'agdr-toggle',
+        title: '默认关闭：成片只拼审核通过的镜头',
+      },
+      createElement('input', {
+        type: 'checkbox',
+        checked: opts.includeUnreviewed,
+        disabled: opts.merging,
+        onChange: (e: Event) => opts.onToggleIncludeUnreviewed((e.target as HTMLInputElement).checked),
+      }),
+      createElement('span', null, '包含未审镜头'),
+      opts.includeUnreviewed
+        ? createElement(
+            'span',
+            { className: 'agdr-risk' },
+            '⚠️ 已开启：未通过 / 需重做的镜头也会进成片，请自行承担风险',
+          )
+        : createElement('span', { className: 'agdr-hint' }, '（默认只拼接「已通过」的镜头）'),
+    ),
+  )
+}
+
+/**
+ * 成片区：按范围生成 → 合成前检查 → 合成成片（可烧字幕）→ 预览/下载。
  * 只在已经有分镜、且不在早期步骤时出现。
  */
 export function renderFinalCut(
@@ -547,19 +794,26 @@ export function renderFinalCut(
     merging: boolean
     finalCut: { url: string; duration: number; shots: number } | null
     notice: string
+    preflight: DramaPreflightReport | null
+    includeUnreviewed: boolean
+    onToggleIncludeUnreviewed: (value: boolean) => void
     ffmpegMissing?: boolean
     ffmpegHint?: string
-    onGenerateAll: () => void
+    onGenerateMissing: () => void
+    onGenerateFailed: () => void
+    onGenerateRework: () => void
     onMerge: (withSubtitles: boolean) => void
   },
 ) {
   const results = task.video_results || []
   if (results.length === 0) return null
 
+  const counts = reviewCounts(task)
   const done = results.filter((v) => v.status === 'completed').length
   const failed = results.filter((v) => v.status === 'failed').length
-  const generating = results.some((v) => v.status === 'generating' || v.status === 'pending')
-  const canMerge = done > 0 && !opts.merging
+  const pending = results.filter((v) => v.status === 'pending').length
+  const generating = results.some((v) => v.status === 'generating')
+  const canMerge = !opts.merging && Boolean(opts.preflight && opts.preflight.ok)
   const notStarted = done === 0 && !generating
 
   return createElement(
@@ -572,24 +826,45 @@ export function renderFinalCut(
       createElement(
         'div',
         { className: 'agdp-next-head' },
-        createElement('span', { className: 'agdp-next-icon' }, notStarted ? '👉' : (generating ? '⏳' : '✅')),
+        createElement('span', { className: 'agdp-next-icon' }, notStarted ? '👉' : generating ? '⏳' : '✅'),
         createElement(
           'div',
           null,
-          createElement('div', { className: 'agdp-next-title' },
-            notStarted ? '下一步：生成镜头视频' : (generating ? '镜头生成中…' : '镜头已就绪，可以合成成片')),
-          createElement('div', { className: 'agdp-next-sub' },
-            `镜头进度：${done}/${results.length} 已完成` +
+          createElement(
+            'div',
+            { className: 'agdp-next-title' },
+            notStarted
+              ? '下一步：生成镜头视频'
+              : generating
+                ? '镜头生成中…'
+                : pending > 0
+                  ? `还有 ${pending} 镜没生成`
+                  : failed > 0
+                    ? `有 ${failed} 镜生成失败`
+                    : counts.rework > 0
+                      ? `有 ${counts.rework} 镜需要重做`
+                      : '镜头已就绪，可以合成成片',
+          ),
+          createElement(
+            'div',
+            { className: 'agdp-next-sub' },
+            `镜头进度：${done}/${results.length} 已生成` +
+              ` · 已通过 ${counts.approved}/${counts.total}` +
               (failed > 0 ? ` · ${failed} 个失败` : '') +
-              (generating ? ' · 生成中…' : '')),
+              (generating ? ' · 生成中…' : ''),
+          ),
         ),
       ),
 
       opts.ffmpegMissing
-        ? createElement('div', { className: 'agdp-warn' },
-            '未检测到 ffmpeg，无法合成成片。' + (opts.ffmpegHint || '请先安装 ffmpeg。'))
+        ? createElement(
+            'div',
+            { className: 'agdp-warn' },
+            '未检测到 ffmpeg，无法合成成片。' + (opts.ffmpegHint || '请先安装 ffmpeg。'),
+          )
         : null,
 
+      // 批量按钮按「要补哪一批」拆开：已通过的镜头在三种范围里都会被引擎跳过
       createElement(
         'div',
         { className: 'agdp-next-actions' },
@@ -597,16 +872,42 @@ export function renderFinalCut(
           'button',
           {
             className: 'agnes-btn agnes-btn-primary',
-            disabled: generating,
-            onClick: opts.onGenerateAll,
+            disabled: generating || pending === 0,
+            title: '只生成从来没生成过的镜头',
+            onClick: opts.onGenerateMissing,
           },
-          generating ? '正在生成镜头…' : '一键生成全部镜头',
+          generating ? '正在生成镜头…' : `生成未生成${pending > 0 ? ` (${pending})` : ''}`,
         ),
         createElement(
           'button',
           {
             className: 'agnes-btn agnes-btn-secondary',
+            disabled: generating || failed === 0,
+            title: '只重跑生成失败的镜头',
+            onClick: opts.onGenerateFailed,
+          },
+          `重跑失败${failed > 0 ? ` (${failed})` : ''}`,
+        ),
+        createElement(
+          'button',
+          {
+            className: 'agnes-btn agnes-btn-secondary',
+            disabled: generating || counts.rework === 0,
+            title: '只重跑被退回的镜头',
+            onClick: opts.onGenerateRework,
+          },
+          `重跑需重做${counts.rework > 0 ? ` (${counts.rework})` : ''}`,
+        ),
+      ),
+      createElement(
+        'div',
+        { className: 'agdp-next-actions' },
+        createElement(
+          'button',
+          {
+            className: 'agnes-btn agnes-btn-secondary',
             disabled: !canMerge,
+            title: canMerge ? '只拼接「已通过」的镜头' : '先看下方合成前检查报告',
             onClick: () => opts.onMerge(false),
           },
           opts.merging ? '合成中…' : '合成成片',
@@ -622,6 +923,13 @@ export function renderFinalCut(
         ),
       ),
     ),
+    opts.preflight
+      ? renderPreflightReport(opts.preflight, {
+          includeUnreviewed: opts.includeUnreviewed,
+          merging: opts.merging,
+          onToggleIncludeUnreviewed: opts.onToggleIncludeUnreviewed,
+        })
+      : null,
     opts.notice
       ? createElement(
           'div',

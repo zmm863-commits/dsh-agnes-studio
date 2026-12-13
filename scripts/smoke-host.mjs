@@ -12,6 +12,7 @@
  * exercised on a live instance, not here.
  */
 import { dirname, join } from 'node:path'
+import { readFileSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -444,6 +445,16 @@ check('total merged skill count is 37', totalSkills === 37, `got ${totalSkills}`
   check('model-config surfaces the provider models', Array.isArray(row?.models) && row.models.includes('deepseek-v4.1-flash'), JSON.stringify(row))
   check('model-config keeps the human name for display', row?.name === 'DeepSeek Account', JSON.stringify(row))
 }
+
+// ── v1.1.7 短剧制片台（逐镜验收 + 多版本 + 合成门禁）──────────────────────
+// 这些断言跑在「产物文本」层面：短剧路由的行为测试在 drama 侧另有 66 项覆盖，
+// 这里守的是「打包后这些东西还在」—— 被 tree-shake、被回退、被误删都能立刻发现。
+const hostSource = readFileSync(join(root, 'lib', 'index.js'), 'utf8')
+check('drama shot review route is shipped', hostSource.includes('/review'))
+check('drama preflight route is shipped', hostSource.includes('preflight'))
+check('merge gate accepts include_unreviewed', hostSource.includes('include_unreviewed'))
+check('shot videos are versioned (basename-safe __v naming)', hostSource.includes('__v'))
+check('review status persisted on video results', hostSource.includes('review_status'))
 
 console.log('')
 if (failures.length > 0) {

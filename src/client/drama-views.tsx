@@ -13,7 +13,8 @@
 import { createElement } from './react-shim.ts'
 import { iconSvg } from './icons.ts'
 import {
-  type DramaTask, createDrama, importScript, getDramaStatus, stopDrama, resumeDrama, confirmDrama,
+  type DramaTask, type DramaPreflightReport, type ReworkReason,
+  createDrama, importScript, getDramaStatus, stopDrama, resumeDrama, confirmDrama,
   regenerateDrama, generateAllShotVideos, mergeDrama, pollDramaStatus, saveDramaTask, listDramaTasks,
   deleteDramaTask,
 } from './drama.ts'
@@ -42,6 +43,14 @@ export interface DramaViewVars {
   ffStatus: { available: boolean; hint: string } | null
   notice: string
   finalCut: { url: string; duration: number; shots: number } | null
+  /** 合成前检查报告（Host 返回的结构化结果，带镜号清单） */
+  preflight: DramaPreflightReport | null
+  /** 视频单价（元/秒），0 = 不估算 */
+  costPerSecond: number
+  /** 「包含未审镜头」显式开关，默认关 */
+  includeUnreviewed: boolean
+  /** 每镜当前预览的版本 id（本地状态，不写回 Host） */
+  previewVersions: Record<number, string>
 
   // ── 状态写入 ──
   setPrompt: (value: string) => void
@@ -54,6 +63,8 @@ export interface DramaViewVars {
   setEditContent: (value: string) => void
   setTaskList: (tasks: DramaTask[]) => void
   setSelectedTaskId: (id: string | null) => void
+  setIncludeUnreviewed: (value: boolean) => void
+  setCostPerSecond: (value: number) => void
 
   // ── 动作 ──
   handleStart: () => void | Promise<void>
@@ -64,7 +75,17 @@ export interface DramaViewVars {
   handleConfirmField: (field: 'story' | 'script', content: string) => void | Promise<void>
   handleRegenerateStep: (step: 'story' | 'script') => void | Promise<void>
   handleConfirmVideoShot: (shotIndex: number) => void | Promise<void>
-  handleGenerateAllVideos: () => void | Promise<void>
+  /** 批量生成：missing = 生成未生成 / failed = 重跑失败 / rework = 重跑需重做 */
+  handleGenerateBatch: (scope: 'missing' | 'failed' | 'rework') => void | Promise<void>
+  /** 逐镜审核：通过 / 退回 / 跳过 / 重置 */
+  handleReviewShot: (
+    shotIndex: number,
+    action: 'approve' | 'rework' | 'skip' | 'reset',
+    reason?: ReworkReason,
+    versionId?: string,
+  ) => void | Promise<void>
+  /** 切换某镜预览的版本 */
+  handlePreviewVersion: (shotIndex: number, versionId: string) => void
   handleMerge: (withSubtitles: boolean) => void | Promise<void>
 
   // ── 派生值 ──
@@ -238,10 +259,10 @@ export function renderNewTaskForm(v: DramaViewVars): unknown {
                     const stopPoll = pollDramaStatus(drama_id, (task) => {
                       saveDramaTask(task)
                       if (['completed', 'failed', 'stopped'].includes(task.status)) {
-                        stopPoll(); setTaskList(listDramaTasks())
+                        stopPoll(); void listDramaTasks().then(setTaskList)
                       }
                     }, 3000)
-                    setTaskList(listDramaTasks())
+                    void listDramaTasks().then(setTaskList)
                     setSelectedTaskId(drama_id)
                   } catch (err) {
                     setError(err instanceof Error ? err.message : '导入失败')
@@ -371,7 +392,12 @@ export function renderTaskList(v: DramaViewVars): unknown {
 }
 
 export function renderCenter(v: DramaViewVars): unknown {
-  const { currentTask, editContent, ffStatus, finalCut, handleConfirmField, handleConfirmVideoShot, handleGenerateAllVideos, handleMerge, handleRegenerateStep, handleResume, handleStop, merging, notice, setEditContent } = v
+  const {
+    currentTask, editContent, ffStatus, finalCut, handleConfirmField, handleConfirmVideoShot,
+    handleGenerateBatch, handleMerge, handleRegenerateStep, handleResume, handleStop, merging, notice, error,
+    setEditContent, preflight, includeUnreviewed, costPerSecond, previewVersions,
+    setIncludeUnreviewed, setCostPerSecond, handlePreviewVersion, handleReviewShot,
+  } = v
 
     if (!currentTask) {
       return createElement(
@@ -399,6 +425,9 @@ export function renderCenter(v: DramaViewVars): unknown {
       { className: 'agnes-center' },
       renderProgressSteps(task),
       renderStatusMessage(task),
+      // 审核 / 门禁 / 合成失败的错误原来只有「新建任务」表单里显示，
+      // 选中任务后点了没反应什么也看不到 —— 这里补一条可见的错误条。
+      error ? createElement('div', { className: 'agdr-error agdr-error-banner' }, error) : null,
       createElement(
         'div',
         { style: { flex: 1, overflowY: 'auto', padding: '12px 16px' } },
@@ -420,20 +449,30 @@ export function renderCenter(v: DramaViewVars): unknown {
         task.script && task.status !== 'paused_script' && stepIdx >= 1
           ? renderReadOnlySection({ title: '剧本', content: task.edited_script || task.script })
           : null,
-        // Shots
+        // Shots（逐镜：版本条 + 审核按钮 + 台账）
         stepIdx >= 2 && task.status !== 'paused_story' && task.status !== 'paused_script'
-          ? renderShots(task, handleConfirmVideoShot)
+          ? renderShots(task, {
+              onGenerate: handleConfirmVideoShot,
+              onReview: handleReviewShot,
+              previews: previewVersions,
+              onPreview: handlePreviewVersion,
+              costPerSecond,
+              onCostPerSecondChange: setCostPerSecond,
+            })
           : null,
         // Assets
         stepIdx >= 3 && task.status !== 'paused_story' && task.status !== 'paused_script'
           ? renderAssets(task)
           : null,
-        // Final cut (成片合成)
+        // Final cut (合成门禁 + 合成前检查报告)
         renderFinalCut(task, {
-          merging, finalCut, notice,
+          merging, finalCut, notice, preflight, includeUnreviewed,
           ffmpegMissing: ffStatus ? !ffStatus.available : false,
           ffmpegHint: ffStatus?.hint,
-          onGenerateAll: handleGenerateAllVideos,
+          onToggleIncludeUnreviewed: setIncludeUnreviewed,
+          onGenerateMissing: () => handleGenerateBatch('missing'),
+          onGenerateFailed: () => handleGenerateBatch('failed'),
+          onGenerateRework: () => handleGenerateBatch('rework'),
           onMerge: handleMerge,
         }),
       ),

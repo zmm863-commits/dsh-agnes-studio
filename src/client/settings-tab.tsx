@@ -38,7 +38,8 @@ export interface SettingsTabProps {
 }
 
 /**
- * 平台明确提供免费额度的模型；其余需要自备对应厂商的 API Key。
+ * 平台明确提供免费额度的模型；免费指的是不额外计费，不代表不用配 Key ——
+ * 每个厂商（含 Agnes）都要有自己申请并配置好的 API Key 才能调用。
  * 只列已经在代码里确认过的三个「推荐款」，不猜。
  */
 const FREE_MODEL_IDS = new Set([
@@ -89,8 +90,9 @@ export function SettingsTab(props: SettingsTabProps): unknown {
   /**
    * 一行一个模型：显示名 + 厂商 + 来源/计费。
    *
-   * 「内置」= Agnes 系列，API Key 随插件提供，无需自己配置（2.5 与 3.0 同属
-   * Agnes 平台，共用一个 Key）；「需 Key」= 其他厂商，要在对应平台申请。
+   * 「内置」= 插件内置的模型清单（免选型号，仍需你在 DSH 里配好对应厂商的 Key；
+   * 2.5 与 3.0 同属 Agnes 平台，共用一个 Key）；「需 Key」= 其他厂商，要在对应
+   * 平台申请后配置到 DSH；「自定义」= 你自己添加的模型。
    * 计费单独标：平台明确免费的标「免费」，其余标「按量」。
    */
   const modelRows = (models: Record<string, string>): unknown[] =>
@@ -139,7 +141,7 @@ export function SettingsTab(props: SettingsTabProps): unknown {
     createElement('div', { className: 'agnes-setting-group' },
       createElement('div', { className: 'agnes-setting-group-title' }, '配置指南'),
       createElement('div', { style: { fontSize: '12px', color: 'var(--ag-text-3, #6e80a3)', lineHeight: '1.6', marginBottom: '8px' } },
-        '如需使用付费模型，请在对应厂商平台获取 API Key 并配置到 DSH。',
+        '所有模型都需要对应厂商的 API Key（插件包里不含任何 Key）。Agnes 的图 / 视频有免费额度，但仍需自己的 AGNES_API_KEY；其余厂商按量计费。Key 可从下方入口获取后配置到 DSH。',
       ),
       createElement('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
         createElement('a', {
@@ -171,7 +173,7 @@ export function SettingsTab(props: SettingsTabProps): unknown {
         (customModels.length > 0 ? ` · 自定义 ${customModels.length} 个` : ''),
       ),
       createElement('div', { style: { fontSize: '12px', color: 'var(--ag-text-3, #6e80a3)', lineHeight: '1.6', margin: '4px 0 10px' } },
-        '「内置」= Agnes 系列，API Key 已随插件提供，开箱即用（2.5 与 3.0 同属 Agnes 平台，共用一个 Key）；「需 Key」= 需在对应厂商申请后配置到 DSH。计费另见「免费 / 按量」。',
+        '「内置」= 插件内置的模型清单（免选型号），仍需你在 DSH 里配好对应厂商的 Key（Agnes 2.5 与 3.0 同属 Agnes 平台，共用一个 Key）；「需 Key」= 需在对应厂商申请后配置到 DSH；「自定义」= 你自己添加的模型。计费另见「免费 / 按量」。',
       ),
 
       createElement('div', { style: { fontWeight: 600, fontSize: '12px', margin: '8px 0 6px' } }, `文本模型（${nText}）`),

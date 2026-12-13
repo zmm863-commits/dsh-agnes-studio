@@ -461,6 +461,43 @@ if (entry !== null) {
     entryBlocks.filter(b => /--ag-/.test(b)).join(' ').slice(0, 160))
 }
 
+// ── v1.1.7 生成阅历层（社区对标后的回归门禁）──────────────────────────
+// 1) 假进度必须绝迹：不允许再出现「定时器每拍把百分比 +N」的实现。
+//    图片接口没有进度回调，编出来的百分比会在几秒内冲到上限再卡住，看起来像死机。
+check('no fake percentage timer left in the client', !/Math\.min\(p \+ \d+, \d+\)/.test(source))
+
+// 2) 历史必须带参数快照 —— 「回填参数」的整套动作都建立在它上面。
+check('history items carry a parameter snapshot',
+  source.includes('durationMs') && /ratio: imageRatio/.test(source) && /seed: usedSeed/.test(source))
+
+// 3) 历史动作菜单（社区做法：Reuse from image）
+check('history action bar ships (回填参数 / 复用种子 / 收藏)',
+  source.includes('回填参数') && source.includes('复用种子'))
+
+// 4) 批量出图网格与种子控件
+check('batch grid and seed controls shipped',
+  source.includes('agnes-batch-thumb') && source.includes('agnes-seed-mode'))
+
+// 5) 没有真实进度时用不确定进度条，而不是编数字
+check('indeterminate progress bar shipped', source.includes('agnes-progress-indeterminate'))
+
+// 6) A/B 对比滑杆
+check('A/B compare slider shipped', source.includes('agnes-compare-range'))
+
+// 7) 提示词历史（流水 + 收藏）
+check('prompt history chips shipped', source.includes('agnes-prompt-chip'))
+
+// 8) 「复制诊断」必须带构建期注入的版本号 —— 反馈时第一个要问的就是「哪一版」
+check('diagnostics carry the injected plugin version', /插件：dsh-agnes-studio v/.test(source))
+
+// 9) Ctrl/Cmd+Enter 开跑：必须在 capture 阶段注册，否则面板里的输入框会先吞掉按键
+check('Ctrl/Cmd+Enter shortcut wired in capture phase',
+  /addEventListener\("keydown", [A-Za-z_$][\w$]*, true\)/.test(source))
+
+// 10) 粘贴截图直接进参考图
+check('clipboard image paste wired',
+  /addEventListener\("paste"/.test(source) && source.includes('clipboardData'))
+
 console.log('')
 if (failures.length > 0) {
   console.log(`FAILED: ${failures.length} check(s) — ${failures.join('; ')}`)

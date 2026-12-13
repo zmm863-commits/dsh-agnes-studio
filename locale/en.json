@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Paopaocat Film Studio",
+    "description": "Generate images and videos, build short dramas, narration, covers and prompt sets from one DSH panel, using the API keys you obtained from each vendor.",
+    "detail": "docs/DETAIL.md"
+  }
+}

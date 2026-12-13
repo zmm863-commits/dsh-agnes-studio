@@ -1,15 +1,18 @@
 {
   "name": "dsh-agnes-studio",
-  "version": "1.1.6",
-  "description": "🎬 泡泡猫的影视工具 — 生图/生视频/短剧/口播/画布/封面 + 全量并入的 Oh Story。v1.1.6：创作台 root 白名单按平台取家目录（Windows 用 USERPROFILE）并接入 DSH 工作区注册表。需 DSH >=0.2.0-rc.1 <0.3.0。",
+  "version": "1.1.7",
+  "description": "🎬 泡泡猫的影视工具 — 在 DSH 面板里完成生图、生视频、短剧、口播、封面与提示词创作，可使用你已在 DSH 里配好的各厂商 API Key。",
   "type": "module",
   "license": "MIT",
   "author": "zmm863-commits",
   "main": "lib/host-entry.js",
   "types": "lib/index.d.ts",
+  "icon": "./icon.svg",
   "exports": {
     ".": "./lib/host-entry.js",
     "./client": "./lib/client.js",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
   "files": [
@@ -17,7 +20,12 @@
     "vendor",
     "cordis.patch.yml",
     "README.md",
-    "NOTICE.md"
+    "NOTICE.md",
+    "icon.svg",
+    "locale/*.json",
+    "docs/DETAIL.md",
+    "docs/DETAIL.zh.md",
+    "docs/agnes-key-troubleshooting.md"
   ],
   "keywords": [
     "dsh-plugin",
@@ -85,7 +93,7 @@
     },
     "lifecycle": {
       "activation": "immediate",
-      "dispose": "unknown"
+      "dispose": "supported"
     },
     "permissions": [
       "fs:read",

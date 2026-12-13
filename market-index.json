@@ -49,10 +49,10 @@
         "en": "Paopaocat Film Studio"
       },
       "description": {
-        "zh": "生图 / 生视频 / 短剧 / 口播 / 封面 / 视频解析，并把 Oh Story 的短剧、网文、视频解说、小说改游戏技能全量并入。v1.1.0：修复面板点不开，并加固本地 HTTP 接口（同源校验、路径穿越与 SSRF 拦截）。需 DSH >=0.2.0-rc.1 <0.3.0。",
-        "en": "Image / video generation, short drama, anchor narration, covers and video analysis, bundling Oh Story skills. v1.0.0 refactor: unified two-column layout across 15 pages, dark-only skin, all former stubs replaced with real implementations. Requires DSH 0.2.2-rc.3."
+        "zh": "生图 / 生视频 / 短剧 / 口播 / 封面 / 视频解析，并把 Oh Story 的短剧、网文、视频解说、小说改游戏技能全量并入。带生成阅历（历史参数回填、种子锁定、批量出图、A/B 对比）与短剧逐镜审核。需 DSH >=0.2.0-rc.1 <0.3.0。",
+        "en": "Image / video generation, short drama, anchor narration, covers and video analysis, bundling Oh Story skills. Ships a generation gallery (reuse parameters, lock seed, batch, A/B compare) and shot-level review. Requires DSH >=0.2.0-rc.1 <0.3.0."
       },
-      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2NCIgaGVpZ2h0PSI2NCIgdmlld0JveD0iMCAwIDY0IDY0Ij48cmVjdCB3aWR0aD0iNjQiIGhlaWdodD0iNjQiIHJ4PSIxNiIgZmlsbD0iIzFhMWYzNSIvPjxjaXJjbGUgY3g9IjI0IiBjeT0iMjQiIHI9IjYiIGZpbGw9IiM3YzlhZmYiLz48cGF0aCBkPSJNMTIgNDRsMTItMTQgMTAgMTIgOC05IDEwIDEzSDEyeiIgZmlsbD0iIzRmZDFlNiIvPjwvc3ZnPg==",
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjE2IiBoZWlnaHQ9IjE2IiByb2xlPSJpbWciIGFyaWEtbGFiZWw9IuazoeazoeeMq+eahOW9seinhuW3peWFtyI+CiAgPHRpdGxlPuazoeazoeeMq+eahOW9seinhuW3peWFtzwvdGl0bGU+CiAgPCEtLSDoh6rljIXlkKvmt7HoibLlnIbop5LlupXmnb/vvJrmtYXoibLnlYzpnaLkuIvpnaDlupXmnb/vvIzmt7HoibLnlYzpnaLkuIvpnaDmtYXoibLnur/mnaHvvIzpg73og73or7sgLS0+CiAgPHJlY3Qgd2lkdGg9IjE2IiBoZWlnaHQ9IjE2IiByeD0iMy42IiBmaWxsPSIjMWExZjM1Ii8+CiAgPCEtLSDlnLrorrDmnb/kuIrnm5bvvJrmlpzlkJHnlZnkuInpgZPnvJ3vvIzlsI/lsLrlr7jkuIvor7vkvZzlnLrorrDmnaEgLS0+CiAgPHBhdGggZD0iTTIuMiA1LjMgMTMuOCAzLjF2MS43TDIuMiA3WiIgZmlsbD0iIzdjOWFmZiIvPgogIDxwYXRoIGQ9Ik01LjU1IDQuOSA2LjYgNC43MnYxLjdsLTEuMDUuMThaIiBmaWxsPSIjMWExZjM1Ii8+CiAgPHBhdGggZD0iTTkuNzUgNC4zIDEwLjggNC4xMnYxLjdMOS43NSA2WiIgZmlsbD0iIzFhMWYzNSIvPgogIDwhLS0g5Zy66K6w5p2/5pys5L2T5LiO5pKt5pS+5LiJ6KeS77yM5Y+q55WZ57q/5p2hIC0tPgogIDxyZWN0IHg9IjIuMyIgeT0iNi41IiB3aWR0aD0iMTEuNCIgaGVpZ2h0PSI2LjQiIHJ4PSIxLjMiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2U4ZWVmYyIgc3Ryb2tlLXdpZHRoPSIxLjEiLz4KICA8cGF0aCBkPSJNNi43IDguMTV2Mi45bDMuNS0xLjQ1WiIgZmlsbD0iIzdjOWFmZiIvPgo8L3N2Zz4=",
       "author": "zmm863-commits",
       "homepage": "https://gitee.com/paopaocat/dsh-agnes-studio",
       "repository": {
@@ -166,5 +166,6 @@
         }
       ]
     }
-  ]
+  ],
+  "updated": "2026-12-13"
 }

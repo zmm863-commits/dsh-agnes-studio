@@ -42,9 +42,12 @@ import { coverOrderStyles, expertStyles, fileInputStyles, splitLayoutStyles, tab
 import { fileFieldStyles, flatSectionsStyles, formControlStyles } from './styles/28-forms.ts'
 import { buttonStyles } from './styles/29-buttons.ts'
 import { anchorCompactStyles, moduleAccentStyles } from './styles/30-module.ts'
+import { dramaReviewStyles } from './styles/31-drama-review.ts'
+import { BATCH_CSS, COMPARE_CSS, HISTORY_CSS, PROGRESS_CSS, PROMPT_HISTORY_CSS, SEED_CSS, VERSION_BADGE_CSS } from './styles/31-prod.ts'
 
 const TAB_FIX_CSS = tabFixStyles
 const SPLIT_CSS = splitLayoutStyles + tabbedPageStyles + coverOrderStyles + expertStyles + fileInputStyles
+const PROD_CSS = PROGRESS_CSS + BATCH_CSS + COMPARE_CSS + HISTORY_CSS + PROMPT_HISTORY_CSS + SEED_CSS + VERSION_BADGE_CSS
 const FORMS_CSS = formControlStyles + fileFieldStyles + flatSectionsStyles + buttonStyles + moduleAccentStyles + anchorCompactStyles
 
 /**
@@ -82,6 +85,10 @@ const CSS = [
   TAB_FIX_CSS,
   SPLIT_CSS,
   FORMS_CSS,
+  PROD_CSS,
+  // 短剧制片台（审核 / 版本条 / 合成前检查）：新增界面，放最后不吃老覆盖。
+  // 与同样以 31 开头的 styles/31-prod.ts 互不覆盖，仅文件名前缀撞号。
+  dramaReviewStyles,
 ].join('')
 
 

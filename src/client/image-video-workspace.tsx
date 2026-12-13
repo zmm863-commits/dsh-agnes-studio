@@ -10,15 +10,22 @@
  * 与改造前行为不一致。代价是 props 较多，但每一个都是显式的。
  */
 import { iconSvg } from './icons.ts'
-import { createElement } from './react-shim.ts'
-import { TEXT_MODEL_OPTIONS, type GenHistoryItem, type KeyStatus, type StudioProject } from './studio.ts'
+import { createElement, useState } from './react-shim.ts'
+import { TEXT_MODEL_OPTIONS, type GenHistoryItem, type KeyStatus, type PromptHistoryItem, type SeedMode, type StudioProject } from './studio.ts'
 import { DramaPanel } from './drama-panel.tsx'
-import { ModelSelector, SizeSelector, VideoModeSelector, type VideoMode } from './selector-sections.tsx'
+import { BatchSelector, ModelSelector, SeedSelector, SizeSelector, VideoModeSelector, type VideoMode } from './selector-sections.tsx'
 
 /** 生成结果。 */
 export interface GenerationResult {
   type: 'image' | 'video'
   url: string
+}
+
+/** 批量出图里的一张。 */
+export interface BatchResultItem {
+  url: string
+  /** 这张用的种子（random 模式下由前端生成后记下）。 */
+  seed: number | null
 }
 
 /** 工作区的数据与回调。 */
@@ -100,6 +107,51 @@ export interface ImageVideoWorkspaceProps {
 
   /** Agnes Key 状态（仅在设置页展示；创作区不再重复）。 */
   keyStatus: KeyStatus
+
+  // ── 种子（v1.1.7）──────────────────────────────────────────────────────
+  seedMode: SeedMode
+  onSeedModeChange: (mode: SeedMode) => void
+  /** 当前种子；random 模式下可为 null。 */
+  seed: number | null
+  onSeedChange: (seed: number | null) => void
+  /** 最近一次真正发出去的种子。 */
+  lastSeed: number | null
+
+  // ── 批量出图（v1.1.7）──────────────────────────────────────────────────
+  /** 本批张数（1 表示单张）。 */
+  batch: number
+  onBatchChange: (n: number) => void
+  /** 本批已出的图（按顺序）。 */
+  batchResults: BatchResultItem[]
+  /** 当前预览的是本批第几张。 */
+  selectedBatchIndex: number
+  onSelectBatchResult: (index: number) => void
+
+  // ── 提示词历史（v1.1.7）────────────────────────────────────────────────
+  promptHistory: PromptHistoryItem[]
+  onUsePrompt: (text: string) => void
+  onStarPrompt: (text: string) => void
+
+  // ── 历史动作（v1.1.7）──────────────────────────────────────────────────
+  /** 回填一条历史的参数：全部 / 只要提示词 / 只要种子。 */
+  onApplyHistory: (item: GenHistoryItem, mode: 'all' | 'prompt' | 'seed') => void
+  onStarHistory: (id: string) => void
+  onDeleteHistory: (id: string) => void
+
+  // ── 耗时与诊断（v1.1.7）────────────────────────────────────────────────
+  /** 本次已用毫秒（生成中持续更新）。 */
+  elapsedMs: number
+  /** 同类任务中位耗时；样本不足时为 null。 */
+  medianMs: number | null
+  /** 上一张成品的耗时；没有时 null。 */
+  lastDurationMs: number | null
+  /** 出错误时点「复制诊断」回调。 */
+  onCopyDiag: () => void
+
+  // ── 对比（v1.1.7）──────────────────────────────────────────────────────
+  /** 正在对比的两张图；null 表示没有在对比。 */
+  compare: [string, string] | null
+  onCompareChange: (pair: [string, string] | null) => void
 }
 
 /**
@@ -154,6 +206,31 @@ async function readImageFiles(files: File[]): Promise<string[]> {
 const HINT_STYLE = { fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)', marginTop: '8px' }
 
 /**
+ * 毫秒 → 人类可读的耗时。
+ * @param ms - 毫秒。
+ * @returns 如 `3.2s`、`1m 04s`。
+ */
+function formatMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '0s'
+  if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`
+  const total = Math.round(ms / 1000)
+  const min = Math.floor(total / 60)
+  const sec = total % 60
+  return `${min}m ${String(sec).padStart(2, '0')}s`
+}
+
+/** 历史项的一句话参数摘要（回填时用户能看出「这条是什么参数」）。 */
+function historySummary(item: GenHistoryItem): string {
+  const parts: string[] = []
+  if (item.size) parts.push(item.type === 'video' ? String(item.size) : String(item.size).replace('x', '×'))
+  if (item.ratio) parts.push(item.ratio)
+  if (item.mode && item.mode !== 'text') parts.push(item.mode === 'keyframe' ? '首尾帧' : '参考图')
+  if (item.seconds) parts.push(`${item.seconds}s`)
+  if (typeof item.seed === 'number') parts.push(`种子 ${item.seed}`)
+  return parts.join(' · ')
+}
+
+/**
  * 生图 / 生视频工作区。
  * @param props - 数据与回调。
  */
@@ -170,7 +247,24 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
     videoDuration, onVideoDurationChange,
     refImages, onRefImagesChange, keyStatus,
     paramsOpen, onToggleParams, onCancel, notice, history, onShowHistory,
+    seedMode, onSeedModeChange, seed, onSeedChange, lastSeed,
+    batch, onBatchChange, batchResults, selectedBatchIndex, onSelectBatchResult,
+    promptHistory, onUsePrompt, onStarPrompt,
+    onApplyHistory, onStarHistory, onDeleteHistory,
+    elapsedMs, medianMs, lastDurationMs, onCopyDiag,
+    compare, onCompareChange,
   } = props
+
+  /**
+   * 当前展开动作菜单的历史项 id。
+   *
+   * 这是一个纯 UI 展开态（不是业务数据），所以留在组件内：切页签卸载后丢失没有
+   * 副作用，反而避免把二十几个回调再往 panel 里塞。业务状态（history 本身）仍由
+   * panel 持有。
+   */
+  const [openHistoryId, setOpenHistoryId] = useState<string | null>(null)
+  /** 对比滑杆位置：0 表示全是左边那张，100 表示全是右边。 */
+  const [compareSplit, setCompareSplit] = useState(50)
 
   const isMedia = tab === 'image' || tab === 'video'
   /** 模型 id → 显示名（原 panel 内的 getModelDisplayName，逻辑仅此一行）。 */
@@ -182,14 +276,79 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
       createElement('div', { className: 'agnes-preview-area', style: tab === 'storyboard' ? { alignItems: 'stretch', justifyContent: 'stretch' } : undefined },
         tab === 'storyboard'
           ? createElement(DramaPanel, { textModels: TEXT_MODEL_OPTIONS, imageModels, videoModels })
-          : loading ? createElement('div', { className: 'agnes-skeleton' },
+          // ── 对比模式：两张叠放，滑杆擦除左边那张 ──
+          : compare !== null
+            ? createElement('div', { className: 'agnes-compare' },
+                createElement('img', { src: compare[1], alt: 'B', className: 'agnes-compare-img' }),
+                createElement('div', {
+                  className: 'agnes-compare-clip',
+                  style: { width: `${compareSplit}%` },
+                },
+                  // 裁剪容器里的图要按「原尺寸」定位，否则会跟着容器一起缩
+                  createElement('img', { src: compare[0], alt: 'A', className: 'agnes-compare-img agnes-compare-img-fixed' }),
+                ),
+                createElement('div', { className: 'agnes-compare-bar' },
+                  createElement('span', { className: 'agnes-compare-tag' }, 'A'),
+                  createElement('input', {
+                    className: 'agnes-compare-range',
+                    type: 'range',
+                    min: 0,
+                    max: 100,
+                    value: compareSplit,
+                    onChange: (e: Event) => setCompareSplit(Number((e.target as HTMLInputElement).value)),
+                  }),
+                  createElement('button', {
+                    className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+                    onClick: () => onCompareChange(null),
+                  }, '✕ 退出对比'),
+                ),
+              )
+            : loading ? createElement('div', { className: 'agnes-skeleton' },
               createElement('div', { style: { fontSize: '24px' } }, '✨'),
               createElement('div', { className: 'agnes-skeleton-text' }, loadingText),
-              createElement('div', { className: 'agnes-progress-bar' },
-                createElement('div', { className: 'agnes-progress-fill', style: { width: `${progress}%` } }),
+              /*
+               * 只有视频有真实进度。图片没有 —— 之前这里用定时器每 500ms 加 8% 假装进度，
+               * 5 秒就冲到 90% 再卡住，用户以为卡死。没有真实数据时，不确定进度条 + 秒表
+               * 比一个编出来的百分比诚实。
+               */
+              progress > 0
+                ? createElement('div', { className: 'agnes-progress-bar' },
+                    createElement('div', { className: 'agnes-progress-fill', style: { width: `${progress}%` } }),
+                  )
+                : createElement('div', { className: 'agnes-progress-bar agnes-progress-indeterminate' },
+                    createElement('div', { className: 'agnes-progress-fill' }),
+                  ),
+              createElement('div', { className: 'agnes-skeleton-meta' },
+                `已用 ${formatMs(elapsedMs)}`,
+                medianMs !== null ? ` · 同类中位 ${formatMs(medianMs)}` : '',
               ),
             )
-            : result ? createElement('div', { style: { textAlign: 'center', width: '100%', height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' } },
+            // ── 批量出图：大图定稿 + 下方待选小样 ──
+            : batch > 1 && batchResults.length > 0
+              ? createElement('div', { className: 'agnes-batch-view' },
+                  createElement('div', { className: 'agnes-batch-main' },
+                    result
+                      ? createElement('img', { src: result.url, alt: '选中结果', className: 'agnes-preview-img', style: { maxWidth: '100%', maxHeight: '100%' } })
+                      : null,
+                  ),
+                  createElement('div', { className: 'agnes-batch-strip' },
+                    ...batchResults.map((item, i) =>
+                      createElement('button', {
+                        key: item.url,
+                        className: `agnes-batch-thumb ${i === selectedBatchIndex ? 'active' : ''}`,
+                        title: item.seed !== null ? `种子 ${item.seed}` : `第 ${i + 1} 张`,
+                        onClick: () => onSelectBatchResult(i),
+                      },
+                        createElement('img', { src: item.url, alt: `第 ${i + 1} 张` }),
+                        createElement('span', { className: 'agnes-batch-thumb-index' }, `#${i + 1}`),
+                      ),
+                    ),
+                    loading
+                      ? createElement('div', { className: 'agnes-batch-pending' }, `正在出第 ${batchResults.length + 1} 张… ${formatMs(elapsedMs)}`)
+                      : null,
+                  ),
+                )
+              : result ? createElement('div', { style: { textAlign: 'center', width: '100%', height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' } },
                 result.type === 'image'
                   ? createElement('img', {
                       src: result.url,
@@ -203,7 +362,7 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
                       className: 'agnes-preview-video',
                       style: { maxWidth: '100%', maxHeight: 'calc(100% - 40px)' },
                     }),
-                createElement('div', { style: { marginTop: '8px', display: 'flex', gap: '8px' } },
+                createElement('div', { style: { marginTop: '8px', display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'center' } },
                   createElement('button', {
                     className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
                     onClick: () => onDownload(result.url, `agnes-${Date.now()}.${result.type === 'image' ? 'png' : 'mp4'}`),
@@ -220,7 +379,23 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
                       if (!refImages.includes(result.url)) onRefImagesChange([...refImages, result.url])
                     },
                   }, refImages.includes(result.url) ? '已加入参考图' : '作为参考图') : null,
+                  // 和历史里最近一张不同的图对比：A/B 是判断「哪张能用」最快的办法
+                  result.type === 'image' && history.some(h => h.type === 'image' && h.url !== result.url)
+                    ? createElement('button', {
+                        className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+                        title: '和最近一张历史图叠起来对比',
+                        onClick: () => {
+                          const other = history.find(h => h.type === 'image' && h.url !== result.url)
+                          if (other) onCompareChange([result.url, other.url])
+                        },
+                      }, '⇄ 对比最近一张') : null,
                 ),
+                result.type === 'image' && lastDurationMs !== null
+                  ? createElement('div', { className: 'agnes-hint' },
+                      `用时 ${formatMs(lastDurationMs)}`,
+                      medianMs !== null ? ` · 同类中位 ${formatMs(medianMs)}` : '',
+                    )
+                  : null,
               )
               : createElement('div', { className: 'agnes-empty' },
                   createElement('div', {
@@ -260,33 +435,92 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
           style: { marginLeft: 'auto', fontSize: '12px', color: 'var(--ag-text-3, #6e80a3)' },
         }, notice) : null,
         error ? createElement('div', {
-          style: { marginLeft: 'auto', fontSize: '12px', color: '#ff6b6b' },
-        }, error) : null,
+          style: { marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '8px', maxWidth: '60%' },
+        },
+          createElement('span', { style: { fontSize: '12px', color: '#ff6b6b', overflow: 'hidden', textOverflow: 'ellipsis' } }, error),
+          // 只说「失败了」没法排查：给一份脱敏诊断，用户可以整段贴出来
+          createElement('button', {
+            className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+            title: '复制一份脱敏的故障信息（不含 Key）',
+            onClick: onCopyDiag,
+          }, '复制诊断'),
+        ) : null,
       ) : null,
 
-      // ── 生成历史：缩略图带走马灯，点击回看 ──
-      history.length > 0 ? createElement('div', {
-        style: {
-          display: 'flex', gap: '6px', padding: '8px 16px', overflowX: 'auto',
-          borderTop: '1px solid var(--ag-line)', flex: '0 0 auto',
-        },
-      },
-        ...history.map(h =>
-          createElement('button', {
-            key: h.id,
-            title: h.prompt.length > 80 ? h.prompt.slice(0, 80) + '…' : h.prompt,
-            style: {
-              flex: '0 0 auto', width: '46px', height: '46px', padding: 0, cursor: 'pointer',
-              border: '1px solid var(--ag-line)', borderRadius: '8px', overflow: 'hidden',
-              background: 'var(--ag-surface-2)', display: 'flex', alignItems: 'center', justifyContent: 'center',
+      // ── 生成历史：缩略图条 + 点开后的动作菜单 ──
+      history.length > 0 ? createElement('div', { className: 'agnes-history' },
+        createElement('div', { className: 'agnes-history-strip' },
+          ...history.map(h =>
+            createElement('button', {
+              key: h.id,
+              className: `agnes-history-thumb ${openHistoryId === h.id ? 'active' : ''}`,
+              title: `${h.prompt.length > 80 ? h.prompt.slice(0, 80) + '…' : h.prompt}\n${historySummary(h)}`,
+              onClick: () => setOpenHistoryId(openHistoryId === h.id ? null : h.id),
             },
-            onClick: () => onShowHistory(h),
-          },
-            h.type === 'image'
-              ? createElement('img', { src: h.url, alt: '', style: { width: '100%', height: '100%', objectFit: 'cover' } })
-              : createElement('span', { style: { fontSize: '18px' } }, '🎬'),
+              h.type === 'image'
+                ? createElement('img', { src: h.url, alt: '', style: { width: '100%', height: '100%', objectFit: 'cover' } })
+                : createElement('span', { style: { fontSize: '18px' } }, '🎬'),
+              h.starred === true ? createElement('span', { className: 'agnes-history-star' }, '★') : null,
+            ),
           ),
         ),
+        /*
+         * 动作菜单：一根 46px 的缩略图塞不下六个动作，所以「点一下选中、下面出动作条」。
+         * 这是 InvokeAI 图库右键菜单的同款语义（Reuse / Use prompt / Use seed /
+         * Use as reference），只是换成点击而不是右键 —— 浮层面板里右键容易被外壳吃掉。
+         */
+        (() => {
+          const active = history.find(h => h.id === openHistoryId)
+          if (!active) return null
+          const other = active.type === 'image'
+            ? history.find(h => h.id !== active.id && h.type === 'image')
+            : undefined
+          const summary = historySummary(active)
+          return createElement('div', { className: 'agnes-history-actions' },
+            createElement('span', { className: 'agnes-history-meta' },
+              active.type === 'image' ? '图片' : '视频',
+              summary ? ` · ${summary}` : '',
+            ),
+            createElement('button', {
+              className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
+              title: '把这条的提示词、模型、尺寸、种子全部回填',
+              onClick: () => onApplyHistory(active, 'all'),
+            }, '↺ 回填参数'),
+            createElement('button', {
+              className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+              onClick: () => onApplyHistory(active, 'prompt'),
+            }, '只用提示词'),
+            typeof active.seed === 'number' ? createElement('button', {
+              className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+              onClick: () => onApplyHistory(active, 'seed'),
+            }, `复用种子 ${active.seed}`) : null,
+            other ? createElement('button', {
+              className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+              onClick: () => onCompareChange([active.url, other.url]),
+            }, '⇄ 对比') : null,
+            // InvokeAI 图库把「Use as reference image」做成一级动作：看到满意的图，
+            // 下一个动作往往就是拿它改写，而不是重新描述一遍。
+            active.type === 'image' ? createElement('button', {
+              className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+              title: '把这张图加进参考图，用来改图或做图生视频',
+              onClick: () => {
+                if (!refImages.includes(active.url)) onRefImagesChange([...refImages, active.url])
+              },
+            }, refImages.includes(active.url) ? '已在参考图' : '作为参考图') : null,
+            createElement('button', {
+              className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+              onClick: () => onShowHistory(active),
+            }, '回看'),
+            createElement('button', {
+              className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+              onClick: () => onStarHistory(active.id),
+            }, active.starred === true ? '★ 取消收藏' : '☆ 收藏'),
+            createElement('button', {
+              className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+              onClick: () => onDeleteHistory(active.id),
+            }, '删除'),
+          )
+        })(),
       ) : null,
     ),
 
@@ -319,6 +553,28 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
               }, ex.short),
             ),
           ),
+          /*
+           * 示例解决「第一次写什么」，解决不了「上次那句写得不错，叫什么来着」。
+           * 社区前端（InvokeAI Prompt history / A1111 Styles）是同一需求的两半：
+           * 流水 + 收藏。这里合成一排，★ 的永远排前面。
+           */
+          promptHistory.length > 0 ? createElement('div', { className: 'agnes-prompt-history' },
+            createElement('span', { className: 'agnes-hint', style: { marginBottom: 0 } }, '最近：'),
+            ...promptHistory.slice(0, 6).map(p =>
+              createElement('span', { key: p.text, className: 'agnes-prompt-chip' },
+                createElement('button', {
+                  className: 'agnes-prompt-chip-main',
+                  title: p.text,
+                  onClick: () => onUsePrompt(p.text),
+                }, (p.starred === true ? '★ ' : '') + (p.text.length > 14 ? `${p.text.slice(0, 14)}…` : p.text)),
+                createElement('button', {
+                  className: 'agnes-prompt-chip-star',
+                  title: p.starred === true ? '取消收藏' : '收藏这句',
+                  onClick: () => onStarPrompt(p.text),
+                }, p.starred === true ? '★' : '☆'),
+              ),
+            ),
+          ) : null,
         ) : null,
 
         isMedia && currentScene ? createElement('div', { className: 'agnes-section' },
@@ -380,6 +636,22 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
           duration: videoDuration,
           onDurationChange: onVideoDurationChange,
         }) : null,
+        isMedia ? createElement('div', { className: 'agnes-divider' }) : null,
+
+        // ── 种子：图片和视频都吃 seed，放在同一位置，用户不用换页找 ──
+        isMedia ? createElement(SeedSelector, {
+          mode: seedMode,
+          onModeChange: onSeedModeChange,
+          seed,
+          onSeedChange,
+          lastSeed,
+          batch: tab === 'image' ? batch : 1,
+        }) : null,
+        tab === 'image' ? createElement(BatchSelector, {
+          batch,
+          onBatchChange,
+        }) : null,
+
         isMedia ? createElement('div', { className: 'agnes-divider' }) : null,
 
         isMedia ? createElement('div', { className: 'agnes-section' },

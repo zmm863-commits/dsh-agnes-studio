@@ -6,3 +6,6 @@ node_modules/
 *.log
 .DS_Store
 *.tgz
+
+# 元数据改动前的本地备份
+package.json.bak*

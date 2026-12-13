@@ -467,7 +467,16 @@ export function deleteProject(id: string): void {
 
 // ─── Generation history ────────────────────────────────────────────────────
 
-/** 一条生成历史。只存远程 URL（不存 base64），所以体积很小。 */
+/**
+ * 一条生成历史。
+ *
+ * v1.1.7 起从「缩略图 + 提示词」升级成**参数快照**：InvokeAI 图库的
+ * `Reuse from image` 之所以好用，就是因为它记下了当时的全部参数 —— 看到一张
+ * 满意的图，不用回忆任何设置就能回到现场，或只换种子再抽一张。这里照同一思路，
+ * 把当时真正下发的参数一起留下。
+ *
+ * 仍然**只存远程 URL**：参考图是 dataURL，存进来会瞬间撑爆 localStorage 配额。
+ */
 export interface GenHistoryItem {
   id: string
   type: 'image' | 'video'
@@ -475,11 +484,30 @@ export interface GenHistoryItem {
   prompt: string
   model: string
   at: number
+  /** 图片：像素尺寸（如 1024x1024）；视频：分辨率档位（如 720P）。 */
+  size?: string
+  /** 宽高比。图片与视频都可能用。 */
+  ratio?: string
+  /** 视频生成模式：text / keyframe / reference。 */
+  mode?: string
+  /** 视频时长（秒）。 */
+  seconds?: string
+  /** 本次下发的种子（厂商未必回显，故只是「我们发了什么」）。 */
+  seed?: number
+  /** 本次生成耗时（毫秒）。批量出图时是单张耗时。 */
+  durationMs?: number
+  /** 收藏项永远不会被条数上限挤掉。 */
+  starred?: boolean
 }
 
 const HISTORY_KEY = 'agnes-studio-history'
-/** 最多保留多少条。 */
-const HISTORY_MAX = 24
+/**
+ * 最多保留多少条。
+ *
+ * 从 24 提到 80：24 只够存 6 次批量出图（每次 4 张），用户刚找到感觉就得清历史。
+ * 每条约 200-400 字节（只存 URL），80 条 ≈ 30KB，离配额还有三个数量级。
+ */
+const HISTORY_MAX = 80
 
 /**
  * 读取生成历史（最新在前）。
@@ -495,6 +523,21 @@ export function listHistory(): GenHistoryItem[] {
 }
 
 /**
+ * 按「收藏优先、其余按时间」裁剪到上限。
+ *
+ * 直接 slice 会让收藏项随之后的生成被挤掉 —— 收藏这个动作本身就意味着
+ * 「这条比新生成的重要」，所以裁剪时必须先保住它们。
+ * @param list - 待裁剪列表（最新在前）。
+ * @returns 裁剪后的列表。
+ */
+function trimHistory(list: GenHistoryItem[]): GenHistoryItem[] {
+  if (list.length <= HISTORY_MAX) return list
+  const starred = list.filter(h => h.starred === true)
+  const rest = list.filter(h => h.starred !== true)
+  return [...starred, ...rest].slice(0, HISTORY_MAX)
+}
+
+/**
  * 追加一条生成历史（同一 URL 不重复记），最多保留 HISTORY_MAX 条。
  * @param item - 除 id / 时间戳外的历史字段。
  * @returns 更新后的列表。
@@ -502,16 +545,225 @@ export function listHistory(): GenHistoryItem[] {
 export function pushHistory(item: Omit<GenHistoryItem, 'id' | 'at'>): GenHistoryItem[] {
   const list = listHistory()
   try {
-    const next: GenHistoryItem[] = [
-      { ...item, id: generateProjectId(), at: Date.now() },
+    // 同一 URL 重记时保留原来的收藏状态：重跑出一模一样的图不该让星标丢失
+    const previous = list.find(h => h.url === item.url)
+    const next: GenHistoryItem[] = trimHistory([
+      { ...item, starred: previous?.starred, id: generateProjectId(), at: Date.now() },
       ...list.filter(h => h.url !== item.url),
-    ].slice(0, HISTORY_MAX)
+    ])
     localStorage?.setItem(HISTORY_KEY, JSON.stringify(next))
     return next
   } catch { return list }
+}
+
+/**
+ * 切换某条历史的收藏状态。
+ * @param id - 历史项 id。
+ * @returns 更新后的列表。
+ */
+export function toggleHistoryStar(id: string): GenHistoryItem[] {
+  const list = listHistory()
+  try {
+    const next = list.map(h => (h.id === id ? { ...h, starred: !h.starred } : h))
+    localStorage?.setItem(HISTORY_KEY, JSON.stringify(next))
+    return next
+  } catch { return list }
+}
+
+/**
+ * 删除一条历史。
+ * @param id - 历史项 id。
+ * @returns 更新后的列表。
+ */
+export function removeHistoryItem(id: string): GenHistoryItem[] {
+  const list = listHistory().filter(h => h.id !== id)
+  try { localStorage?.setItem(HISTORY_KEY, JSON.stringify(list)) } catch { /* ignore */ }
+  return list
+}
+
+/**
+ * 同类任务的中位耗时（毫秒），用于「已用 12s · 同类中位 9s」这类对照。
+ *
+ * 取中位数而不是均值：偶尔一次超时会均值拉飞，中位数才反映「平常多久」。
+ * @param type - 图片还是视频。
+ * @param model - 模型 id；只看同模型的样本。
+ * @returns 中位耗时；样本不足 2 条时返回 null（不编造）。
+ */
+export function medianDuration(type: 'image' | 'video', model: string): number | null {
+  const samples = listHistory()
+    .filter(h => h.type === type && h.model === model && typeof h.durationMs === 'number' && (h.durationMs ?? 0) > 0)
+    .map(h => h.durationMs as number)
+    .sort((a, b) => a - b)
+  if (samples.length < 2) return null
+  const mid = Math.floor(samples.length / 2)
+  return samples.length % 2 === 0 ? Math.round((samples[mid - 1] + samples[mid]) / 2) : samples[mid]
 }
 
 /** 清空生成历史。 */
 export function clearHistory(): void {
   try { localStorage?.removeItem(HISTORY_KEY) } catch { /* ignore */ }
 }
+
+// ─── Prompt history ────────────────────────────────────────────────────────
+
+/**
+ * 一条用过的提示词。
+ *
+ * 提示词示例（PROMPT_EXAMPLES）解决的是「第一次写什么」，解决不了「上次那句
+ * 写得不错，叫什么来着」。InvokeAI 的 Prompt history、A1111 的 Styles 都是同一
+ * 需求的两种形态：一个记流水，一个做收藏。这里合成一个列表，用 starred 区分。
+ */
+export interface PromptHistoryItem {
+  text: string
+  at: number
+  starred?: boolean
+  /** 最近一次用它时的参数，回填时一并带回去。 */
+  last?: { model?: string; size?: string; ratio?: string }
+}
+
+const PROMPT_KEY = 'agnes-studio-prompts'
+/** 流水上限（收藏项不受限）。 */
+const PROMPT_MAX = 100
+
+/**
+ * 读取提示词历史（收藏优先，其余最新在前）。
+ * @returns 提示词列表；不可用时返回空数组。
+ */
+export function listPromptHistory(): PromptHistoryItem[] {
+  try {
+    const raw = localStorage?.getItem(PROMPT_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as PromptHistoryItem[]
+    if (!Array.isArray(parsed)) return []
+    return [
+      ...parsed.filter(p => p.starred === true),
+      ...parsed.filter(p => p.starred !== true),
+    ]
+  } catch { return [] }
+}
+
+/**
+ * 记一条用过的提示词（同文去重、太长的不收）。
+ * @param text - 提示词正文。
+ * @param last - 本次使用的参数快照。
+ * @returns 更新后的列表。
+ */
+export function pushPromptHistory(text: string, last?: PromptHistoryItem['last']): PromptHistoryItem[] {
+  const value = text.trim()
+  if (!value || value.length > 2000) return listPromptHistory()
+  const list = listPromptHistory()
+  try {
+    const previous = list.find(p => p.text === value)
+    const next = [
+      { text: value, at: Date.now(), starred: previous?.starred, last: last ?? previous?.last },
+      ...list.filter(p => p.text !== value),
+    ]
+    // 只裁流水段：收藏的一条都不能丢
+    const starred = next.filter(p => p.starred === true)
+    const rest = next.filter(p => p.starred !== true).slice(0, PROMPT_MAX)
+    const merged = [...starred, ...rest]
+    localStorage?.setItem(PROMPT_KEY, JSON.stringify(merged))
+    return merged
+  } catch { return list }
+}
+
+/**
+ * 切换提示词的收藏状态。
+ * @param text - 提示词正文。
+ * @returns 更新后的列表。
+ */
+export function togglePromptStar(text: string): PromptHistoryItem[] {
+  const list = listPromptHistory()
+  try {
+    const next = list.map(p => (p.text === text ? { ...p, starred: !p.starred } : p))
+    localStorage?.setItem(PROMPT_KEY, JSON.stringify(next))
+    // 重新读一遍：listPromptHistory 会把收藏项排到前面，星标后立刻见效
+    return listPromptHistory()
+  } catch { return list }
+}
+
+/**
+ * 删除一条提示词历史。
+ * @param text - 提示词正文。
+ * @returns 更新后的列表。
+ */
+export function removePromptHistory(text: string): PromptHistoryItem[] {
+  const list = listPromptHistory().filter(p => p.text !== text)
+  try { localStorage?.setItem(PROMPT_KEY, JSON.stringify(list)) } catch { /* ignore */ }
+  return list
+}
+
+// ─── Seed ──────────────────────────────────────────────────────────────────
+
+/**
+ * 种子模式。
+ *
+ * 名字与 InvokeAI 对齐：random 每次随机、fixed 固定复现、increment 每张递进
+ * （批量出图时才有意义 —— 固定种子 + 多张等于出 N 张一模一样的图）。
+ */
+export type SeedMode = 'random' | 'fixed' | 'increment'
+
+const SEED_MODE_KEY = 'agnes-studio-seed-mode'
+const LAST_SEED_KEY = 'agnes-studio-last-seed'
+
+/**
+ * 读取上次用的种子模式。
+ * @returns 模式；缺省为 random。
+ */
+export function readSeedMode(): SeedMode {
+  try {
+    const raw = localStorage?.getItem(SEED_MODE_KEY)
+    return raw === 'fixed' || raw === 'increment' ? raw : 'random'
+  } catch { return 'random' }
+}
+
+/**
+ * 记住种子模式。
+ * @param mode - 模式。
+ */
+export function writeSeedMode(mode: SeedMode): void {
+  try { localStorage?.setItem(SEED_MODE_KEY, mode) } catch { /* ignore */ }
+}
+
+/**
+ * 读取上次下发的种子。
+ * @returns 种子；从未用过时返回 null。
+ */
+export function readLastSeed(): number | null {
+  try {
+    const raw = localStorage?.getItem(LAST_SEED_KEY)
+    if (!raw) return null
+    const value = Number(raw)
+    return Number.isFinite(value) ? value : null
+  } catch { return null }
+}
+
+/**
+ * 记住这次下发的种子。
+ * @param seed - 种子。
+ */
+export function writeLastSeed(seed: number): void {
+  try { localStorage?.setItem(LAST_SEED_KEY, String(seed)) } catch { /* ignore */ }
+}
+
+/**
+ * 生成一个随机种子。
+ *
+ * 用 2^31-1 取模：多数厂商的 seed 是 32 位有符号整数，超出范围会被上游截断，
+ * 于是「同一个种子」在两家厂商那里变成不同的图。
+ * @returns 种子。
+ */
+export function randomSeed(): number {
+  return Math.floor(Math.random() * 2147483646) + 1
+}
+
+// ─── Version ───────────────────────────────────────────────────────────────
+
+/**
+ * 插件版本号，构建时由 tsdown `define` 注入真实值（见 tsdown.config.ts）。
+ *
+ * 用途是「复制诊断」里带上版本 —— 用户反馈「打不开」时，第一个要问的就是
+ * 「你是哪一版」，让他自己去找等于多一轮往返。
+ */
+declare const __AGNES_VERSION__: string
+export const PLUGIN_VERSION: string = typeof __AGNES_VERSION__ === 'string' ? __AGNES_VERSION__ : 'dev'

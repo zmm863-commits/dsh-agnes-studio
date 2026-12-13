@@ -9,7 +9,7 @@
  * 尺寸白名单联动」，因为那是这个控件自身的交互语义，不属于业务编排。
  */
 import { createElement } from './react-shim.ts'
-import { getImageSizeOptions } from './studio.ts'
+import { getImageSizeOptions, type SeedMode } from './studio.ts'
 
 /** 图片宽高比候选。 */
 export const IMAGE_RATIOS = ['1:1', '3:4', '4:3', '16:9', '9:16', '2:3', '3:2', '21:9']
@@ -222,5 +222,136 @@ export function VideoModeSelector(props: VideoModeSelectorProps): unknown {
         ),
       ),
     ),
+  )
+}
+
+// ─── 种子 / 批量 ────────────────────────────────────────────────────────────
+
+/** 种子模式候选（顺序即界面顺序）。 */
+const SEED_MODES: Array<{ id: SeedMode; label: string; hint: string }> = [
+  { id: 'random', label: '随机', hint: '每次换一个种子，抽卡模式' },
+  { id: 'fixed', label: '固定', hint: '复现同一种子；同参数下结果应一致' },
+  { id: 'increment', label: '递增', hint: '批量出图时每张种子 +1，比随机更好比对' },
+]
+
+/** 种子控件。 */
+export interface SeedSelectorProps {
+  /** 当前模式。 */
+  mode: SeedMode
+  onModeChange: (mode: SeedMode) => void
+  /** 当前种子；random 模式下可为 null。 */
+  seed: number | null
+  onSeedChange: (seed: number | null) => void
+  /** 最近一次真正下发的种子，用于一键复用。 */
+  lastSeed: number | null
+  /** 本批张数；固定种子 + 多张会出一模一样的图，要提前说。 */
+  batch: number
+}
+
+/**
+ * 种子控件：模式 + 数值 + 复用上次种子。
+ *
+ * 社区前端（InvokeAI）把这套做全了，并且有一个关键细节值得抄：**固定种子 + 张数>1
+ * 时，界面直接提示「Identical results」并给一个「改用递增」按钮** —— 把用户的
+ * 错误挡在点提交之前，而不是等 4 张一样的图出来再让他猜。
+ * @param props - 数据与回调。
+ */
+export function SeedSelector(props: SeedSelectorProps): unknown {
+  const { mode, onModeChange, seed, onSeedChange, lastSeed, batch } = props
+  const identical = mode === 'fixed' && batch > 1
+
+  return createElement('div', { className: 'agnes-section' },
+    createElement('div', { className: 'agnes-section-title' }, '种子'),
+    createElement('div', { className: 'agnes-seed-modes' },
+      ...SEED_MODES.map(m =>
+        createElement('button', {
+          key: m.id,
+          className: `agnes-seed-mode ${mode === m.id ? 'active' : ''}`,
+          title: m.hint,
+          onClick: () => {
+            onModeChange(m.id)
+            // 从 random 切到 fixed/increment 时必须落一个具体值，否则「固定」无从固定
+            if (m.id !== 'random' && seed === null) onSeedChange(lastSeed ?? Math.floor(Math.random() * 2147483646) + 1)
+          },
+        }, m.label),
+      ),
+    ),
+    createElement('div', { className: 'agnes-seed-row' },
+      createElement('input', {
+        className: 'agnes-seed-input',
+        type: 'number',
+        min: 1,
+        max: 2147483646,
+        placeholder: mode === 'random' ? '随机' : '种子',
+        value: seed === null ? '' : String(seed),
+        disabled: mode === 'random',
+        onChange: (e: Event) => {
+          const raw = (e.target as HTMLInputElement).value.trim()
+          const value = Number(raw)
+          onSeedChange(raw === '' || !Number.isFinite(value) ? null : Math.trunc(value))
+        },
+      }),
+      createElement('button', {
+        className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+        title: '换一个随机种子（会切到「固定」，否则下一次又随机掉了）',
+        onClick: () => {
+          onModeChange('fixed')
+          onSeedChange(Math.floor(Math.random() * 2147483646) + 1)
+        },
+      }, '🎲'),
+      lastSeed !== null ? createElement('button', {
+        className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+        title: '复用上一次真正发出去的种子',
+        onClick: () => {
+          onModeChange('fixed')
+          onSeedChange(lastSeed)
+        },
+      }, `上次 ${lastSeed}`) : null,
+    ),
+    identical ? createElement('div', { className: 'agnes-seed-warn' },
+      createElement('span', null, `固定种子 + ${batch} 张会出一模一样的图`),
+      createElement('button', {
+        className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+        onClick: () => onModeChange('increment'),
+      }, '改用递增'),
+    ) : null,
+    createElement('div', { className: 'agnes-hint' },
+      '厂商未必回显种子，固定种子只保证我们发出去的是同一个值。'),
+  )
+}
+
+/** 批量张数候选。 */
+export const BATCH_OPTIONS = [1, 2, 4]
+
+/** 批量张数选择。 */
+export interface BatchSelectorProps {
+  /** 当前张数。 */
+  batch: number
+  onBatchChange: (n: number) => void
+}
+
+/**
+ * 批量出图张数。
+ *
+ * 串行而不是并发：宿主对图片只有 3 次退避重试，一次打 4 个请求很容易一起撞在
+ * 厂商限流上，四张全失败比慢 20 秒难受得多。
+ * @param props - 数据与回调。
+ */
+export function BatchSelector(props: BatchSelectorProps): unknown {
+  const { batch, onBatchChange } = props
+  return createElement('div', { className: 'agnes-section' },
+    createElement('div', { className: 'agnes-section-title' }, '本批张数'),
+    createElement('div', { className: 'agnes-batch-row' },
+      ...BATCH_OPTIONS.map(n =>
+        createElement('button', {
+          key: n,
+          className: `agnes-batch-btn ${batch === n ? 'active' : ''}`,
+          onClick: () => onBatchChange(n),
+        }, `${n} 张`),
+      ),
+    ),
+    batch > 1
+      ? createElement('div', { className: 'agnes-hint' }, `${batch} 张串行生成，总耗时约为单张的 ${batch} 倍。`)
+      : null,
   )
 }

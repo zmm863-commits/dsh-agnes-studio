@@ -10,7 +10,7 @@
 import { createElement, useEffect, useRef, useState } from './react-shim.ts'
 import { iconSvg } from './icons.ts'
 import { AGNES_DOCS_URL, AGNES_PLATFORM_URL, PANEL_SIZE_LABEL, PRODUCT_NAME, type PanelSize } from './constants.ts'
-import type { KeyStatus } from './studio.ts'
+import { PLUGIN_VERSION, type KeyStatus } from './studio.ts'
 
 /** 左侧导航的模块定义（数组顺序即界面顺序）。 */
 /** 一个导航项。`icon` 是 icons.ts 里的图标名（不是 emoji）。 */
@@ -112,6 +112,11 @@ export function PanelTitlebar(props: TitlebarProps): unknown {
     }, PANEL_SIZE_LABEL[panelSize]),
     // 主题切换按钮已移除：本插件只有深色一套皮肤（浅色主题的样式与深色玻璃
     // 面板冲突太多，维护两套成本高于收益）。
+    createElement('span', {
+      // 版本号常驻标题栏：用户反馈「打不开」时，第一个要确认的就是他是哪一版
+      className: 'agnes-badge agnes-badge-version',
+      title: `dsh-agnes-studio v${PLUGIN_VERSION}`,
+    }, `v${PLUGIN_VERSION}`),
     createElement('span', { className: 'agnes-badge agnes-badge-free' }, '生图/视频免费'),
     createElement('button', {
       className: 'agnes-titlebar-btn',
