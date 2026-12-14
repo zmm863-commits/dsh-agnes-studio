@@ -12,6 +12,96 @@ import { iconSvg } from './icons.ts'
 import { AGNES_DOCS_URL, AGNES_PLATFORM_URL, PANEL_SIZE_LABEL, PRODUCT_NAME, type PanelSize } from './constants.ts'
 import { PLUGIN_VERSION, type KeyStatus } from './studio.ts'
 
+// 产品名在这里再导出一次：侧栏入口的「图标 + 标签」是一对资产，都归本文件管，
+// index.ts 只从这里取，少一条跨文件 import（本项目每条带扩展名的 import 都会
+// 触发一条 TS5097 历史告警，能少一条是一条）。
+export { PRODUCT_NAME }
+
+/**
+ * 面板在 DSH 里的身份：`main` 槽的 key 与 `sidebar.panellist` 的 id 必须同名，
+ * 官方侧栏行按 id 找 main 页面（`layout.selectPanel(id)` 校验的就是这个 key）。
+ * 与 `shell.overlay` 占用者的 `id: 'agnes-studio'` 保持一致，用户只认一个名字。
+ */
+export const PANEL_KEY = 'agnes-studio'
+
+/** 显示方式：浮层（默认，改造前的行为）/ 停靠（DSH main 区整页）。 */
+export type MountMode = 'overlay' | 'dock'
+
+/**
+ * 显示方式的持久化 key。
+ * 只存浏览器本地（localStorage），不进插件配置：这是纯界面偏好，跟机器走、
+ * 不跟会话走；写进配置会引入「配置项要进 schema / 迁移」的成本，收益为零。
+ */
+export const MOUNT_MODE_KEY = 'agnes-panel-mount'
+
+/** 当前显示方式。读取失败一律回退到浮层 —— 坏数据不能把面板锁死在停靠态。 */
+export function getMountMode(): MountMode {
+  try {
+    return localStorage.getItem(MOUNT_MODE_KEY) === 'dock' ? 'dock' : 'overlay'
+  } catch {
+    return 'overlay'
+  }
+}
+
+const mountModeListeners = new Set<() => void>()
+
+/** 订阅显示方式变化，返回退订函数。 */
+export function subscribeMountMode(listener: () => void): () => void {
+  mountModeListeners.add(listener)
+  return () => { mountModeListeners.delete(listener) }
+}
+
+/**
+ * 切换显示方式并落盘。
+ *
+ * 通知顺序有讲究：先写 localStorage、再改内存值、最后逐个通知订阅者。
+ * 订阅者（index.ts 的注册同步、seat.tsx 的重渲染）在**同一次同步调用**里跑完，
+ * React 会把它们合并成一次提交 —— 面板组件树在整个切换过程中不断，
+ * 用户当前页签与输入框内容因此原样保留（这是 1.1.8 的硬要求）。
+ * @param mode - 目标显示方式。
+ */
+export function setMountMode(mode: MountMode): void {
+  try {
+    localStorage.setItem(MOUNT_MODE_KEY, mode)
+  } catch { /* 隐私模式下写不进去：本次会话内仍然生效，刷新后回到浮层 */ }
+  for (const listener of [...mountModeListeners]) {
+    try {
+      listener()
+    } catch (error) {
+      console.error('[dsh-agnes-studio] mount-mode listener failed:', error)
+    }
+  }
+}
+
+/** 浮层 ⟷ 停靠 互切。 */
+export function toggleMountMode(): void {
+  setMountMode(getMountMode() === 'dock' ? 'overlay' : 'dock')
+}
+
+/**
+ * 侧栏入口图标（16px nav-icon 观感）。
+ *
+ * 与包根目录的 icon.svg 同一个形象（场记板 + 播放三角），但这里必须是
+ * currentColor 的线条版：侧栏会跟随宿主主题换底色，带固定深色底板的图标
+ * 在浅色主题下会变成一块黑砖。
+ *
+ * 放在 panel-chrome 是因为两处要用：index.ts 的命令式侧栏入口、
+ * seat.tsx 的官方 `sidebar.panellist` 图标行。原先它只在 index.ts 里。
+ */
+export const SIDEBAR_ICON =
+  '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.6" y="4.7" width="12.8" height="9.1" rx="1.6"/><path d="M1.6 7.5h12.8"/><path d="M3.5 4.7 5.1 2.3M6.7 4.7 8.3 2.3M9.9 4.7 11.5 2.3"/><path d="M6.9 9.5v3.5l3-1.75Z" fill="currentColor" stroke="none"/></svg>'
+
+/**
+ * 按宿主要求的字形尺寸取同一枚图标。
+ *
+ * 官方图标行会按侧栏宽/窄传 16 或 18（见 ui-sidebar 的 `SidebarPanelIconOwnerProps`），
+ * 固定 14px 会在窄栏里比邻居小一号。viewBox 已经是 16×16，只换 width/height 即可。
+ * @param size - 期望的方形边长（px）。
+ */
+export function sidebarIconAt(size: number): string {
+  return SIDEBAR_ICON.replace('width="14" height="14"', `width="${size}" height="${size}"`)
+}
+
 /** 左侧导航的模块定义（数组顺序即界面顺序）。 */
 /** 一个导航项。`icon` 是 icons.ts 里的图标名（不是 emoji）。 */
 export interface NavModule {
@@ -94,6 +184,11 @@ export function PanelTitlebar(props: TitlebarProps): unknown {
   const { tab, panelSize, onCycleSize, onClose, onDragStart } = props
   const moduleName = MODULES.find(m => m.id === tab)?.name ?? (tab === 'settings' ? '设置' : '')
 
+  // 显示方式开关跟着 store 走：停靠态时面板是整页，只有标题栏这一处能切回浮层
+  // （设置页在 settings-tab.tsx，本轮写作用域不含它，见交付说明「没做什么」）。
+  const [mountMode, setMode] = useState(getMountMode())
+  useEffect(() => subscribeMountMode(() => { setMode(getMountMode()) }), [])
+
   return createElement('div', {
     className: 'agnes-titlebar',
     onMouseDown: onDragStart,
@@ -105,6 +200,17 @@ export function PanelTitlebar(props: TitlebarProps): unknown {
     createElement('span', { className: 'agnes-titlebar-text' }, PRODUCT_NAME),
     createElement('span', { className: 'agnes-titlebar-module' }, moduleName),
     createElement('div', { className: 'agnes-titlebar-spacer' }),
+    createElement('button', {
+      // 复用尺寸按钮的观感（两个胶囊排在一起要像一家），.agnes-mount-toggle
+      // 只负责「停靠态点亮」这一件事，见 styles/32-shell.ts。
+      className: 'agnes-size-toggle agnes-mount-toggle',
+      'data-ag-mount': mountMode,
+      onClick: toggleMountMode,
+      'aria-label': '显示方式：浮层 / 停靠（点击切换）',
+      title: mountMode === 'dock'
+        ? '显示方式：停靠 — 面板是 DSH 主区的整页，点击切回浮层'
+        : '显示方式：浮层（默认）— 点击把面板停靠成 DSH 主区整页',
+    }, mountMode === 'dock' ? '停靠' : '浮层'),
     createElement('button', {
       className: 'agnes-size-toggle',
       onClick: onCycleSize,

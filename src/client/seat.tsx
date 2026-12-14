@@ -1,5 +1,5 @@
 /**
- * 影视工具面板的 slot 座位（seat）。
+ * 影视工具面板的 slot 座位（seat）+ 停靠页（dock page）+ 官方侧栏图标。
  *
  * 为什么面板必须由 slot 渲染树渲染 —— 这是实测出来的硬约束，不是风格选择：
  * DSH 的 renderer host 通过 React context(`HostContext`) 传给组件，
@@ -10,19 +10,130 @@
  *
  * 因此面板整体作为 `shell.overlay` 的一个 occupant 渲染：由运行时挂载，位于
  * slot 渲染树内，能拿到运行时通过 props 交给它的东西。
- * 外观与交互（浮层、遮罩、Esc、与会话区抢占）与改造前保持一致。
+ *
+ * 【1.1.8 的两套壳，一个实例】
+ * 同一个 `StudioPanel` 要能在「浮层」与「停靠（DSH main 整页）」两种壳里出现，
+ * 而且**切壳不丢用户当前页签与输入**。做法不是把 state 提到壳外（state 在
+ * panel.tsx 里，本轮不可改），而是让**两套壳共用同一棵组件树**：
+ *
+ *   shell.overlay 的 occupant（本文件 AgnesSeat）永远是 StudioPanel 的 React 父级，
+ *   停靠只是给它换一副「皮」—— 容器改成贴合 main 区锚点矩形的 fixed 盒子，
+ *   遮罩渲染成 null，面板根节点挂 data-ag-dock="main" 让 32-shell 的规则生效。
+ *
+ * 元素结构始终是 container > backdrop? > frame > StudioPanel：切壳时只有
+ * backdrop 在「有 / null」之间切换（同一个位置），frame 与 StudioPanel 的
+ * fiber 不动 —— React 只改属性，不卸载重挂，state 因此原样保留。
+ *
+ * 为什么不把面板真的搬进 main 槽里渲染：那需要 React portal（换容器）或
+ * 命令式搬家（React 卸载时会 removeChild 到错误的父节点直接抛错），两条路都
+ * 比「量一个自己渲染的锚点」脆弱得多；而锚点是我们自己的元素，不是宿主私有 DOM。
  */
 
-import { useState, useEffect, useRef, createElement } from './react-shim.ts'
+import { React, useState, useEffect, useRef, createElement } from './react-shim.ts'
 
 import { StudioPanel } from './panel.tsx'
 import { hidePanel, isPanelVisible, subscribePanel } from './panel-state.ts'
 import { type PanelSender, getPanelSender, setPanelSender, subscribePanelSender } from './panel-bridge.ts'
+import { PANEL_KEY, getMountMode, subscribeMountMode, sidebarIconAt } from './panel-chrome.tsx'
 
 /** Props the slot runtime hands to an occupant of `shell.overlay`. */
 export interface SeatProps {
   renderSlot?: (name: string, props: Record<string, unknown>) => unknown
+  /**
+   * ui-layout 注册到**所有作用域**的标准 prop（见 docs/subsystems/slots.zh.md
+   * 的「框架提供的 hooks」表）。用来订阅「中央面板选中态」，是互斥逻辑的官方来源。
+   * 运行时可能不给（老版本 / 直接调用组件），所以全部按可选处理。
+   */
+  usePanelInfo?: (selector: (info: { activePanelId?: string | null }) => unknown) => unknown
   [key: string]: unknown
+}
+
+/**
+ * React 的 layout effect：在浏览器绘制**之前**同步执行。
+ * 停靠几何必须用它 —— 用普通 useEffect 会先画一帧旧位置（切壳瞬间闪一下）。
+ *
+ * react-shim 不导出 useLayoutEffect，这里从 React 运行时取；取不到就退化为
+ * useEffect。退化路径必须存在：smoke 的 React stub 只有 createElement/useState/
+ * useEffect/useCallback/useRef，取不到就抛错会让整个 bundle 加载失败。
+ */
+const useLayoutEffect: typeof useEffect =
+  (React as { useLayoutEffect?: typeof useEffect } | null)?.useLayoutEffect ?? useEffect
+
+// ── 停靠锚点：AgnesDockPage（main 槽 occupant）↔ AgnesSeat 之间的桥 ─────────
+//
+// 锚点是**我们自己渲染**的元素（[data-agnes-dock-anchor]），它铺满 main 区，
+// 位置由官方布局算出。座位量它的矩形，就知道该把自己贴到哪 —— 不碰宿主的
+// 私有 class / data 属性，宿主改版不会让停靠错位。
+let dockAnchor: HTMLElement | null = null
+const dockAnchorListeners = new Set<() => void>()
+
+/** 发布停靠锚点（AgnesDockPage 挂载时调用）。 */
+function publishDockAnchor(element: HTMLElement | null): void {
+  dockAnchor = element
+  for (const listener of [...dockAnchorListeners]) {
+    try {
+      listener()
+    } catch (error) {
+      console.error('[dsh-agnes-studio] dock anchor listener failed:', error)
+    }
+  }
+}
+
+function subscribeDockAnchor(listener: () => void): () => void {
+  dockAnchorListeners.add(listener)
+  return () => { dockAnchorListeners.delete(listener) }
+
+}
+
+/**
+ * 解析当前该用哪个锚点。
+ *
+ * 优先用订阅到的状态；状态还没落地时（跨 React 树的挂载时序：座位与停靠页
+ * 分属两个 fiber 子树，layout effect 的先后取决于渲染顺序）退回一次按我们自己
+ * 的属性查询 —— 仍然是本插件自己的元素，不是宿主私有 DOM。
+ */
+function resolveDockAnchor(subscribed: HTMLElement | null): HTMLElement | null {
+  if (subscribed !== null && subscribed.isConnected) return subscribed
+  try {
+    return document.querySelector<HTMLElement>('[data-agnes-dock-anchor]')
+  } catch {
+    return null
+  }
+}
+
+/** 订阅锚点（座位用）。 */
+function useDockAnchor(): HTMLElement | null {
+  const [anchor, setAnchor] = useState(dockAnchor)
+  useEffect(() => subscribeDockAnchor(() => { setAnchor(dockAnchor) }), [])
+  return anchor
+}
+
+// ── 停靠页的关闭动作 ────────────────────────────────────────────────────────
+//
+// 关停靠页要调 ctx.layout.selectPanel(null)，而组件拿不到 ctx（槽位运行时
+// 绝不把 ctx 交给组件）。index.ts 在 apply 里注入这个回调。
+// 用模块变量而不是槽位 inject face：overlay座位的注册规格一个字段都不想动
+// （smoke 有 6 条断言围着它），且注入面在老运行时上可能根本不传。
+let dockCloser: (() => void) | undefined
+
+/** index.ts 注入「停靠页关闭」动作；卸载时传 undefined。 */
+export function setDockCloser(closer: (() => void) | undefined): void {
+  dockCloser = closer
+}
+
+/**
+ * 面板的关闭动作，浮层 / 停靠两态通用，且**身份稳定**（StudioPanel 会把它当
+ * prop 一直拿着，每次渲染换新函数会污染依赖它的 effect）。
+ * 浮层态 = 关浮层；停靠态 = 回到对话（selectPanel(null)），两者都顺手复位浮层开关。
+ */
+function closePanel(): void {
+  hidePanel()
+  if (typeof dockCloser !== 'function') return
+  try {
+    dockCloser()
+  } catch (error) {
+    console.warn('[dsh-agnes-studio] failed to close the docked page:', error)
+  }
 }
 
 /**
@@ -42,12 +153,72 @@ export function SessionBridge(props: { sendTask?: (text: string) => void }): unk
   return null
 }
 
+/**
+ * 官方 `sidebar.panellist` 的图标占用者。
+ *
+ * 只画图标：按钮、tooltip、label、active 高亮都归侧栏所有
+ * （见 ui-sidebar 的 `SidebarPanelIconOwnerProps` 与 PanelRow）。
+ * 这一行只在停靠模式下注册 —— 浮层模式的入口仍是命令式注入的那一行，
+ * 两套入口并存会在侧栏里出现两个一样的图标。
+ *
+ * @param props - size（字形边长）/ active（是否选中）由侧栏传入。
+ */
+export function AgnesPanelIcon(props: { size?: number; active?: boolean; [key: string]: unknown }): unknown {
+  const size = typeof props.size === 'number' && props.size > 0 ? props.size : 16
+  return createElement('span', {
+    'data-dsh-agnes-panel-icon': '',
+    'aria-hidden': 'true',
+    style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: size, height: size },
+    dangerouslySetInnerHTML: { __html: sidebarIconAt(size) },
+  })
+}
+
+/**
+ * 停靠页（`main` 槽 occupant）。
+ *
+ * 它本身几乎是空的：内容由座位贴在它上面（见文件头的说明）。它的职责只有三件：
+ *  1. 铺满 main 区，作为座位测量用的锚点；
+ *  2. 把锚点发布给座位；
+ *  3. 在停住期间接管 Esc —— 与浮层同一条契约：Esc = 关面板。
+ *     面板内部「生成中 Esc = 停止等待」挂在 capture 阶段并 stopPropagation，
+ *     所以不会被这里吃掉（见 panel.tsx 的说明）。
+ */
+export function AgnesDockPage(): unknown {
+  // 不写 useRef<HTMLDivElement | null>：react-shim 的 useRef 是 any，带类型实参
+  // 会多出一条 TS2347（本项目历史告警里已经有一批，能不添就不添）。
+  const containerRef = useRef(null) as { current: HTMLDivElement | null }
+
+  useLayoutEffect(() => {
+    publishDockAnchor(containerRef.current)
+    return () => { publishDockAnchor(null) }
+  }, [])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') closePanel()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => { document.removeEventListener('keydown', onKeyDown) }
+  }, [])
+
+  return createElement('div', {
+    ref: containerRef,
+    'data-agnes-dock-anchor': '',
+    style: { width: '100%', height: '100%', position: 'relative' },
+  })
+}
+
 export function AgnesSeat(props: SeatProps): unknown {
-  const [visible, setVisible] = useState(isPanelVisible())
+  // ① 显示方式。订阅模式 store：切壳时本组件重渲染，但返回的元素结构不变
+  //    （见文件头），所以 StudioPanel 不会重新挂载 —— 页签与输入不丢。
+  const [mode, setMode] = useState(getMountMode())
+  useEffect(() => subscribeMountMode(() => { setMode(getMountMode()) }), [])
+
   // 注意：getPanelSender() 返回的是**函数**（PanelSender）。直接把它传给 useState 时，
   // React 会把这个函数当成「惰性初始化器」调用一次 —— 于是 sendTask() 被无参调用，
   // 内部 props.sendTask(undefined) 抛错，整个 AgnesSeat 渲染失败，侧栏入口点了没反应。
   // 包一层箭头函数，让被保存的是「函数本身」而不是它的调用结果。
+  const [visible, setVisible] = useState(isPanelVisible())
   const [sendTask, setSendTask] = useState<PanelSender | undefined>(() => getPanelSender())
   const containerRef = useRef<HTMLDivElement | null>(null)
 
@@ -58,12 +229,49 @@ export function AgnesSeat(props: SeatProps): unknown {
   // 表现就是「刚刷新能用，用一会儿又打不开」。包一层箭头函数，存进去的是函数本身。
   useEffect(() => subscribePanelSender(() => { setSendTask(() => getPanelSender()) }), [])
 
-  // Opening hands the screen back: sibling panels close on this event.
+  // ② 官方：中央面板选中态（root 作用域标准 prop）。拿不到时退化为恒 undefined
+  //    的同名函数 —— 钩子数量在两次渲染之间必须一致，React 不允许条件钩子。
+  const usePanelInfo = typeof props.usePanelInfo === 'function'
+    ? props.usePanelInfo
+    : () => undefined
+  const activePanelId = usePanelInfo((info) => (info as { activePanelId?: string | null } | undefined)?.activePanelId ?? null)
+  const hasPanelInfo = typeof props.usePanelInfo === 'function'
+
+  // ③ 停靠页是否正在展示。官方信号优先；连 usePanelInfo 都没有时（降级），
+  //    退回「自己的锚点挂上了没有」。
+  const subscribedAnchor = useDockAnchor()
+  const dockActive = mode === 'dock'
+    && (hasPanelInfo ? activePanelId === PANEL_KEY : subscribedAnchor !== null)
+
+  // ④ 要不要渲染。停靠态下 visible 只在过渡帧里兜底：切壳瞬间官方选中态还没
+  //    落地，这时返回 null 会把面板卸载，用户当前页签与输入就没了。
+  const open = mode === 'dock' ? (dockActive || visible) : visible
+
+  // 官方互斥：别的 DSH main 面板被选中时收起浮层。
+  // 改造前只有自定义 document 事件这一条路（那条路只覆盖同样走事件约定的兄弟
+  // 插件），现在以官方选中态为准；事件那条保留为降级/兼容通道（见下）。
+  useEffect(() => {
+    if (!visible || mode !== 'overlay') return
+    if (activePanelId !== null && activePanelId !== undefined && activePanelId !== PANEL_KEY) hidePanel()
+  }, [visible, mode, activePanelId])
+
+  // 停靠页确认在展示后，把浮层开关复位（不复位会在下次切壳时算错）。
+  // 必须等 dockActive 为真再复位：先复位会让过渡帧返回 null → 面板被卸载。
+  useEffect(() => {
+    if (mode === 'dock' && dockActive && isPanelVisible()) hidePanel()
+  }, [mode, dockActive])
+
+  // ── 跨面板互斥（降级/兼容通道）────────────────────────────────────────
+  // `dsh-panel-activate` 是本插件与兄弟插件（骰子大作战 / 任务板 / ssh）之间的
+  // 约定事件，宿主并不派发它 —— 官方 activePanelId 覆盖不到那些**没有**注册成
+  // main 面板的浮层，所以这条必须留着。官方通道见上面的 usePanelInfo。
   useEffect(() => {
     if (!visible) return undefined
-    document.dispatchEvent(new CustomEvent('dsh-panel-activate', { detail: 'agnes-studio' }))
+    document.dispatchEvent(new CustomEvent('dsh-panel-activate', { detail: PANEL_KEY }))
     const onOtherActivate = (event: Event): void => {
-      if ((event as CustomEvent).detail !== 'agnes-studio') hidePanel()
+      // closePanel = hidePanel + （停靠态才生效的）让出 main：浮层态与改造前
+      // 逐字一致（dockCloser 在浮层态是空操作），停靠态多一条互斥。
+      if ((event as CustomEvent).detail !== PANEL_KEY) closePanel()
     }
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') hidePanel()
@@ -78,29 +286,113 @@ export function AgnesSeat(props: SeatProps): unknown {
 
   // Keep the floating studio clear of the shell sidebar so the entry row behind
   // it stays reachable. A missing style hook must never stop the panel opening.
+  //
+  // 【官方接口不可用时的降级 ·全项目唯一实现】
+  // ctx.layout / usePanelInfo 只暴露 activePanelId（见 ui-layout 的 ILayout /
+  // PanelInfo），没有列宽；带 width 的 `sidebar` 槽 owner props 被 ui-sidebar
+  // 独占（注册进去会替换整列）。所以宽度只能量 DOM。**全项目只有这一处**读
+  // 侧栏宽度 —— 官方哪天补上列宽，只改这一个函数，别在别处再写第二遍。
+  // 只在浮层态量：停靠态面板贴着 main 区，用不上这个变量。
   useEffect(() => {
-    if (!visible || containerRef.current === null) return
+    if (mode !== 'overlay' || !visible || containerRef.current === null) return
     const sidebar = document.querySelector<HTMLElement>('[data-pane="sidebar"], [class*="sidebarCol"]')
     const width = sidebar?.getBoundingClientRect().width ?? 0
     containerRef.current.style.setProperty?.('--agnes-sidebar-w', Math.round(width) + 'px')
-  }, [visible])
+  }, [mode, visible])
 
-  if (!visible) return null
+  // ── 停靠几何：把自己贴到 main 区锚点的矩形上 ─────────────────────────────
+  // 用 layout effect：绘制前同步完成，切壳那一帧不会闪出旧位置。
+  //
+  // 几何与 display 全部命令式写进 DOM、**不进 React 的 style**，两个理由：
+  //  1. 窗口拖动时不必让整个 StudioPanel 重渲染（浮层态本来也是纯 CSS 管几何，
+  //     两边行为对齐）；
+  //  2. 同一个属性不能同时归 React 和命令式管 —— React 只在「前后两次 style
+  //     对象有差异」时才写，命令式改过的值它并不知道，来回切几次就对不上了。
+  //     所以停靠态的 style 对象只有一个（两个分支完全相同），display 归这里独占。
+  useLayoutEffect(() => {
+    const container = containerRef.current
+    if (container === null) return undefined
+    const clearGeometry = (): void => {
+      container.style.left = ''
+      container.style.top = ''
+      container.style.width = ''
+      container.style.height = ''
+    }
+    if (mode !== 'dock') {
+      // 回浮层：inline width 会压过 01-tokens 里 min(...) 的宽度规则，必须清干净，
+      // 否则回到浮层后面板宽度会停在停靠页那一档。
+      clearGeometry()
+      container.style.display = ''
+      return undefined
+    }
+    if (!dockActive) {
+      // 过渡帧（切壳瞬间官方选中态还没落地）：先藏着，绝不能露在错误的位置上。
+      clearGeometry()
+      container.style.display = 'none'
+      return undefined
+    }
+    const target = resolveDockAnchor(subscribedAnchor)
+    if (target === null) {
+      // 锚点没挂上（停靠页没渲染出来）：宁可什么都不显示，也不要一个 auto 尺寸
+      // 的 fixed 盒子盖在左上角 —— 面板内容会从里面溢出来。
+      clearGeometry()
+      container.style.display = 'none'
+      return undefined
+    }
+    const apply = (): void => {
+      const rect = target.getBoundingClientRect()
+      container.style.left = Math.round(rect.left) + 'px'
+      container.style.top = Math.round(rect.top) + 'px'
+      container.style.width = Math.round(rect.width) + 'px'
+      container.style.height = Math.round(rect.height) + 'px'
+      container.style.display = ''
+    }
+    apply()
+    // 侧栏宽度变化、右栏展开、窗口缩放都会改到锚点的盒子 —— ResizeObserver 全包。
+    // 浏览器太老没有 ResizeObserver 时退化为「初始一次 + 窗口缩放」，停靠位置
+    // 最多在拖侧栏分隔线时滞后，不会错位到看不见。
+    let observer: ResizeObserver | undefined
+    if (typeof ResizeObserver === 'function') {
+      observer = new ResizeObserver(apply)
+      observer.observe(target)
+    }
+    const onWindowResize = (): void => { apply() }
+    window.addEventListener('resize', onWindowResize)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', onWindowResize)
+      clearGeometry()
+      container.style.display = 'none'
+    }
+  }, [mode, dockActive, subscribedAnchor])
+
+  if (!open) return null
+
+  // 容器的两态。浮层态的字段与改造前逐字段一致（验收红线：默认浮层行为不变）；
+  // 停靠态不写 inset/display/几何 —— 那些归上面的 layout effect 独占。
+  const containerStyle: Record<string, string | number> = mode === 'dock'
+    ? { position: 'fixed', zIndex: 9998, pointerEvents: 'auto' }
+    : { position: 'fixed', inset: 0, zIndex: 9998, pointerEvents: 'auto' }
 
   return createElement('div', {
     ref: containerRef,
     'data-dsh-agnes-studio-container': '',
-    style: { position: 'fixed', inset: 0, zIndex: 9998, pointerEvents: 'auto' },
+    // 32-shell 的停靠规则靠这个属性命中；浮层态不写这个属性。
+    'data-ag-dock': mode === 'dock' ? 'main' : undefined,
+    style: containerStyle,
   },
     // The vanilla overlay layer owns the ONLY scrim, and this wrapper must not
     // carry the attribute the stylesheet positions: a transformed wrapper would
     // become the containing block for the fixed panel inside it.
-    createElement('div', { 'data-dsh-agnes-backdrop': '', onClick: hidePanel }),
+    // 停靠态渲染 null（同一个槽位）：结构不变 → frame 与面板不重挂。
+    mode === 'overlay'
+      ? createElement('div', { 'data-dsh-agnes-backdrop': '', onClick: closePanel })
+      : null,
     createElement('div', { 'data-dsh-agnes-studio-frame': '' },
       // 面板本体由座位直接渲染。
       // 曾经这里 renderSlot('agnes.workspace')：那是 root 父槽下的 session 子槽，
       // DSH 会直接抛 SlotAssemblyError，整个面板空白。详见 panel-bridge.ts 的说明。
-      createElement(StudioPanel, { onClose: hidePanel, sendTask }),
+      createElement(StudioPanel, { onClose: closePanel, sendTask }),
     ),
   )
 }

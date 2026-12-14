@@ -29,6 +29,19 @@ export const VIDEO_MODELS_DEFAULT: { value: string; label: string }[] = [
 
 export const DURATION_OPTIONS = [3, 5, 8, 10]
 
+/**
+ * 可选的 MiMo 音色。
+ *
+ * 【为什么不把 anchor 的整张表搬过来】音色表属于配音引擎，短剧这边只是复用它；
+ * 两处各维护一份就会出现「短剧里能选、数字人里没有」的幽灵音色。这里只列
+ * `mimo_default` 加两把常用音色，其余交给宿主原样透传。
+ */
+export const MIMO_VOICES: { value: string; label: string }[] = [
+  { value: 'mimo_default', label: '默认音色' },
+  { value: 'mimo_female_1', label: '女声 · 温柔' },
+  { value: 'mimo_male_1', label: '男声 · 沉稳' },
+]
+
 /** Pipeline step definitions with their associated status values. */
 const STEPS: { key: string; label: string; statuses: string[] }[] = [
   { key: 'story', label: '故事梗概', statuses: ['step1', 'paused_story'] },
@@ -321,7 +334,7 @@ export function renderReadOnlySection(opts: {
 }
 
 /** Asset cards grouped by category. */
-export function renderAssets(task: DramaTask) {
+export function renderAssets(task: DramaTask, opts?: AssetRenderOptions) {
   const assets = task.assets || []
   if (assets.length === 0) {
     return createElement(
@@ -336,12 +349,16 @@ export function renderAssets(task: DramaTask) {
     )
   }
 
+  const busy = opts?.generating ?? null
+
   return createElement(
     'div',
     null,
     ...Object.entries(ASSET_CATEGORIES).map(([cat, label]) => {
       const items = assets.filter((a) => a.category === cat)
       if (items.length === 0) return null
+      // 组内序号 → 全局序号：按钮回调要的是 task.assets 的下标
+      const indexOf = (asset: (typeof assets)[number]) => assets.indexOf(asset)
       return createElement(
         'div',
         { key: cat, className: 'agnes-section' },
@@ -355,8 +372,11 @@ export function renderAssets(task: DramaTask) {
               gap: '8px',
             },
           },
-          ...items.map((asset, idx) =>
-            createElement(
+          ...items.map((asset) => {
+            const idx = indexOf(asset)
+            const generating = busy === idx
+            const img = opts?.images[idx] || asset.image_url || ''
+            return createElement(
               'div',
               {
                 key: idx,
@@ -367,9 +387,9 @@ export function renderAssets(task: DramaTask) {
                   padding: '10px',
                 },
               },
-              asset.image_url
+              img
                 ? createElement('img', {
-                    src: asset.image_url,
+                    src: img,
                     style: {
                       width: '100%',
                       borderRadius: '8px',
@@ -399,6 +419,9 @@ export function renderAssets(task: DramaTask) {
                 'div',
                 { className: 'agnes-custom-model-name' },
                 asset.name,
+                asset.approved
+                  ? createElement('span', { className: 'agdr-badge agdr-badge-approved', style: { marginLeft: '6px' } }, '已通过')
+                  : null,
               ),
               createElement(
                 'div',
@@ -417,8 +440,43 @@ export function renderAssets(task: DramaTask) {
                       ? createElement('span', { className: 'agnes-badge agnes-badge-error' }, '失败')
                       : createElement('span', { className: 'agnes-badge agnes-badge-generating' }, '生成中'),
               ),
-            ),
-          ),
+              // 生成失败的原因要说出来：只有一个「失败」徽标时，用户不知道是
+              // 提示词问题还是 Key 没配
+              asset.error
+                ? createElement('div', { className: 'agdr-error' }, asset.error)
+                : null,
+              opts
+                ? createElement(
+                    'div',
+                    { className: 'agdr-actions', style: { marginTop: '6px' } },
+                    createElement(
+                      'button',
+                      {
+                        className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
+                        disabled: generating,
+                        title: '用这个素材的提示词生成/重生成一张图（会产生费用）',
+                        onClick: () => opts.onGenerateAsset(idx),
+                      },
+                      generating ? '生成中…' : asset.status === 'done' ? '重生成' : '生成资产图',
+                    ),
+                    createElement(
+                      'button',
+                      {
+                        className: 'agnes-btn agnes-btn-sm ' + (asset.approved ? 'agnes-btn-ghost' : 'agnes-btn-primary'),
+                        disabled: asset.status !== 'done',
+                        title: asset.status !== 'done'
+                          ? '先生成出图片才能通过'
+                          : asset.approved
+                            ? '取消通过：不再作为参考图'
+                            : '通过：生成视频时把这张图作为参考图',
+                        onClick: () => opts.onApproveAsset(idx, !asset.approved),
+                      },
+                      asset.approved ? '取消通过' : '✓ 通过',
+                    ),
+                  )
+                : null,
+            )
+          }),
         ),
       )
     }),
@@ -441,6 +499,38 @@ export interface ShotRenderOptions {
   /** 视频单价（元/秒），0 = 不估算 */
   costPerSecond: number
   onCostPerSecondChange: (value: number) => void
+
+  // ── P0-2 首尾帧接力 ──
+  /** 抽帧：fromShotIndex 省略时抽本镜自己的帧。 */
+  onExtractFrame: (shotIndex: number, at: 'first' | 'last', fromShotIndex?: number) => void
+  /** 正在抽帧的镜头号（禁用按钮，避免连点重复抽）。 */
+  extracting: number | null
+
+  // ── 锁面 ──
+  /** 锁未命中时强制生成（必须填原因，宿主会校验）。 */
+  onForceGenerate: (shotIndex: number, reason: string) => void
+  /** 强制生成原因草稿（由面板持有，避免用 window.prompt —— 宿主里可能被拦）。 */
+  forceReasons: Record<number, string>
+  onForceReasonChange: (shotIndex: number, value: string) => void
+
+  // ── P1-4 / P1-5 ──
+  /** 每镜命中的已通过资产名（参考图 chips）。 */
+  shotRefs: Record<number, string[]>
+  /** 每镜种子覆盖。 */
+  onSeedChange: (shotIndex: number, seed: number | undefined) => void
+  /** 单镜配音。 */
+  onVoiceShot: (shotIndex: number) => void
+  /** 正在配音的镜头号。 */
+  voicing: number | null
+}
+
+/** 资产卡片的交互回调。 */
+export interface AssetRenderOptions {
+  onGenerateAsset: (assetIndex: number) => void
+  onApproveAsset: (assetIndex: number, approve: boolean) => void
+  /** 已加载的素材图（index → data URL）。 */
+  images: Record<number, string>
+  generating: number | null
 }
 
 /**
@@ -571,6 +661,34 @@ export function renderShots(task: DramaTask, opts: ShotRenderOptions) {
       const canApprove = Boolean(pv && pv.status === 'completed' && !busy)
       const previewUrl = versionMediaUrl(task.drama_id, pv) || vr?.video_url || null
 
+      // ── 首尾帧接力：上一镜必须有「已通过」的版本 ──
+      const prev = idx > 0 ? shots[idx - 1] : undefined
+      const prevVr = prev ? videoResults.find((v) => v.shot_index === prev.shot_index) : undefined
+      const prevApproved = Boolean(
+        prev && prevVr && prevVr.review_status === 'approved' && prevVr.approved_version_id,
+      )
+      const carryDisabled = !prev || !prevApproved || busy || opts.extracting !== null
+      const carryTitle = !prev
+        ? '这是第一镜，没有上一镜可承接'
+        : !prevApproved
+          ? `上一镜（镜头 ${prev.shot_index}）还没有「已通过」的版本，不能承接它的末帧`
+          : busy
+            ? '这一镜正在生成，等它结束再接帧'
+            : `取镜头 ${prev.shot_index} 已通过版本的末帧，设为本镜首帧`
+
+      // ── 连续性锁 ──
+      const lockMiss = (task.lock_misses || []).find((m) => m.shot_index === shot.shot_index)
+      // 未命中的锁面翻回 LOCK-xxx：创作者要拿 ID 去《视觉设定.md》里找那一行，
+      // 甩一串英文名词短语给他等于没说
+      const missedIds = (lockMiss?.faces || [])
+        .map((f) => {
+          const i = shot.lock_faces ? shot.lock_faces.indexOf(f) : -1
+          return i >= 0 && shot.lock_ids && shot.lock_ids[i] ? shot.lock_ids[i] : f
+        })
+      const lockIds = missedIds.length > 0 ? missedIds : (lockMiss?.lock_ids || [])
+
+      const refs = opts.shotRefs[shot.shot_index] || []
+
       return createElement(
         'div',
         {
@@ -582,7 +700,14 @@ export function renderShots(task: DramaTask, opts: ShotRenderOptions) {
         createElement(
           'div',
           { className: 'agdr-shot-head' },
-          createElement('span', { className: 'agdr-shot-title' }, '镜头 ' + shot.shot_index),
+          createElement(
+            'span',
+            { className: 'agdr-shot-title' },
+            '镜头 ' + shot.shot_index,
+            shot.shot_id
+              ? createElement('span', { className: 'agdr-shot-id' }, shot.shot_id)
+              : null,
+          ),
           reviewBadge(review, vr?.rework_reason),
           busy
             ? createElement('span', { className: 'agnes-badge agnes-badge-generating' }, '生成中')
@@ -609,11 +734,149 @@ export function renderShots(task: DramaTask, opts: ShotRenderOptions) {
             )
           : null,
         shot.action ? createElement('div', { className: 'agdr-shot-meta' }, shot.action) : null,
+        shot.source_scene
+          ? createElement(
+              'div',
+              { className: 'agdr-shot-meta' },
+              `来源 ${shot.source_scene}` +
+                (shot.duration_sec ? ` · ${shot.duration_sec}s` : '') +
+                (shot.start_state ? ` · 起点：${shot.start_state}` : ''),
+            )
+          : null,
         shot.dialogue ? createElement('div', { className: 'agdr-shot-dialogue' }, shot.dialogue) : null,
+
+        // ── 参考图 chips：让人一眼看见这一镜会带上哪些资产 ──
+        refs.length > 0
+          ? createElement(
+              'div',
+              { className: 'agdr-refs' },
+              createElement('span', { className: 'agdr-refs-label' }, '参考图'),
+              ...refs.map((r) =>
+                createElement('span', { key: r, className: 'agdr-ref-chip' }, r),
+              ),
+            )
+          : null,
+
+        // ── 连续性锁未命中：红字 + 强制生成 ──
+        lockMiss
+          ? createElement(
+              'div',
+              { className: 'agdr-lock-miss' },
+              createElement(
+                'div',
+                null,
+                lockIds.length > 0
+                  ? lockIds.map((id) => `锁未命中：${id}`).join('；')
+                  : `锁未命中：${(lockMiss.faces || []).join('、')}`,
+              ),
+              createElement(
+                'div',
+                { className: 'agdr-lock-miss-hint' },
+                '这一镜已有的成片没带上《视觉设定.md》的锁面。仍要出新片请强制生成并写明原因。',
+              ),
+              createElement(
+                'div',
+                { style: { display: 'flex', gap: '6px', marginTop: '6px', alignItems: 'center' } },
+                createElement('input', {
+                  className: 'agnes-input agdr-force-reason',
+                  value: opts.forceReasons[shot.shot_index] || '',
+                  placeholder: '强制生成原因（会记录在版本上）',
+                  onChange: (e: Event) =>
+                    opts.onForceReasonChange(shot.shot_index, (e.target as HTMLInputElement).value),
+                }),
+                createElement(
+                  'button',
+                  {
+                    className: 'agnes-btn agnes-btn-sm agnes-btn-danger',
+                    disabled: busy || !(opts.forceReasons[shot.shot_index] || '').trim(),
+                    title: '跳过锁校验出新片；原因会写进版本记录',
+                    onClick: () =>
+                      opts.onForceGenerate(shot.shot_index, (opts.forceReasons[shot.shot_index] || '').trim()),
+                  },
+                  '强制生成（记录原因）',
+                ),
+              ),
+            )
+          : null,
+
+        // ── 首尾帧接力 ──
+        createElement(
+          'div',
+          { className: 'agdr-frames' },
+          createElement(
+            'span',
+            { className: 'agdr-frame-state' },
+            shot.first_frame ? `首帧 ✓ ${shot.first_frame}` : '首帧 —',
+            ' · ',
+            shot.last_frame ? `尾帧 ✓ ${shot.last_frame}` : '尾帧 —',
+          ),
+          createElement(
+            'button',
+            {
+              className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
+              disabled: carryDisabled,
+              title: carryTitle,
+              onClick: () => prev && opts.onExtractFrame(shot.shot_index, 'last', prev.shot_index),
+            },
+            '承接上一镜',
+          ),
+          createElement(
+            'button',
+            {
+              className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+              disabled: busy || opts.extracting !== null || !previewUrl,
+              title: previewUrl
+                ? '从本镜当前版本抽一帧存为尾帧（供下一镜承接）'
+                : '本镜还没有视频，抽不出尾帧',
+              onClick: () => opts.onExtractFrame(shot.shot_index, 'last'),
+            },
+            '存本镜尾帧',
+          ),
+        ),
+
         // 当前预览版本的视频
         previewUrl
           ? createElement('video', { src: previewUrl, controls: true, className: 'agdr-video' })
           : null,
+
+        // ── 配音 / 种子 ──
+        createElement(
+          'div',
+          { className: 'agdr-shot-tuning' },
+          createElement(
+            'button',
+            {
+              className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+              disabled: opts.voicing === shot.shot_index || !String(shot.dialogue || '').trim(),
+              title: String(shot.dialogue || '').trim()
+                ? `给这一镜配音${shot.voice_id ? `（音色 ${shot.voice_id}）` : ''}`
+                : '本镜没有台词，无法配音',
+              onClick: () => opts.onVoiceShot(shot.shot_index),
+            },
+            opts.voicing === shot.shot_index
+              ? '配音中…'
+              : shot.audio_file
+                ? `已配音${shot.voice_id ? ` · ${shot.voice_id}` : ''}`
+                : '配音',
+          ),
+          createElement(
+            'label',
+            { className: 'agdr-seed-wrap', title: '留空 = 用任务的全局种子；全局也没设就是随机' },
+            createElement('span', null, '种子'),
+            createElement('input', {
+              className: 'agnes-input agdr-seed',
+              type: 'number',
+              value: shot.seed === undefined || shot.seed === null ? '' : String(shot.seed),
+              placeholder: task.global_seed !== undefined ? String(task.global_seed) : '随机',
+              onChange: (e: Event) => {
+                const raw = (e.target as HTMLInputElement).value
+                const v = Number(raw)
+                opts.onSeedChange(shot.shot_index, raw.trim() === '' || !Number.isFinite(v) ? undefined : Math.trunc(v))
+              },
+            }),
+          ),
+        ),
+
         // 台账
         vr
           ? createElement(
@@ -623,7 +886,8 @@ export function renderShots(task: DramaTask, opts: ShotRenderOptions) {
               `抽卡 ${vr.attempts || versions.length} 次 · ${formatCost(
                 (Number(vr.billed_seconds) || 0) * (opts.costPerSecond > 0 ? opts.costPerSecond : 0),
                 opts.costPerSecond > 0,
-              )} · 耗时 ${formatElapsed(vr.elapsed_ms)}`,
+              )} · 耗时 ${formatElapsed(vr.elapsed_ms)}` +
+                (pv?.req_mode && pv.req_mode !== 'text' ? ` · ${pv.req_mode === 'keyframe' ? '首尾帧模式' : '参考图模式'}` : ''),
             )
           : null,
         // 审核 + 重做
@@ -757,6 +1021,20 @@ export function renderPreflightReport(
       ? row(
           '缺失',
           report.missing.map((m) => `镜头 ${m.shot_index}（${m.note}）`).join('、'),
+          'agdr-report-value warn',
+        )
+      : null,
+    // 锁未命中必须进合成前报告：它是「画面可能对不上」的唯一提前预警，
+    // 合成完再发现就要整条重跑
+    (report.lock_misses || []).length > 0
+      ? row(
+          '连续性锁',
+          (report.lock_misses || [])
+            .map(
+              (l) =>
+                `镜头 ${l.shot_index}（${l.lock_ids.length > 0 ? l.lock_ids.join('、') : l.faces.join('、')}）`,
+            )
+            .join('、'),
           'agdr-report-value warn',
         )
       : null,

@@ -1,7 +1,7 @@
 {
   "name": "dsh-agnes-studio",
-  "version": "1.1.7",
-  "description": "🎬 泡泡猫的影视工具 — 在 DSH 面板里完成生图、生视频、短剧、口播、封面与提示词创作，可使用你已在 DSH 里配好的各厂商 API Key。",
+  "version": "1.1.8",
+  "description": "🎬 泡泡猫的影视工具 — 在 DSH 面板里完成生图、生视频、短剧、口播、封面与提示词创作，可使用你已在 DSH 里配好的各厂商 API Key。v1.1.8：清空 backlog——短剧断点续跑/首尾帧接力/项目绑定/资产图/声纹配音、agent 工具、生成队列、停靠模式。",
   "type": "module",
   "license": "MIT",
   "author": "zmm863-commits",
@@ -25,7 +25,8 @@
     "locale/*.json",
     "docs/DETAIL.md",
     "docs/DETAIL.zh.md",
-    "docs/agnes-key-troubleshooting.md"
+    "docs/agnes-key-troubleshooting.md",
+    "screenshots"
   ],
   "keywords": [
     "dsh-plugin",

@@ -52,6 +52,12 @@ import {
   ALLOWED_FRAME_COUNTS, buildImageMessages, buildVideoMessages, callVisionModel,
   extractFrames, materializeDataUrl, normalizeTarget, probeDuration,
 } from './vpt-engine.js'
+// agent 工具三件套与更新检查：都只依赖宿主已有的能力，见各自文件头的说明。
+import { agentDir, registerAgentTools, type AgentCallOptions, type AgentToolHost } from './agent-tools.js'
+import { describeUpdate, startUpdateCheck, stopUpdateCheck } from './update-check.js'
+// 官方「插件配置」卡片的 schema。schemastery 是 devDependency，tsdown 会把它打进
+// bundle（自带一份，不依赖宿主版本），因此这里必须是**静态** import。
+import z from '@deepseek-ai/schemastery'
 
 // ═══════════════════════════════════════════════════════════════════════
 // Constants
@@ -88,6 +94,141 @@ const AGNES_STUDIO_GUIDANCE =
   '短剧项目的创作真相仍是项目目录里 剧集/EPxxx 的五份 creator-first Markdown（剧本/视觉设定/分镜/图片提示词/视频提示词），由上述技能维护。'
 
 const SECTION_ORDER = 310
+
+// ═══════════════════════════════════════════════════════════════════════
+// 官方「插件配置」卡片（T3）
+//
+// 【为什么】DSH 设置 → 插件 → 插件配置 是官方的凭据入口，用户在那里填的 Key
+// 由 Host 校验、按 `role('secret')` 打码、走 credentials 落盘，比本插件自己在
+// 面板里存一份更规范。
+//
+// 【怎么保证老用户不丢 Key —— 这是本段最重要的约束】
+//   * **读取优先旧存储**：resolveApiKeyForVendor 的顺序是
+//     面板旧存储(model-config.json) → 本卡片 → DSH 凭据 → 环境变量。
+//     老用户的 Key 在旧存储里，永远不会因为卡片是空的而读不到。
+//   * **双写**：卡片一有值就同步写进旧存储（mirrorCardIntoLegacy），于是两条
+//     存储最终一致，任何一条单独被清掉都不会让 Key 消失。
+//   * **绝不删除/清空旧存储**：卡片里是空值时直接跳过，不做任何删除动作。
+//   * **迁移期不打扰用户**：界面上只说「两种方式都有效」，不出现「迁移」字样。
+// ═══════════════════════════════════════════════════════════════════════
+
+/**
+ * 即时字段的读取面：`.get()` 拿当前值。
+ *
+ * 本地声明而不 `import type { Volatile } from '@deepseek-ai/cordis'`：本插件
+ * 锁定的 cordis 4.0.2 还没把这个类型转发出来（DSH 自带的是 4.1.0），导入会直接
+ * 报「没有导出成员」。运行时由 schemastery 的 `createVolatile` 造出真正的对象。
+ */
+interface VolatileField<T> { get(): T }
+
+export interface Config {
+  agnesApiKey: VolatileField<string | undefined>
+  deepseekApiKey: VolatileField<string | undefined>
+  qwenApiKey: VolatileField<string | undefined>
+  doubaoApiKey: VolatileField<string | undefined>
+  minimaxApiKey: VolatileField<string | undefined>
+  ollamaBaseUrl: VolatileField<string | undefined>
+}
+
+/**
+ * 卡片字段声明。
+ *
+ * `role('secret')` 让值**永远不进表单响应**（浏览器只看得到「已配置」），
+ * `volatile()` 让字段成为可热更新的引用（改完不用重启 DSH）。
+ */
+export const Config = z.object({
+  agnesApiKey: z.string().role('secret').volatile(),
+  deepseekApiKey: z.string().role('secret').volatile(),
+  qwenApiKey: z.string().role('secret').volatile(),
+  doubaoApiKey: z.string().role('secret').volatile(),
+  minimaxApiKey: z.string().role('secret').volatile(),
+  ollamaBaseUrl: z.string().volatile(),
+})
+
+/** 当前卡片配置（apply 时写入）；插件未拿到 config 时保持 undefined。 */
+let cardConfig: Config | undefined
+
+/**
+ * 读一个卡片字段，永远返回字符串（读不到 / 抛错都是空串）。
+ *
+ * 空串在双写与 Key 解析里都代表「用户没填」——**不等于「用户想清除」**，
+ * 这是「绝不删除旧存储」这条约束能成立的前提。
+ */
+function readCardField(field: VolatileField<string | undefined> | undefined): string {
+  try {
+    const value = field?.get?.()
+    return typeof value === 'string' ? value.trim() : ''
+  } catch {
+    // 卡片还没装载、字段被 Host 判为非法、或 config根本没传进来
+    return ''
+  }
+}
+
+/** 卡片字段 → 厂商键（ollama 的 baseUrl 单独处理）。 */
+const CARD_VENDOR_FIELDS: Array<[keyof Config, string]> = [
+  ['agnesApiKey', 'agnes'],
+  ['deepseekApiKey', 'deepseek'],
+  ['qwenApiKey', 'qwen'],
+  ['doubaoApiKey', 'doubao'],
+  ['minimaxApiKey', 'minimax'],
+]
+
+/**
+ * 双写的「卡片 → 旧存储」方向。
+ *
+ * 三件事必须同时成立，缺一个都会丢数据：
+ *   1. 只在卡片**有值**时才写（空值跳过，绝不因此清掉旧存储）；
+ *   2. 值相同就不写（避免每次事件都触发一次磁盘写）；
+ *   3. 整个过程 try/catch —— 双写失败只影响「两处暂时不一致」，
+ *      绝不能让读取或面板报错。
+ */
+function mirrorCardIntoLegacy(config: Config | undefined): void {
+  if (config === undefined) return
+  try {
+    const file = loadModelConfig()
+    let changed = false
+    for (const [field, vendor] of CARD_VENDOR_FIELDS) {
+      const value = readCardField(config[field])
+      if (value === '') continue
+      if (file.vendors[vendor]?.apiKey === value) continue
+      file.vendors[vendor] = { ...(file.vendors[vendor] ?? {}), apiKey: value }
+      changed = true
+    }
+    const ollamaUrl = readCardField(config.ollamaBaseUrl)
+    if (ollamaUrl !== '' && file.vendors.ollama?.baseUrl !== ollamaUrl) {
+      file.vendors.ollama = { ...(file.vendors.ollama ?? {}), baseUrl: ollamaUrl }
+      changed = true
+    }
+    if (changed) saveModelConfig(file)
+  } catch {
+    // 双写失败不致命：读取链还有卡片、凭据、环境变量三层兜底
+  }
+}
+
+/** 从卡片取某个厂商的 Key（读取链的第 0.5 层，见 resolveApiKeyForVendor）。 */
+function readCardKey(vendor: string): string {
+  if (cardConfig === undefined) return ''
+  const entry = CARD_VENDOR_FIELDS.find(([, name]) => name === vendor)
+  if (entry === undefined) return ''
+  return readCardField(cardConfig[entry[0]])
+}
+
+/**
+ * 旧存储（面板「设置 → 模型配置」写下的 model-config.json）里有没有这家的 Key。
+ *
+ * 只用于**展示层**的「模型能不能用」判断：getKeyStatus 刻意只看凭据与环境变量
+ * （它的语义是「DSH 层面配了没」，冒烟测试也按这个语义写），而面板内配置的
+ * Key 是否可用属于另一件事，所以在 /api/models 这一处单独补上。
+ */
+function hasLegacyKey(vendor: string): boolean {
+  try {
+    const key = loadModelConfig().vendors[vendor]?.apiKey
+    return typeof key === 'string' && key !== ''
+  } catch {
+    return false
+  }
+}
+
 
 // ═══════════════════════════════════════════════════════════════════════
 // Vendor routing
@@ -197,12 +338,20 @@ async function resolveApiKeyForVendor(ctx: Context, vendor: string, modelId = ''
 
   // 0. 插件自己的模型配置（「设置 → 模型配置」里填的，或自定义模型自带的 Key）。
   //    放在最前面：用户刚在面板里填的 Key 必须立刻生效，不能等重启。
+  //    ⚠ 顺序即契约（T3 双写）：**旧存储优先**。老用户的 Key 都在 model-config.json
+  //    里，卡片是后来新增的一处来源，绝不能因为卡片存在就把旧存储挤掉。
   try {
     const resolved = await resolveKeyWithConfig(
       loadModelConfig(),
       vendor,
       modelId,
-      async (key) => readCredential(ctx, key),
+      // resolveKeyWithConfig 的顺序是「自定义模型 → 旧存储 → 这个回调 → 环境变量」，
+      // 所以把卡片插在这里 = 旧存储之后、DSH 凭据之前，正好是第 0.5 层。
+      async (key) => {
+        const cardKey = readCardKey(vendor)
+        if (cardKey !== '') return cardKey
+        return readCredential(ctx, key)
+      },
     )
     return resolved.key
   } catch (error) {
@@ -210,6 +359,10 @@ async function resolveApiKeyForVendor(ctx: Context, vendor: string, modelId = ''
     if (message.includes('API Key 未配置')) throw error
     // 配置读取/解析出问题不该挡住后面凭据与环境变量的正常路径
   }
+
+  // 0.5 官方「插件配置」卡片（只有上一步因非「未配置」原因失败时才会走到这里）
+  const cardKey = readCardKey(vendor)
+  if (cardKey !== '') return cardKey
 
   // 1. 厂商自己的凭据（名字与下面的环境变量同名，见 readCredential 注释）
   const envKey = `${vendor.toUpperCase()}_API_KEY`
@@ -474,13 +627,97 @@ function serveMediaFile(req: IncomingMessage, res: ServerResponse, file: string)
 }
 
 // ═══════════════════════════════════════════════════════════════════════
+// 上游调用（面板代理与 agent 工具共用的唯一入口）
+// ═══════════════════════════════════════════════════════════════════════
+
+/**
+ * 打一次厂商 API：解析 Key → 拼端点 → 带超时/重试请求。
+ *
+ * 抽出来的唯一理由是**让工具与面板走同一条路**：如果工具自己拼 URL、自己解析
+ * Key，两边迟早会漂移成「面板能出图、工具报 404」这种最难查的问题。
+ * 端点拼接（buildUpstreamUrl）、Key 池回报（reportPoolResult）与重试策略都
+ * 没有改动，只是从 /api/proxy 里搬到了这里。
+ */
+async function callVendorApi(ctx: Context, opts: AgentCallOptions): Promise<unknown> {
+  const { endpoint, params, method, vendor, model = '', timeoutMs, retries } = opts
+  const config = loadModelConfig()
+  const customModel = model !== '' ? findCustomModel(config, model) : undefined
+  const apiKey = await resolveApiKeyForVendor(ctx, vendor, model)
+  // 端点只由服务端配置决定：调用方（面板或工具）都不允许指定 baseUrl，
+  // 否则本机任意一页都能让这里把真实 Key 以 Bearer 发到自己控制的地址。
+  const baseUrl = customModel?.baseUrl ?? vendorBaseUrl(config, vendor)
+  const url = buildUpstreamUrl(baseUrl, endpoint)
+  const upstreamMethod = method === 'GET' ? 'GET' : 'POST'
+
+  // Agnes 偶发 5xx「请求上游失败，请稍后重试」，重试一次就好；但**视频提交
+  // 绝不重试**（重复提交 = 第二个任务 + 二次扣额度），生图可以（幂等）。
+  const isImageGen = /\/images\/generations/.test(endpoint)
+  const isVideoSubmit = /\/videos\/?$/.test(endpoint) && upstreamMethod === 'POST'
+  const effectiveRetries = retries
+    ?? (isVideoSubmit ? 0 : (isImageGen ? 3 : (upstreamMethod === 'GET' ? 2 : 0)))
+
+  return vendorFetch(url, {
+    method: upstreamMethod,
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: upstreamMethod === 'GET' ? undefined : JSON.stringify(params ?? {}),
+    timeoutMs: timeoutMs || 120_000,
+    retries: effectiveRetries,
+  })
+}
+
+// ═══════════════════════════════════════════════════════════════════════
 // Plugin entry
 // ═══════════════════════════════════════════════════════════════════════
 
 /**
  * Mount the multi-vendor API proxy routes and agent announcement.
+ *
+ * @param ctx - 插件上下文。
+ * @param config - 官方「插件配置」卡片的即时字段（见 Config 段）。离线冒烟会只传
+ *                 ctx，所以这里必须容忍 undefined。
  */
-export function apply(ctx: Context): void {
+export function apply(ctx: Context, config?: Config): void {
+  // ── 官方「插件配置」卡片（T3）────────────────────────────────────────
+  // 先记下来再做任何事：Key 解析（readCardKey）与双写（mirrorCardIntoLegacy）
+  // 都读这个模块级引用。
+  cardConfig = config
+  // 启动时先把卡片里已有的值同步进旧存储一次 —— 这样「用户上次在卡片里填的 Key」
+  // 即使本次没有任何编辑事件也会立刻可用（不依赖 loader 是否补发事件）。
+  mirrorCardIntoLegacy(config)
+  // 之后每次卡片编辑都再同步一次。事件名用字符串 + 宽松类型：
+  // `loader/volatile-update` 由 cordis-plugin-loader 声明，而本插件没有把它列为
+  // 依赖，直接写进 ctx.on 的泛型参数会报「无法赋给已知事件名」。
+  try {
+    const emitter = ctx as unknown as { on?: (event: string, listener: () => void) => unknown }
+    emitter.on?.('loader/volatile-update', () => { mirrorCardIntoLegacy(cardConfig) })
+  } catch {
+    // 没有 loader 服务（精简 profile / 冒烟）时静默跳过：双写只是锦上添花
+  }
+
+  // ── 更新检查（T2）────────────────────────────────────────────────────
+  // 首查延后 90s、全程不 await：启动路径上没有任何网络 I/O。
+  ctx.effect(
+    () => {
+      startUpdateCheck()
+      return () => stopUpdateCheck()
+    },
+    'dsh-agnes-studio: update check',
+  )
+
+  // ── agent 工具三件套（T1）────────────────────────────────────────────
+  // tools 服务不在 inject 里：拿不到就一把工具都不注册，但**面板照常可用**。
+  // （冒烟测试的桩 ctx 就没有 services，这里必须是软依赖。）
+  const tools = optionalService(ctx, 'tools') as
+    { register?: (definition: unknown) => () => void } | undefined
+  const toolHost: AgentToolHost = {
+    resolveKey: (vendor, modelId) => resolveApiKeyForVendor(ctx, vendor, modelId ?? ''),
+    call: (options: AgentCallOptions) => callVendorApi(ctx, options),
+  }
+  registerAgentTools(ctx, tools, toolHost)
+
   // 本服务对外宣称的地址，用来判定「同源」。取不到就退回 localhost 判定。
   let selfOrigin = ''
   try { selfOrigin = String(ctx.webServer.getOrigin() || '') } catch { selfOrigin = '' }
@@ -657,6 +894,22 @@ export function apply(ctx: Context): void {
           // 哪些内置模型现在**真的能用**：厂商有 Key 才算。
           // 否则下拉里会列出一堆没配 Key 的模型，选中就报错（用户反馈）。
           const keyStatus = await getKeyStatus(ctx)
+          // 「这个模型现在能不能用」要把**面板内配置**也算进来：旧存储与官方
+          // 插件配置卡片。getKeyStatus 只看凭据/环境变量（那是 DSH 层面的语义），
+          // 不补这一段的话，用户按 T3 的指引把 Key 填进卡片后，下拉里依然全是
+          // 「未配置」置灰项 —— 卡片就白填了。
+          for (const vendor of Object.keys(keyStatus)) {
+            if (vendor === 'ollama' || keyStatus[vendor].configured) continue
+            const inLegacy = hasLegacyKey(vendor)
+            const inCard = readCardKey(vendor) !== ''
+            if (inLegacy || inCard) {
+              keyStatus[vendor] = {
+                ...keyStatus[vendor],
+                configured: true,
+                source: inLegacy ? 'file' : 'card',
+              }
+            }
+          }
           const vendorReady = (vendor: string): boolean => keyStatus[vendor]?.configured === true
           const unavailableModels: string[] = []
           const markUnavailable = (options: Record<string, string>): void => {
@@ -915,36 +1168,21 @@ export function apply(ctx: Context): void {
             const config = loadModelConfig()
             const customModel = modelId !== '' ? findCustomModel(config, modelId) : undefined
             const vendor = parsed.vendor || customModel?.vendor || getVendorFromModel(modelId)
-            const apiKey = await resolveApiKeyForVendor(ctx, vendor, modelId)
-            // 自定义模型自带端点；否则用厂商配置（用户覆盖优先），最后才是调用方显式指定的 URL
             // 安全：忽略调用方传来的 baseUrl —— 否则本机任意网页都能让这里把真实
             // API Key 以 Bearer 形式发到自己控制的地址。端点只由服务端配置决定。
             if (customUrl !== undefined && String(customUrl) !== String(vendorBaseUrl(config, vendor))) {
               return textResponse(res, 400, '自定义 baseUrl 已禁用；请在插件设置里配置厂商端点')
             }
-            const baseUrl = customModel?.baseUrl ?? vendorBaseUrl(config, vendor)
 
-            // Join without duplicating the version segment (see buildUpstreamUrl)
-            const url = buildUpstreamUrl(baseUrl, endpoint)
-
-            const upstreamMethod = parsed.method === 'GET' ? 'GET' : 'POST'
-
-            // Agnes intermittently answers 5xx ("请求上游失败，请稍后重试").
-            // Image generation is safe to repeat, so it gets retries; a video
-            // submit is not (a duplicate would create a second task/quota hit).
-            const isImageGen = /\/images\/generations/.test(endpoint)
-            const isVideoSubmit = /\/videos\/?$/.test(endpoint) && upstreamMethod === 'POST'
-            const retries = isVideoSubmit ? 0 : (isImageGen ? 3 : (upstreamMethod === 'GET' ? 2 : 0))
-
-            const result = await vendorFetch(url, {
-              method: upstreamMethod,
-              headers: {
-                Authorization: `Bearer ${apiKey}`,
-                'Content-Type': 'application/json',
-              },
-              body: upstreamMethod === 'GET' ? undefined : JSON.stringify(params || {}),
+            // 实际请求走 callVendorApi：与 agent 工具共用同一条 Key 解析 + 端点拼接
+            // + 超时/重试路径（重试策略见该函数里的注释）。
+            const result = await callVendorApi(ctx, {
+              endpoint,
+              params,
+              method: parsed.method === 'GET' ? 'GET' : 'POST',
+              vendor,
+              model: modelId,
               timeoutMs: timeoutMs || 120_000,
-              retries,
             })
 
             jsonResponse(res, 200, result)
@@ -1231,7 +1469,13 @@ export function apply(ctx: Context): void {
 
           // 安全：id 与文件名都先校验，否则 ../../ 能穿越读任意二进制文件
           let file: string | null = null
-          if (parts[0] === 'anchor' && parts.length >= 3) {
+          if (parts[0] === 'agent' && parts.length >= 2) {
+            // agent 工具与生成历史的落盘点（dataRoot()/agent/**）。
+            // containedPath 逐段拒绝 `..` / `.` / 空段，比 safeBasename 更适合
+            // 这里 —— 产物在 images/ videos/ 子目录下，本来就是多段路径。
+            const name = parts.slice(1).join('/')
+            file = containedPath(agentDir(), name)
+          } else if (parts[0] === 'anchor' && parts.length >= 3) {
             const id = parts[1]
             const name = parts.slice(2).join('/')
             file = isSafeId(id) && name === safeBasename(name) ? resolveAnchorMedia(id, name) : null
@@ -1890,6 +2134,14 @@ export function apply(ctx: Context): void {
           } catch (e) {
             jsonResponse(res, 500, { error: e instanceof Error ? e.message : String(e) })
           }
+          return
+        }
+
+        // ── 更新检查（客户端徽标读它）────────────────────────────────────
+        // npm 查询在宿主侧做，24h 一次、5s 超时、失败完全静默（见 update-check.ts）；
+        // 这个路由只读内存里的结果，**永远不做网络请求**，所以前端刷新页面是零成本的。
+        if (path === '/agnes-studio/api/update-check') {
+          jsonResponse(res, 200, describeUpdate())
           return
         }
 

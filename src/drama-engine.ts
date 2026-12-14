@@ -4,14 +4,15 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync, readdirSync, existsSync, statSync, createReadStream } from 'node:fs'
-import { join, resolve, basename } from 'node:path'
+import { mkdirSync, readFileSync, writeFileSync, readdirSync, existsSync, statSync, createReadStream, rmSync } from 'node:fs'
+import { join, resolve, basename, extname } from 'node:path'
 import { modelFor } from './model-defaults.js'
 import {
-  concatVideos, buildSrt, burnSubtitles, probeMedia, ffmpegStatus,
+  concatVideos, buildSrt, burnSubtitles, probeMedia, ffmpegStatus, ffmpeg,
   dramaDir, dataRoot,
 } from './ffmpeg.js'
 import { VENDOR_BASE_URLS as VENDOR_URLS, getVendorFromModel as getVendor } from './vendors.js'
+import { listDshWorkspaces, evaluateStoryRoot, safeJoin } from './ohstory-fs.js'
 
 // ─── Host 能力注入 ──────────────────────────────────────────────────────────
 
@@ -41,12 +42,64 @@ export interface DramaShot {
   shot_index: number; scene_desc: string; characters: string[]; action: string
   camera: string; camera_movement: { type: string; intent: string }
   dialogue?: string; prompt_en: string; transition: { type: string; description: string }
+
+  // ── 绑定项目后由《分镜.md》解析；未绑定时这些字段全空，走插件自己拼的提示词 ──
+  /** 镜头 ID（`SHOT-EP001-001`）。与《视频提示词.md》的 `MOTION-...` 同尾号。 */
+  shot_id?: string
+  /** 「来源」：本镜声称承载的剧本场景 ID（`EP001-SC001`）。 */
+  source_scene?: string
+  /** 「时长」解析出的秒数；解析不到时为 undefined，请求侧回落 task.shot_duration。 */
+  duration_sec?: number
+  start_state?: string
+  end_state?: string
+  /** `### 冻结关键帧提示词` 的正文（只投影起点，终点在 end_state）。 */
+  keyframe_prompt?: string
+  /** 「视觉依据」按 `；` 拆开的条目原文。 */
+  visual_refs?: string[]
+  /**
+   * 分镜块里**不认识**的字段原样留档（值为该 bullet 的完整正文）。
+   *
+   * 【为什么不丢】创作文档是真相：今天没解析的「目的」「声音」明天可能就被创作者
+   * 补上，解析器一旦丢弃，绑定后的任务就永远看不到那一行，等于插件替作者删了稿。
+   */
+  raw?: Record<string, string>
+
+  // ── 首尾帧接力 ──
+  /** 首帧图片文件名（basename，落在该 drama 目录）。 */
+  first_frame?: string
+  /** 尾帧图片文件名（basename）。 */
+  last_frame?: string
+
+  // ── 统一声纹配音 ──
+  /** 本镜说话人（角色名），用于查角色 → 音色映射。 */
+  dialogue_speaker?: string
+  /** 实际使用的 MiMo 音色 id。 */
+  voice_id?: string
+  /** 本镜配音文件名（basename）。 */
+  audio_file?: string
+
+  /** 种子覆盖；未设置时用 task.global_seed，再没有就不传。 */
+  seed?: number
+  /**
+   * 《视觉设定.md》里对本镜生效的连续性锁面（逐字，含 `全集` 范围的锁）。
+   * 绑定时一次性算好写进镜头，之后每次提交都原样带走。
+   */
+  lock_faces?: string[]
+  /** 与 `lock_faces` 一一对应的锁 ID，界面报「锁未命中：LOCK-xxx」时要用。 */
+  lock_ids?: string[]
 }
 
 export interface DramaAsset {
   category: 'characters' | 'scenes' | 'props'; name: string; desc: string
   prompt_en?: string; img_prompt?: string; image_url?: string; local_file?: string
   status: 'pending' | 'generating' | 'done' | 'error'
+  /** 生成失败的原因（界面上要显示，不能只有一个「失败」徽标）。 */
+  error?: string
+  /**
+   * 创作者点过「通过」：只有通过的资产图才会作为参考图送进视频生成。
+   * `status==='done'` 只说明图生成出来了，不等于有人看过并认可它。
+   */
+  approved?: boolean
 }
 
 /**
@@ -58,8 +111,12 @@ export type ReviewStatus = 'pending' | 'approved' | 'rework' | 'skipped'
 /**
  * 退回原因。值直接用中文：它会原样落进 task.json、也是给创作者看的最终文案，
  * 额外维护一份英文枚举 + 映射表只会多一处会漂移的地方。
+ *
+ * 「进程中断」是引擎自己写的（重启时把 generating 收敛成 rework），创作者也会
+ * 在下拉里看到它 —— 这不是缺陷：中断确实是一种需要重做的原因，藏起来反而让人
+ * 对不上「为什么这镜被标了需重做」。
  */
-export const REWORK_REASONS = ['人脸漂移', '空间错乱', '动作不对', '时长不对', '台词字幕错', '其他'] as const
+export const REWORK_REASONS = ['人脸漂移', '空间错乱', '动作不对', '时长不对', '台词字幕错', '进程中断', '其他'] as const
 export type ReworkReason = (typeof REWORK_REASONS)[number]
 
 /**
@@ -78,9 +135,28 @@ export interface VideoVersion {
   file: string
   prompt: string
   mode: 'text' | 'image'
+  /**
+   * 实际提交给 `/v1/videos` 的 mode（text / keyframe / reference）。
+   *
+   * 【为什么不复用 mode】`mode` 只有两档且被客户端 normalize 强制收敛成
+   * 'text'，把首帧/参考图模式塞进去会在下一次读取时被悄悄抹掉；另开一个字段
+   * 才能既留痕又不破坏旧数据归一化。
+   */
+  req_mode?: 'text' | 'keyframe' | 'reference'
   model: string
   seed?: number
   refs?: string[]
+  /**
+   * 远端生成任务 id。**重启后先按它取回，绝不重新提交** —— 重新提交等于第二次
+   * 扣费，而远端那一单其实还在跑（或者已经跑完、只是没下载）。
+   */
+  remote_job_id?: string
+  /** 提交时 prompt 里逐字包含的连续性锁面，供回读核对「锁未命中」。 */
+  lock_faces?: string[]
+  /** 进程中断留下的残局：带 remote_job_id、可以按 id 取回。 */
+  interrupted?: boolean
+  /** 跳过锁校验强制生成的原因（没有原因就不许跳过）。 */
+  force_reason?: string
   started_at: number
   /** 未结束时为 0。 */
   finished_at: number
@@ -93,7 +169,13 @@ export interface VideoVersion {
 }
 
 export interface VideoResult {
-  shot_index: number; status: 'pending' | 'generating' | 'completed' | 'failed'
+  shot_index: number;
+  /**
+   * 绑定项目后的镜头 ID。**保留 shot_index 不删**：老任务只有镜号，任何按
+   * shot_id 的查找都必须能回落到 shot_index，否则一升级旧任务就整批失联。
+   */
+  shot_id?: string
+  status: 'pending' | 'generating' | 'completed' | 'failed'
   video_url?: string; error?: string; prompt?: string
 
   // ── 制片审核 ──
@@ -130,6 +212,29 @@ export interface DramaTask {
   text_model: string; image_model: string; video_model: string; shot_duration: number
   /** 视频单价（元/秒），只用于估算，0 表示不估算。 */
   cost_per_second?: number
+
+  // ── 绑定的创作项目（P0-3）──────────────────────────────────────────────
+  /** 工作区根（绝对路径）。绑定时校验过白名单，读取时不再放行新根。 */
+  project_root?: string
+  /** 项目目录（相对 project_root，如 `剧集/EP001`）。 */
+  project_dir?: string
+  /** `short-drama.json#/format.aspect_ratio`；真实项目是 `9:16`，此前从未被读过。 */
+  aspect_ratio?: string
+  /** 《分镜.md》里首个镜头之前的文档级 bullet（`- 未拍场次：…`），原样留档。 */
+  storyboard_notes?: string[]
+  /** 《视频提示词.md》：尾号（`EP001-001`）→ 可复制正文。 */
+  motion_prompts?: Record<string, string>
+
+  // ── 项目设置 ──
+  /** 角色 → MiMo 音色 id（项目设置里维护，缺省 mimo_default）。 */
+  voice_map?: Record<string, string>
+  /** 可选 BGM 文件名（basename，落在 drama 目录）。 */
+  bgm_file?: string
+  /** BGM 混音音量，0~1，缺省 0.4。 */
+  bgm_volume?: number
+  /** 全局种子；空表示随机。每镜可用 shot.seed 覆盖。 */
+  global_seed?: number
+
   created_at: number; updated_at: number
 }
 
@@ -277,55 +382,135 @@ function waitAllVideos(task: DramaTask): Promise<void> {
 
 // ─── 流水线 ────────────────────────────────────────────────────────────────
 
-async function runPipeline(task: DramaTask, apiKey: string, startStep?: string): Promise<void> {
+/** 流水线可以从哪一步进入。值就是「还没做的第一件事」。 */
+type PipelineStep = 'story' | 'script' | 'storyboard' | 'assets' | 'video'
+
+/**
+ * 按**已有产物**推断续跑入口。
+ *
+ * 【为什么不看 task.step】`step` 是上一次进程写下的进度标签，重启后它可能停在
+ * 任何位置，甚至和实际产物对不上（比如分镜已经落盘、step 还写着 'step2'）。
+ * 产物不会骗人：剧本在，就绝不会再生成一次剧本去覆盖它。
+ */
+export function resumePoint(task: DramaTask): PipelineStep {
+  const shots = task.shots || task.storyboard?.shots || []
+  // 有分镜就绝不回头：分镜是花钱/花时间换来的产物，回退到故事或剧本意味着
+  // 用一次新的生成把它盖掉 —— 这正是「resume 覆盖用户数据」那个事故的根源。
+  if (shots.length > 0) {
+    // 已经建了 video_results 就说明流水线走过素材确认了，直接回视频阶段。
+    // 否则点「恢复」会先被拉去抽素材、再停在「素材待确认」，明明只是想续跑
+    // 两个中断的镜头，却要先过一道不相干的闸。
+    if ((task.video_results || []).length > 0) return 'video'
+    if (!task.assets || task.assets.length === 0) return 'assets'
+    return 'video'
+  }
+  if (task.script) return 'storyboard'
+  // 故事生成了、但还停在「待确认」：回到故事闸门，别跳过审阅直接去写剧本
+  if (task.story && (task.status === 'paused_story' || task.status === 'stopped')) return 'story'
+  if (task.story) return 'script'
+  return 'story'
+}
+
+/** 流水线阶段，顺序即执行顺序。 */
+const PIPELINE_ORDER: PipelineStep[] = ['story', 'script', 'storyboard', 'assets', 'video']
+
+async function runPipeline(task: DramaTask, apiKey: string, from: PipelineStep = 'story'): Promise<void> {
   const model = task.text_model
+  const start = Math.max(0, PIPELINE_ORDER.indexOf(from))
   try {
     let scriptText = task.script || ''
 
-    // ── 如果是导入模式（startStep='script' 且已有剧本），跳过故事+剧本 ──
-    if (startStep === 'script' && scriptText) {
-      updateTask(task, { status: 'step2', step: 'step2', message: '已导入剧本，正在生成分镜...' })
-    } else {
-      // Step 1: 故事梗概
-      updateTask(task, { status: 'step1', step: 'step1', message: '正在创作故事梗概...' })
-      const story = await callTextModel(STORY_PROMPT, `请根据以下描述创作一个300～500字的短剧故事：\n${task.prompt}`, apiKey, model, 4096)
-      updateTask(task, { story, status: 'paused_story', message: '故事梗概已生成，请确认' })
+    // ── Step 1 故事梗概 ──
+    if (start <= 0) {
+      if (!task.story) {
+        updateTask(task, { status: 'step1', step: 'step1', message: '正在创作故事梗概...' })
+        const story = await callTextModel(STORY_PROMPT, `请根据以下描述创作一个300～500字的短剧故事：\n${task.prompt}`, apiKey, model, 4096)
+        updateTask(task, { story, status: 'paused_story', message: '故事梗概已生成，请确认' })
+      } else if (task.status !== 'paused_story' && task.status !== 'paused_script') {
+        // 已有故事：停回待确认，把审阅权还给创作者 —— 绝不重新生成覆盖它
+        updateTask(task, { status: 'paused_story', message: '故事梗概已存在，请确认后继续' })
+      }
       await waitConfirm(task, 'paused_story')
       if (task.status === 'stopped' || task.status === 'failed') return
+    }
 
-      // Step 1b: 剧本
-      updateTask(task, { status: 'step2', message: '正在生成剧本...' })
-      scriptText = await callTextModel(SCRIPT_PROMPT, `请将以下故事改编为专业短剧剧本：\n${task.edited_story || task.story || ''}`, apiKey, model, 16384)
-      updateTask(task, { script: scriptText, status: 'paused_script', message: '剧本已生成，请确认' })
+    // ── Step 1b 剧本 ──
+    if (start <= 1) {
+      scriptText = task.edited_script || task.script || ''
+      if (!scriptText) {
+        updateTask(task, { status: 'step2', message: '正在生成剧本...' })
+        scriptText = await callTextModel(SCRIPT_PROMPT, `请将以下故事改编为专业短剧剧本：\n${task.edited_story || task.story || ''}`, apiKey, model, 16384)
+        updateTask(task, { script: scriptText, status: 'paused_script', message: '剧本已生成，请确认' })
+      } else if (task.status !== 'paused_script') {
+        updateTask(task, { status: 'paused_script', message: '剧本已存在，请确认后继续' })
+      }
       await waitConfirm(task, 'paused_script')
       if (task.status === 'stopped' || task.status === 'failed') return
       scriptText = task.edited_script || task.script || scriptText
     }
 
-    // Step 2: 分镜
-    updateTask(task, { status: 'step2', step: 'step2', message: '正在生成分镜...' })
-    const sbText = await callTextModel(storyboardPrompt(task.shot_duration), `请将以下剧本改写为分镜脚本：\n${task.edited_script || scriptText}`, apiKey, model, 16384)
-    const sb = parseJson(sbText); const shots: DramaShot[] = sb?.shots || []
-    updateTask(task, { storyboard: { shots }, shots, status: 'step3', message: `分镜完成，共 ${shots.length} 个镜头` })
+    // ── Step 2 分镜 ──
+    const existingShots = task.shots || task.storyboard?.shots || []
+    if (start <= 2) {
+      if (existingShots.length > 0) {
+        // 已有分镜（含绑定项目解析出来的）：跳过生成 —— 重跑一次就是覆盖创作者的稿
+        updateTask(task, { status: 'step3', step: 'step3', message: `分镜已就绪，共 ${existingShots.length} 个镜头` })
+      } else {
+        updateTask(task, { status: 'step2', step: 'step2', message: '正在生成分镜...' })
+        const sbText = await callTextModel(storyboardPrompt(task.shot_duration), `请将以下剧本改写为分镜脚本：\n${task.edited_script || scriptText}`, apiKey, model, 16384)
+        const sb = parseJson(sbText); const shots: DramaShot[] = sb?.shots || []
+        updateTask(task, { storyboard: { shots }, shots, status: 'step3', message: `分镜完成，共 ${shots.length} 个镜头` })
+      }
+    }
 
-    // Step 3: 素材提取
-    updateTask(task, { status: 'step3', message: '正在提取素材...' })
-    const aText = await callTextModel(ASSETS_PROMPT, `请从以下内容提取角色/场景/道具：\n剧本：${task.script || ''}\n分镜：${JSON.stringify({ shots })}`, apiKey, model, 16384)
-    const aData = parseJson(aText); const allAssets: DramaAsset[] = []
-    for (const cat of ['characters', 'scenes', 'props'] as const) { for (const item of (aData?.[cat] || [])) { allAssets.push({ category: cat, name: item.name || '', desc: item.desc || '', prompt_en: item.prompt_en || '', status: 'pending' }) } }
-    updateTask(task, { assets: allAssets, status: 'paused_assets', message: `提取到 ${allAssets.length} 个素材，请确认` })
-    await waitConfirm(task, 'paused_assets')
-    if (task.status === 'stopped' || task.status === 'failed') return
+    // ── Step 3 素材提取 ──
+    const shotsNow = task.shots || task.storyboard?.shots || []
+    if (start <= 3) {
+      if (task.assets && task.assets.length > 0) {
+        updateTask(task, { status: 'paused_assets', message: `素材已就绪，共 ${task.assets.length} 个，请确认` })
+      } else {
+        updateTask(task, { status: 'step3', message: '正在提取素材...' })
+        const aText = await callTextModel(ASSETS_PROMPT, `请从以下内容提取角色/场景/道具：\n剧本：${task.script || ''}\n分镜：${JSON.stringify({ shots: shotsNow })}`, apiKey, model, 16384)
+        const aData = parseJson(aText); const allAssets: DramaAsset[] = []
+        for (const cat of ['characters', 'scenes', 'props'] as const) { for (const item of (aData?.[cat] || [])) { allAssets.push({ category: cat, name: item.name || '', desc: item.desc || '', prompt_en: item.prompt_en || '', status: 'pending' }) } }
+        updateTask(task, { assets: allAssets, status: 'paused_assets', message: `提取到 ${allAssets.length} 个素材，请确认` })
+      }
+      await waitConfirm(task, 'paused_assets')
+      if (task.status === 'stopped' || task.status === 'failed') return
+    }
 
-    // Step 4: 视频生成准备
-    const vr: VideoResult[] = shots.map(s => emptyVideoResult(s.shot_index))
-    updateTask(task, { video_results: vr, status: 'paused_video', message: '素材已就绪，请逐个启动视频生成' })
+    // ── Step 4 视频生成准备 ──
+    // 只在还没有 video_results 时建表：重建会把已有的版本、审核结论和台账全冲掉
+    if (!task.video_results || task.video_results.length === 0) {
+      const vr: VideoResult[] = shotsNow.map(s => emptyVideoResult(s.shot_index))
+      updateTask(task, { video_results: vr, status: 'paused_video', message: '素材已就绪，请逐个启动视频生成' })
+    } else {
+      updateTask(task, { status: 'paused_video', message: '素材已就绪，请逐个启动视频生成' })
+    }
     await waitAllVideos(task)
     updateTask(task, { status: 'completed', message: '短剧制作完成' })
   } catch (e) {
     if (task.status === 'stopped') return
     updateTask(task, { status: 'failed', message: `流水线失败: ${e instanceof Error ? e.message : String(e)}` })
   } finally { runningDramas.delete(task.drama_id) }
+}
+
+/**
+ * 确认动作之后把流水线接回去。
+ *
+ * 【为什么需要】流水线是一个**进程内**的等待循环。进程重启后它没了，但任务还停在
+ * `paused_story` —— 此时点「确认并继续」只会把状态改成 `step2`，没有任何人在等这个
+ * 状态，界面看起来就是「点了没反应」。这里在「确认时没有流水线在跑」的前提下补一条。
+ */
+function ensurePipeline(task: DramaTask, host: DramaHost, from: PipelineStep): void {
+  if (runningDramas.has(task.drama_id)) return
+  runningDramas.add(task.drama_id)
+  host.resolveKey(getVendor(task.text_model))
+    .then(k => runPipeline(task, k, from))
+    .catch(e => {
+      runningDramas.delete(task.drama_id)
+      updateTask(task, { status: 'failed', message: `API Key 获取失败: ${e instanceof Error ? e.message : String(e)}` })
+    })
 }
 
 // ─── 镜头视频生成（真实调用） ───────────────────────────────────────────────
@@ -337,6 +522,15 @@ async function runPipeline(task: DramaTask, apiKey: string, startStep?: string):
  * 防住手快，防不住两个标签页/断线重连，所以服务端必须自己挡一层。
  */
 const generatingShots = new Set<string>()
+
+/**
+ * 正在跑批量的短剧（`dramaId`）。
+ *
+ * 【为什么还要第二把锁】`generatingShots` 只挡「同一镜」，挡不住「同一个任务被
+ * 点了两次批量」：两个循环会各自把整批镜头排一遍，第一镜撞锁被跳过、第二镜却是
+ * 第二个循环先拿到 —— 并发窗口里照样能双扣。批量是任务级互斥，得单独一把锁。
+ */
+const batchingDramas = new Set<string>()
 
 /** 一条空的视频结果（字段齐全，省得各处漏填）。 */
 function emptyVideoResult(shotIndex: number): VideoResult {
@@ -405,6 +599,132 @@ function shotPrompt(shot: DramaShot): string {
   return prompt || 'cinematic scene'
 }
 
+/**
+ * 把《视觉设定.md》的锁面**逐字**追加到提示词末尾。
+ *
+ * 【为什么原样追加、不改写】锁面是执行端要逐字带走的最小名词短语（例如
+ * `pale blue chunky knit wool sweater`），翻译、缩写或「意译成更自然的英文」都会
+ * 让它失去与参考图、与其它镜头的对齐能力 —— 这正是连续性锁存在的全部意义。
+ */
+function appendLockFaces(prompt: string, faces: string[] | undefined): string {
+  const extra = (faces || []).map(f => String(f || '').trim()).filter(Boolean)
+  if (extra.length === 0) return prompt
+  const head = String(prompt || '').trim()
+  return extra.reduce((acc, face) => (acc.toLowerCase().includes(face.toLowerCase()) ? acc : `${acc}\n${face}`), head)
+}
+
+/**
+ * 某一镜最终没被锁面覆盖的锁（大小写不敏感，与 `creator_markdown_check.py` 同口径）。
+ *
+ * 正常情况下这里应该是空的：我们刚把锁面追加进去。它真正的用武之地是**回读**
+ * —— 绑定项目之后，之前那版视频的 prompt 里没有这些锁，界面必须把这件事说出来，
+ * 而不是让用户以为「锁已经生效了」。
+ */
+function lockMisses(prompt: string, faces: string[] | undefined): string[] {
+  const hay = String(prompt || '').toLowerCase()
+  return (faces || [])
+    .map(f => String(f || '').trim())
+    .filter(Boolean)
+    .filter(f => !hay.includes(f.toLowerCase()))
+}
+
+/** 某一镜的连续性锁面（未绑定项目时恒为空）。 */
+function locksOfShot(task: DramaTask, shot: DramaShot | undefined): string[] {
+  return shot?.lock_faces ?? []
+}
+
+/**
+ * 某一镜的「锁未命中」清单，界面红字与提交闸门吃同一份数据。
+ *
+ * 分两层看，缺一层都会骗人：
+ *  - **即将提交的 prompt** 没带上锁 → 说明我们自己的追加逻辑坏了，必须拦下；
+ *  - **已有版本的 prompt** 没带上锁 → 这一版成片是在锁生效之前出的，画面里压根
+ *    没有这条连续性事实。不报出来，用户会以为「锁已经覆盖了」，然后在成片里
+ *    看到毛衣颜色一镜一变。
+ *
+ * 还没有版本时不做回读比较 —— 那时候没有任何东西「没带锁」，把每一镜都标红
+ * 只会让人对红字脱敏。
+ */
+function lockMissesForShot(task: DramaTask, shotIndex: number): string[] {
+  const shot = (task.shots || task.storyboard?.shots || []).find(s => s.shot_index === shotIndex)
+  const locks = locksOfShot(task, shot)
+  if (locks.length === 0) return []
+
+  const out: string[] = []
+  const push = (list: string[]) => { for (const l of list) if (!out.includes(l)) out.push(l) }
+
+  push(lockMisses(buildShotVideoPrompt(task, shot).prompt, locks))
+
+  const vr = (task.video_results || []).find(r => r.shot_index === shotIndex)
+  const latest = vr ? [...(vr.versions || [])].reverse().find(v => v.status === 'completed') : undefined
+  if (latest) push(lockMisses(latest.prompt || '', locks))
+
+  return out
+}
+
+/** 每一镜的锁未命中清单（合成前报告与状态轮询共用，避免两处各算各的）。 */
+function lockMissesAll(task: DramaTask): Array<{ shot_index: number; lock_ids: string[]; faces: string[] }> {
+  const out: Array<{ shot_index: number; lock_ids: string[]; faces: string[] }> = []
+  for (const s of (task.shots || task.storyboard?.shots || [])) {
+    const faces = lockMissesForShot(task, s.shot_index)
+    if (faces.length === 0) continue
+    out.push({ shot_index: s.shot_index, lock_ids: lockLabelsForFaces(s, faces), faces })
+  }
+  return out
+}
+
+/**
+ * 把未命中的锁面翻译回 `LOCK-xxx`。
+ *
+ * 【为什么必须显示 ID 而不是锁面】锁面是给模型看的英文名词短语，人对不上号；
+ * 创作者要在《视觉设定.md》里找到那一行，靠的是 `LOCK-SUIT` 这个 ID。
+ */
+function lockLabelsForFaces(shot: DramaShot | undefined, faces: string[]): string[] {
+  return faces.map((f) => {
+    const i = shot?.lock_faces ? shot.lock_faces.indexOf(f) : -1
+    const id = i >= 0 ? shot?.lock_ids?.[i] : undefined
+    return id || f
+  })
+}
+
+/**
+ * 组装送进 `/v1/videos` 的提示词，按**创作文档优先**的顺序取：
+ *
+ *   1. 《视频提示词.md》该镜 `MOTION-...` 的可复制正文 —— 它已经把「静态锚点 →
+ *      起点 → 唯一动作 → 终点」写成一段可执行的话，是这几份文档里最接近提交态的；
+ *   2. 《分镜.md》该镜正文 —— 冻结关键帧只投影**起点**，所以把「唯一动作」「终点」
+ *      一并带上，否则生成出来的是一张会动的静帧而不是一个镜头；
+ *   3. 插件自己拼的 `shotPrompt` —— 只有完全没绑定项目时才走这条。
+ *
+ * 锁面在**选定来源之后**追加，保证不管走哪条路都进得去。
+ */
+function buildShotVideoPrompt(task: DramaTask, shot: DramaShot | undefined): {
+  prompt: string; source: 'motion' | 'storyboard' | 'builtin'; locks: string[]
+} {
+  const locks = locksOfShot(task, shot)
+  if (!shot) {
+    // 没有分镜对象（老任务只有 video_results）：退回调用方存下来的上一次 prompt
+    return { prompt: 'cinematic scene', source: 'builtin', locks }
+  }
+
+  const tail = task.motion_prompts?.[shot.shot_id?.replace(/^SHOT-/, '') || '']
+  if (tail && tail.trim()) {
+    return { prompt: appendLockFaces(tail.trim(), locks), source: 'motion', locks }
+  }
+
+  const docParts = [
+    shot.keyframe_prompt,
+    shot.action ? `唯一动作：${shot.action}` : '',
+    shot.end_state ? `终点：${shot.end_state}` : '',
+    shot.camera ? `景别/机位：${shot.camera}` : '',
+  ].map(s => String(s || '').trim()).filter(Boolean)
+  if (docParts.length > 0) {
+    return { prompt: appendLockFaces(docParts.join('\n'), locks), source: 'storyboard', locks }
+  }
+
+  return { prompt: appendLockFaces(shotPrompt(shot), locks), source: 'builtin', locks }
+}
+
 /** Download a URL to a local file. Returns the byte size. */
 async function downloadTo(url: string, dest: string, timeoutMs = 300_000): Promise<number> {
   const ac = new AbortController()
@@ -418,6 +738,114 @@ async function downloadTo(url: string, dest: string, timeoutMs = 300_000): Promi
     return buf.length
   } finally { clearTimeout(timer) }
 }
+
+// ─── 退避 / 断点续跑 ───────────────────────────────────────────────────────
+
+/**
+ * 轮询起步间隔。
+ *
+ * 【为什么是 8 秒】5 秒的片子实际要跑几分钟；原来的 3 秒轮询既没让生成变快，
+ * 又在上游限流时把「等待」本身变成了被限流的原因。
+ */
+const POLL_BASE_MS = 8000
+
+/** 限流/上游抖动的退避阶梯：8s → 15s → 30s，之后一律按 30s 封顶。 */
+const BACKOFF_STEPS_MS = [8000, 15000, 30000]
+
+/**
+ * 同一次调用里最多连续忍多少次限流。
+ *
+ * 超过这个数还拿不到响应，说明不是「稍等一下」而是账号/服务出了问题，继续等
+ * 只会把 20 分钟的生成预算全耗在重试上。
+ */
+const MAX_RATE_STREAK = 6
+
+/** 从 host.call 抛出的错误里抠出 HTTP 状态码（index.ts 的 vendorFetch 用 `API <code>:` 前缀）。 */
+function statusFromError(e: unknown): number {
+  const msg = e instanceof Error ? e.message : String(e)
+  const m = /\bAPI\s+(\d{3})\b/.exec(msg)
+  return m ? Number(m[1]) : 0
+}
+
+/**
+ * 这次失败是不是「等一等还能好」。
+ *
+ * 429 = 明确没受理（可以安全重发）；502/503 = 网关没把请求转出去或上游不可用。
+ * 三者都走退避。
+ */
+function isRetryableStatus(code: number): boolean {
+  return code === 429 || code === 502 || code === 503
+}
+
+/** 按阶梯取下一次等待时长。 */
+function backoffDelay(streak: number): number {
+  return BACKOFF_STEPS_MS[Math.min(streak, BACKOFF_STEPS_MS.length - 1)]
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(r => setTimeout(r, ms))
+}
+
+/**
+ * 带指数退避地调一次上游。
+ *
+ * 只在**幂等**的调用上用（轮询查询、图片生成、下载）。视频提交绝不用它：
+ * 502 可能发生在上游**已经建单之后**，重发一次就是两条账单。
+ */
+async function callWithBackoff<T>(
+  fn: () => Promise<T>,
+  opts: { retries?: number; onRetry?: (streak: number, delayMs: number) => void } = {},
+): Promise<T> {
+  const max = opts.retries ?? MAX_RATE_STREAK
+  let streak = 0
+  for (;;) {
+    try {
+      return await fn()
+    } catch (e) {
+      if (!isRetryableStatus(statusFromError(e)) || streak >= max) throw e
+      const delay = backoffDelay(streak)
+      opts.onRetry?.(streak + 1, delay)
+      streak++
+      await sleep(delay)
+    }
+  }
+}
+
+/**
+ * 从视频里抽一帧落到 `out`。
+ *
+ * 【为什么用 -sseof 而不是 -ss】末帧要的是「真正播完的那一格」：按 `-ss` 取
+ * 会落在编码器 GOP 边界上，抽到的往往是半秒前的画面；`-sseof -0.2` 从文件末尾
+ * 倒着取，才是观众看到的最后一格。
+ *
+ * 落 JPEG 而不是 PNG：首尾帧是要塞进 `/v1/videos` 请求体的 base64，一张 720×1280
+ * 的 PNG 能到 2~3MB，JPEG 同画质只有零头，往返体积差 10 倍。
+ *
+ * @param file - 源视频绝对路径。
+ * @param at - `first` 抽首帧 / `last` 抽末帧。
+ * @param out - 输出文件路径（调用方决定扩展名，约定 `.jpg`）。
+ */
+export async function extractFrame(file: string, at: 'first' | 'last', out: string): Promise<{ ok: boolean; error?: string }> {
+  if (!existsSync(file)) return { ok: false, error: `源视频不存在：${basename(file)}` }
+  const args = at === 'last'
+    ? ['-sseof', '-0.2', '-i', file, '-frames:v', '1', '-q:v', '3', out]
+    : ['-i', file, '-frames:v', '1', '-q:v', '3', out]
+  const r = await ffmpeg(args, 60_000)
+  if (!r.ok) return { ok: false, error: r.error || '抽帧失败' }
+  if (!existsSync(out) || statSync(out).size === 0) return { ok: false, error: '抽帧没有产出文件' }
+  return { ok: true }
+}
+
+/** 把本地图片读成 data URL —— 厂商端点收不到本机文件路径，只能自带内容。 */
+function fileToDataUrl(file: string): string {
+  const buf = readFileSync(file)
+  const ext = (extname(file) || '.png').toLowerCase().slice(1)
+  const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg'
+    : ext === 'webp' ? 'image/webp'
+      : ext === 'png' ? 'image/png' : 'application/octet-stream'
+  return `data:${mime};base64,${buf.toString('base64')}`
+}
+
 
 /**
  * 开始生成前把任务从终态拉回「进行中」。
@@ -457,7 +885,197 @@ function settleTaskStatus(task: DramaTask): void {
  * 每次调用都会新增一个版本文件 `shot-{n}__v{k}.mp4`，不再覆盖老文件；
  * 失败也留记录（抽卡次数和成本要算得出来）。
  */
-async function runShotVideo(task: DramaTask, shotIndex: number, host: DramaHost): Promise<'completed' | 'failed' | 'skipped'> {
+/**
+ * 远端任务的当前状态。
+ *
+ * `gone` = 按 id 查不到（过期 / 从未建单）：这时候**可以**重新提交，因为远端
+ * 没有单可取回，不存在双扣费。
+ */
+type RemoteState = { state: 'running' | 'done' | 'failed' | 'gone'; url?: string; error?: string }
+
+/** 按远端任务 id 查一次状态（幂等查询，走退避）。 */
+async function queryRemoteVideo(host: DramaHost, videoId: string): Promise<RemoteState> {
+  try {
+    const st = await callWithBackoff(
+      () => host.call('agnes', `/v1/videos/${encodeURIComponent(videoId)}`, { method: 'GET', timeoutMs: 60_000 }),
+      { retries: 3 },
+    )
+    const status = String(st?.status ?? '').toLowerCase()
+    if (status === 'completed' || status === 'succeeded' || status === 'success') {
+      const url = String(st?.metadata?.url || st?.url || '')
+      if (!url) return { state: 'failed', error: '任务完成但未返回视频地址' }
+      return { state: 'done', url }
+    }
+    if (status === 'failed' || status === 'error' || status === 'cancelled') {
+      return { state: 'failed', error: String(st?.error?.message || st?.error || '视频生成失败') }
+    }
+    return { state: 'running' }
+  } catch (e) {
+    const code = statusFromError(e)
+    if (code === 404 || code === 400) return { state: 'gone' }
+    throw e
+  }
+}
+
+/**
+ * 轮询到出片。
+ *
+ * 【为什么起步 8 秒】原来的 3 秒轮询对一个要跑几分钟的任务毫无帮助，却在上游
+ * 限流时把轮询本身变成压垮它的最后一根稻草。现在起步 8 秒，遇到 429/502/503
+ * 按 8s → 15s → 30s 退避，连续 6 次还拿不到响应就认定不是「稍等一下」。
+ */
+async function pollVideoUrl(host: DramaHost, videoId: string, task: DramaTask, deadline: number): Promise<string> {
+  let delay = POLL_BASE_MS
+  let rateStreak = 0
+  for (;;) {
+    await sleep(delay)
+    if (task.status === 'stopped') throw new Error('已手动停止')
+    if (Date.now() >= deadline) return ''
+
+    let st: RemoteState
+    try {
+      st = await queryRemoteVideo(host, videoId)
+      rateStreak = 0
+      delay = POLL_BASE_MS
+    } catch (e) {
+      if (!isRetryableStatus(statusFromError(e)) || rateStreak >= MAX_RATE_STREAK) throw e
+      delay = backoffDelay(rateStreak)
+      rateStreak++
+      continue
+    }
+
+    if (st.state === 'done') return st.url || ''
+    if (st.state === 'failed') throw new Error(st.error || '视频生成失败')
+    if (st.state === 'gone') throw new Error('远端任务已失效（按 id 查不到），需要重新提交')
+    // running → 继续等
+  }
+}
+
+/**
+ * 下载成片，**只重试下载、绝不重新提交生成**。
+ *
+ * 【为什么单独拆出来】下载失败的常见原因是 CDN 抖动，而远端那一单其实已经出片
+ * 了。原来的做法是整条流水线重跑一次 —— 画面重生成一遍，钱再扣一遍，用户拿到的
+ * 还是另一张「抽卡」结果。
+ */
+async function downloadWithRetry(url: string, dest: string, attempts = 3): Promise<number> {
+  let lastErr: unknown
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await downloadTo(url, dest)
+    } catch (e) {
+      lastErr = e
+      if (i < attempts - 1) await sleep(backoffDelay(i))
+    }
+  }
+  throw new Error(`下载失败（已重试 ${attempts} 次，未重新提交生成）：${lastErr instanceof Error ? lastErr.message : String(lastErr)}`)
+}
+
+/**
+ * 提交参数。首尾帧 / 参考图 / 画幅 / 种子都会改变请求形状，集中在这里拼，
+ * 免得「加了一个字段」在三条分支里各漏一处。
+ */
+function buildVideoRequest(task: DramaTask, shot: DramaShot | undefined, prompt: string, model: string, seconds: string): {
+  body: Record<string, unknown>; mode: 'text' | 'keyframe' | 'reference'; refs: string[]; droppedRefs: number
+} {
+  const dir = dramaDir(task.drama_id)
+  const read = (name?: string): string => {
+    if (!name) return ''
+    const p = join(dir, basename(name))
+    try { return existsSync(p) && statSync(p).size > 0 ? fileToDataUrl(p) : '' } catch { return '' }
+  }
+
+  const first = read(shot?.first_frame)
+  const last = read(shot?.last_frame)
+
+  // 参考图：本机文件对厂商不可达，一律转成 data URL 自带内容（见 referenceImagesForShot）
+  const images = referenceImagesForShot(task, shot)
+
+  // 首尾帧与多图参考在同一请求里互斥（VideoGenRequest 的 mode 只有一个值）。
+  // 首尾帧钉的是「这一镜从哪一格开始、到哪一格结束」，比资产一致性更硬，
+  // 所以两者同时存在时走 keyframe，被丢掉的参考图要如实记下来给人看。
+  let mode: 'text' | 'keyframe' | 'reference' = 'text'
+  if (first || last) mode = 'keyframe'
+  else if (images.length > 0) mode = 'reference'
+  const droppedRefs = mode === 'keyframe' ? images.length : 0
+
+  const body: Record<string, unknown> = { model, prompt, mode, seconds, size: '720P' }
+  // 真实项目 short-drama.json 里写的是 9:16，此前这个字段一次都没被读过
+  if (task.aspect_ratio) body.aspect_ratio = task.aspect_ratio
+  if (mode === 'keyframe') {
+    if (first) body.first_frame = first
+    if (last) body.last_frame = last
+  }
+  if (mode === 'reference') body.images = images
+
+  // 全局种子 → 每镜覆盖。空 = 不传 = 随机，绝不把 0 当成「没设」
+  const seed = typeof shot?.seed === 'number' && isFinite(shot.seed)
+    ? shot.seed
+    : (typeof task.global_seed === 'number' && isFinite(task.global_seed) ? task.global_seed : undefined)
+  if (seed !== undefined) body.seed = seed
+
+  const refs = mode === 'reference' ? images.map((_, i) => `ref${i + 1}`) : []
+  return { body, mode, refs, droppedRefs }
+}
+
+/**
+ * 按「视觉依据 / 图片提示词项」把已通过的资产图挂到镜头上。
+ *
+ * 【为什么只认 `approved`】`status==='done'` 只说明图生成出来了 —— 那可能是张
+ * 脸画错的废片。参考图一旦送进视频生成，它的错误会传染给整条链，所以必须有人
+ * 点过「通过」。
+ */
+function matchedAssetsForShot(task: DramaTask, shot: DramaShot | undefined): DramaAsset[] {
+  if (!shot) return []
+  const assets = task.assets || []
+  const names = new Set<string>()
+
+  for (const ref of shot.visual_refs || []) {
+    const m = /「([^」]+)」/.exec(ref)
+    if (m && m[1].trim().length >= 2) names.add(m[1].trim())
+  }
+  // 「图片提示词项：IMG-JIANGCHEN-SHEET《江辰角色板》」—— 中文名才是和资产对得上的那个
+  const imgSection = String(shot.raw?.['图片提示词项'] || '')
+  for (const m of imgSection.matchAll(/《([^》]+)》/g)) {
+    const name = m[1].trim()
+    if (name.length >= 2) names.add(name)
+  }
+  if (names.size === 0) return []
+
+  return assets.filter(a => {
+    if (!a.approved || a.status !== 'done') return false
+    const mine = String(a.name || '').trim()
+    if (mine.length < 2) return false
+    for (const n of names) {
+      if (n === mine || n.includes(mine) || mine.includes(n)) return true
+    }
+    return false
+  })
+}
+
+/**
+ * 本镜要用的资产参考图（data URL 列表）。
+ *
+ * 本机文件路径对厂商端点不可达，一律读成 base64 自带内容；读不到就当没有这张图，
+ * 而不是把一个 404 的地址送过去让整次生成失败。
+ */
+function referenceImagesForShot(task: DramaTask, shot: DramaShot | undefined): string[] {
+  const out: string[] = []
+  for (const a of matchedAssetsForShot(task, shot)) {
+    const abs = a.local_file ? dramaSubPath(task.drama_id, a.local_file) : null
+    if (!abs || !existsSync(abs) || statSync(abs).size === 0) continue
+    try { out.push(fileToDataUrl(abs)) } catch { /* 单张读失败不影响其余参考图 */ }
+    if (out.length >= 4) break   // 参考图过多只会稀释 prompt，四张足够钉住身份与地理
+  }
+  return out
+}
+
+async function runShotVideo(
+  task: DramaTask,
+  shotIndex: number,
+  host: DramaHost,
+  opts: { force?: boolean; force_reason?: string; allowSubmit?: boolean } = {},
+): Promise<'completed' | 'failed' | 'skipped'> {
   const model = modelFor('video', task.video_model)
   const vr = (task.video_results || []).find(r => r.shot_index === shotIndex)
   if (!vr) return 'skipped'
@@ -467,123 +1085,254 @@ async function runShotVideo(task: DramaTask, shotIndex: number, host: DramaHost)
   if (generatingShots.has(guardKey)) return 'skipped'
   generatingShots.add(guardKey)
 
-  const shot = (task.shots || task.storyboard?.shots || []).find(s => s.shot_index === shotIndex)
-  const requestedSeconds = Math.max(1, Math.round(task.shot_duration || 5))
-  const prompt = shot ? shotPrompt(shot) : (vr.prompt || 'cinematic scene')
-  const started = Date.now()
-  let submitted = false
+  try {
+    const shot = (task.shots || task.storyboard?.shots || []).find(s => s.shot_index === shotIndex)
+    const requestedSeconds = Math.max(1, Math.round(shot?.duration_sec || task.shot_duration || 5))
+    const built = buildShotVideoPrompt(task, shot)
+    const prompt = built.prompt
 
-  // 台账先写：哪怕进程半路挂掉，这次尝试也算进「抽卡次数」
-  vr.attempts = (vr.attempts || 0) + 1
-  vr.started_at = started
-  vr.prompt = prompt
+    // ── 锁校验：提交前最后一道闸 ────────────────────────────────────────
+    const misses = lockMissesForShot(task, shotIndex)
+    if (misses.length > 0 && !opts.force) {
+      // 没提交就没花钱：这里不加台账、不占版本号，只把红字摆到界面上
+      vr.error = lockLabelsForFaces(shot, misses).map(m => `锁未命中：${m}`).join('；')
+      updateTask(task, { video_results: task.video_results, message: `镜头 ${shotIndex} 被连续性锁拦下` })
+      return 'failed'
+    }
+    if (opts.force && misses.length > 0 && !String(opts.force_reason || '').trim()) {
+      vr.error = `锁未命中：${lockLabelsForFaces(shot, misses).join('、')}。强制生成必须填写原因。`
+      updateTask(task, { video_results: task.video_results, message: `镜头 ${shotIndex} 需要填写强制生成原因` })
+      return 'failed'
+    }
+
+    // ── 断点续跑：先按 id 取回，绝不重新提交 ────────────────────────────
+    const stale = [...vr.versions].reverse().find(v => v.remote_job_id && v.interrupted && v.status !== 'completed')
+    // 「恢复」只取回已经付过钱的单：没有可取回的残局就什么都不做，
+    // 绝不能让「恢复」这个按钮顺手提交一次新的付费生成。
+    if (opts.allowSubmit === false && !stale) return 'skipped'
+    if (stale) {
+      const resumed = await resumeVersion(task, vr, stale, shot, host, requestedSeconds, prompt)
+      if (resumed !== 'resubmit') return resumed
+      // 远端那单确实没了（gone / failed）。
+      // 「恢复」只负责取回，不负责重新花钱：allowSubmit=false 时停在这里，
+      // 把「要重新提交」这件事交回给用户点按钮决定。
+      if (opts.allowSubmit === false) {
+        stale.interrupted = false
+        stale.status = 'failed'
+        stale.note = '远端任务已失效，需重新提交生成'
+        const hasGood = vr.versions.some(v => v.status === 'completed')
+        vr.status = hasGood ? 'completed' : 'failed'
+        vr.error = `镜头 ${shotIndex} 的远端任务已失效，需重新提交生成`
+        updateTask(task, { video_results: task.video_results, message: `镜头 ${shotIndex} 远端任务已失效，等你决定是否重新提交` })
+        return 'failed'
+      }
+      stale.interrupted = false
+    }
+
+    const started = Date.now()
+    let submitted = false
+
+    // 台账先写：哪怕进程半路挂掉，这次尝试也算进「抽卡次数」
+    vr.attempts = (vr.attempts || 0) + 1
+    vr.started_at = started
+    vr.prompt = prompt
+    vr.status = 'generating'
+    vr.error = undefined
+
+    const versionNo = nextVersionNumber(vr)
+    const req = buildVideoRequest(task, shot, prompt, model, String(requestedSeconds))
+    const version: VideoVersion = {
+      id: `v${versionNo}`,
+      file: versionFileName(shotIndex, versionNo),
+      prompt,
+      mode: 'text',
+      req_mode: req.mode,
+      model,
+      seed: typeof req.body.seed === 'number' ? req.body.seed : undefined,
+      refs: req.refs.length > 0 ? req.refs : undefined,
+      lock_faces: built.locks.length > 0 ? built.locks : undefined,
+      // 资产参考图没随请求带出去时必须说明，否则界面上明明挂着参考图 chips、
+      // 实际提交却是纯首帧模式，两边对不上
+      note: req.droppedRefs > 0
+        ? `首尾帧模式已启用，本镜 ${req.droppedRefs} 张已通过资产参考图未随请求携带`
+        : undefined,
+      force_reason: opts.force && misses.length > 0 ? String(opts.force_reason || '').trim() : undefined,
+      started_at: started,
+      finished_at: 0,
+      duration: 0,
+      attempts: 1,
+      status: 'generating',
+    }
+    vr.versions.push(version)
+    updateTask(task, { video_results: task.video_results, message: `镜头 ${shotIndex} 开始生成（v${versionNo}）…` })
+
+    /** 收尾：累计耗时、重算估算成本、落盘。 */
+    const finish = (patch: Partial<VideoResult>) => {
+      Object.assign(vr, patch)
+      const now = Date.now()
+      vr.finished_at = now
+      vr.elapsed_ms = (vr.elapsed_ms || 0) + Math.max(0, now - started)
+      recalcCost(task)
+      updateTask(task, { video_results: task.video_results })
+    }
+
+    try {
+      const lower = model.toLowerCase()
+      if (!lower.startsWith('agnes-video')) {
+        throw new Error(`当前仅支持 Agnes 视频模型（agnes-video-*）自动生成，收到「${model}」。请在短剧设置中改用 agnes-video-2.5-flash。`)
+      }
+
+      // 提交**不走**退避重试：502 可能发生在上游建单之后，重发就是两条账单。
+      // 429 是明确「没受理」，可以安全地等一等再发一次。
+      const submittedRes = await submitWithRateRetry(host, req.body)
+      submitted = true
+      const videoId = String(submittedRes?.video_id || submittedRes?.id || submittedRes?.task_id || '')
+      if (!videoId) throw new Error('视频接口未返回任务 ID')
+      version.remote_job_id = videoId
+
+      // 持久化远端 id：进程此刻挂掉，下次重启也能按 id 取回而不是重新提交
+      updateTask(task, { video_results: task.video_results })
+
+      const deadline = Date.now() + 20 * 60_000
+      const url = await pollVideoUrl(host, videoId, task, deadline)
+      if (!url) throw new Error('视频生成超时（20 分钟）')
+
+      const dest = versionFilePath(task.drama_id, shotIndex, versionNo)
+      await downloadWithRetry(url, dest)
+      const probe = await probeMedia(dest)
+      version.status = 'completed'
+      version.finished_at = Date.now()
+      version.duration = probe.ok && probe.duration > 0 ? Number(probe.duration.toFixed(2)) : requestedSeconds
+      // 计费秒数按实际成片时长估；拿不到时退回请求时长
+      vr.billed_seconds = (vr.billed_seconds || 0) + version.duration
+
+      // 新版本一出现，旧审核结论就不作数了 —— 必须有人重新看一遍这一镜
+      vr.review_status = 'pending'
+      vr.reviewed_at = undefined
+      vr.rework_reason = undefined
+      vr.approved_version_id = undefined
+
+      finish({ status: 'completed', video_url: url, error: undefined })
+      updateTask(task, {
+        video_results: task.video_results,
+        message: `镜头 ${shotIndex} 完成（v${versionNo}${probe.ok ? `，${probe.duration.toFixed(1)}s` : ''}）`,
+      })
+      return 'completed'
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e)
+      version.status = 'failed'
+      version.finished_at = Date.now()
+      version.note = reason
+      // 提交过就按请求时长计入估算（失败请求多数仍计费，这里宁可按贵的算）
+      if (submitted) vr.billed_seconds = (vr.billed_seconds || 0) + requestedSeconds
+
+      // 好版本不能被坏版本冲掉：只要还有成功版本，这一镜就仍然可用
+      const hasGoodVersion = vr.versions.some(v => v.status === 'completed')
+      finish({
+        status: hasGoodVersion ? 'completed' : 'failed',
+        error: `v${versionNo} 失败：${reason}${hasGoodVersion ? '（已保留之前可用版本）' : ''}`,
+      })
+      updateTask(task, { video_results: task.video_results, message: `镜头 ${shotIndex} 的 v${versionNo} 失败` })
+      return 'failed'
+    }
+  } finally {
+    generatingShots.delete(guardKey)
+    // 单镜 / 批量都靠这里把状态收回来；批量结束时 runShotVideos 还会再写一次汇总
+    settleTaskStatus(task)
+  }
+}
+
+/** 提交视频：429 退避重试，502/503 直接抛（建单状态未知，重发可能双扣费）。 */
+async function submitWithRateRetry(host: DramaHost, body: Record<string, unknown>): Promise<any> {
+  let streak = 0
+  for (;;) {
+    try {
+      return await host.call('agnes', '/v1/videos', { method: 'POST', body, timeoutMs: 120_000 })
+    } catch (e) {
+      if (statusFromError(e) !== 429 || streak >= MAX_RATE_STREAK) throw e
+      const delay = backoffDelay(streak)
+      streak++
+      await sleep(delay)
+    }
+  }
+}
+
+/**
+ * 按 `remote_job_id` 取回一个中断的版本。
+ *
+ * 返回 `resubmit` 表示远端那单确实没了，调用方应走正常提交；其余值是最终结论。
+ */
+async function resumeVersion(
+  task: DramaTask,
+  vr: VideoResult,
+  version: VideoVersion,
+  shot: DramaShot | undefined,
+  host: DramaHost,
+  requestedSeconds: number,
+  prompt: string,
+): Promise<'completed' | 'failed' | 'resubmit'> {
+  const shotIndex = vr.shot_index
+  const jobId = String(version.remote_job_id || '')
+  updateTask(task, {
+    video_results: task.video_results,
+    message: `镜头 ${shotIndex} 断点续跑：按远端任务 ${jobId} 取回（不重新提交）…`,
+  })
   vr.status = 'generating'
   vr.error = undefined
+  updateTask(task, { video_results: task.video_results })
 
-  const versionNo = nextVersionNumber(vr)
-  const version: VideoVersion = {
-    id: `v${versionNo}`,
-    file: versionFileName(shotIndex, versionNo),
-    prompt,
-    mode: 'text',
-    model,
-    started_at: started,
-    finished_at: 0,
-    duration: 0,
-    attempts: 1,
-    status: 'generating',
-  }
-  vr.versions.push(version)
-  updateTask(task, { video_results: task.video_results, message: `镜头 ${shotIndex} 开始生成（v${versionNo}）…` })
-
-  /** 收尾：累计耗时、重算估算成本、落盘。 */
-  const finish = (patch: Partial<VideoResult>) => {
-    Object.assign(vr, patch)
-    const now = Date.now()
-    vr.finished_at = now
-    vr.elapsed_ms = (vr.elapsed_ms || 0) + Math.max(0, now - started)
-    recalcCost(task)
-    updateTask(task, { video_results: task.video_results })
-  }
-
+  const started = Date.now()
   try {
-    const lower = model.toLowerCase()
-    if (!lower.startsWith('agnes-video')) {
-      throw new Error(`当前仅支持 Agnes 视频模型（agnes-video-*）自动生成，收到「${model}」。请在短剧设置中改用 agnes-video-2.5-flash。`)
-    }
-    const seconds = String(requestedSeconds)
-
-    const submittedRes = await host.call('agnes', '/v1/videos', {
-      method: 'POST',
-      body: { model, prompt, mode: 'text', seconds, size: '720P' },
-      timeoutMs: 120_000,
-    })
-    submitted = true
-    const videoId = String(submittedRes?.video_id || submittedRes?.id || submittedRes?.task_id || '')
-    if (!videoId) throw new Error('视频接口未返回任务 ID')
-
-    // Poll until terminal. Generous budget: a 5s clip takes minutes in practice.
     const deadline = Date.now() + 20 * 60_000
     let url = ''
-    while (Date.now() < deadline) {
-      await new Promise(r => setTimeout(r, 8000))
-      if (task.status === 'stopped') throw new Error('已手动停止')
-      const st = await host.call('agnes', `/v1/videos/${encodeURIComponent(videoId)}`, {
-        method: 'GET', timeoutMs: 60_000,
-      })
-      const status = String(st?.status ?? '')
-      if (status === 'completed') {
-        url = String(st?.metadata?.url || st?.url || '')
-        if (!url) throw new Error('任务完成但未返回视频地址')
-        break
-      }
-      if (status === 'failed') {
-        throw new Error(String(st?.error?.message || st?.error || '视频生成失败'))
-      }
+    for (;;) {
+      const st = await queryRemoteVideo(host, jobId)
+      if (st.state === 'gone') return 'resubmit'
+      if (st.state === 'failed') return 'resubmit'     // 远端失败：没有任何可取回的东西
+      if (st.state === 'done') { url = st.url || ''; break }
+      await sleep(POLL_BASE_MS)
+      if (task.status === 'stopped') { /* 停止也要把版本收干净，下面统一处理 */ break }
+      if (Date.now() >= deadline) break
     }
-    if (!url) throw new Error('视频生成超时（20 分钟）')
+    if (!url) {
+      if (task.status === 'stopped') throw new Error('已手动停止')
+      throw new Error('断点续跑超时（20 分钟）')
+    }
 
-    const dest = versionFilePath(task.drama_id, shotIndex, versionNo)
-    await downloadTo(url, dest)
+    // 落回该版本自己那份文件名：取回的是「同一版」，不是又抽了一张卡
+    const dest = join(dramaDir(task.drama_id), basename(version.file))
+    await downloadWithRetry(url, dest)
     const probe = await probeMedia(dest)
     version.status = 'completed'
     version.finished_at = Date.now()
+    version.interrupted = false
+    version.note = `断点续跑取回（远端任务 ${jobId}）`
     version.duration = probe.ok && probe.duration > 0 ? Number(probe.duration.toFixed(2)) : requestedSeconds
-    // 计费秒数按实际成片时长估；拿不到时退回请求时长
     vr.billed_seconds = (vr.billed_seconds || 0) + version.duration
 
-    // 新版本一出现，旧审核结论就不作数了 —— 必须有人重新看一遍这一镜
     vr.review_status = 'pending'
     vr.reviewed_at = undefined
     vr.rework_reason = undefined
     vr.approved_version_id = undefined
 
-    finish({ status: 'completed', video_url: url, error: undefined })
+    Object.assign(vr, { status: 'completed', video_url: url, error: undefined })
+    vr.finished_at = Date.now()
+    vr.elapsed_ms = (vr.elapsed_ms || 0) + Math.max(0, Date.now() - started)
+    recalcCost(task)
     updateTask(task, {
       video_results: task.video_results,
-      message: `镜头 ${shotIndex} 完成（v${versionNo}${probe.ok ? `，${probe.duration.toFixed(1)}s` : ''}）`,
+      message: `镜头 ${shotIndex} 断点续跑成功（${version.id}${probe.ok ? `，${probe.duration.toFixed(1)}s` : ''}）`,
     })
     return 'completed'
   } catch (e) {
     const reason = e instanceof Error ? e.message : String(e)
+    // 下载失败不重新提交：远端那单还在，重试下载就能拿回来
     version.status = 'failed'
     version.finished_at = Date.now()
-    version.note = reason
-    // 提交过就按请求时长计入估算（失败请求多数仍计费，这里宁可按贵的算）
-    if (submitted) vr.billed_seconds = (vr.billed_seconds || 0) + requestedSeconds
-
-    // 好版本不能被坏版本冲掉：只要还有成功版本，这一镜就仍然可用
-    const hasGoodVersion = vr.versions.some(v => v.status === 'completed')
-    finish({
-      status: hasGoodVersion ? 'completed' : 'failed',
-      error: `v${versionNo} 失败：${reason}${hasGoodVersion ? '（已保留之前可用版本）' : ''}`,
-    })
-    updateTask(task, { video_results: task.video_results, message: `镜头 ${shotIndex} 的 v${versionNo} 失败` })
+    version.note = `断点续跑失败：${reason}`
+    vr.error = `镜头 ${shotIndex} 断点续跑失败：${reason}`
+    updateTask(task, { video_results: task.video_results, message: `镜头 ${shotIndex} 断点续跑失败` })
     return 'failed'
-  } finally {
-    generatingShots.delete(guardKey)
-    // 单镜 / 批量都靠这里把状态收回来；批量结束时 runShotVideos 还会再写一次汇总
-    settleTaskStatus(task)
   }
 }
 
@@ -609,11 +1358,16 @@ function shotsForScope(task: DramaTask, scope: VideoScope): number[] {
 }
 
 /** Kick off the given shots sequentially (keeps API quota predictable). */
-async function runShotVideos(task: DramaTask, shotIndexes: number[], host: DramaHost): Promise<{ ok: number; failed: number }> {
+async function runShotVideos(
+  task: DramaTask,
+  shotIndexes: number[],
+  host: DramaHost,
+  opts: { force?: boolean; force_reason?: string } = {},
+): Promise<{ ok: number; failed: number }> {
   let ok = 0, failed = 0
   for (const idx of shotIndexes) {
     if (task.status === 'stopped') return { ok, failed }
-    const outcome = await runShotVideo(task, idx, host)
+    const outcome = await runShotVideo(task, idx, host, opts)
     if (outcome === 'completed') ok++
     else if (outcome === 'failed') failed++
   }
@@ -732,6 +1486,13 @@ export interface DramaPreflightReport {
   ok: boolean
   /** 可读清单：前端不必自己拼句子。 */
   messages: string[]
+  /**
+   * 连续性锁未命中的镜头。
+   *
+   * 【为什么进合成前报告】锁没命中意味着成片里那条跨镜不变的事实可能对不上。
+   * 悄悄跳过、等观众看出来，比在合成前拦一句代价大得多。
+   */
+  lock_misses: Array<{ shot_index: number; lock_ids: string[]; faces: string[] }>
 }
 
 /**
@@ -827,6 +1588,7 @@ async function buildPreflight(task: DramaTask, opts: { include_unreviewed?: bool
   }
 
   const messages: string[] = []
+  const lockMisses = lockMissesAll(task)
   if (approved.length > 0) {
     messages.push(`已通过 ${approved.length} 镜：${approved.map(a => `镜头 ${a.shot_index}`).join('、')}`)
   }
@@ -838,6 +1600,13 @@ async function buildPreflight(task: DramaTask, opts: { include_unreviewed?: bool
   }
   if (includeUnreviewed && unapproved.length > 0) {
     messages.push('⚠️ 已开启「包含未审镜头」：成片里会带上未通过/需重做的镜头，风险自负。')
+  }
+  if (lockMisses.length > 0) {
+    messages.push(
+      `⚠️ 连续性锁未命中 ${lockMisses.length} 镜：` +
+      lockMisses.map(l => `镜头 ${l.shot_index}（${l.lock_ids.join('、') || l.faces.join('、')}）`).join('、') +
+      '。这些镜头的已有成片没带上《视觉设定.md》的锁面，重生成前请确认。',
+    )
   }
 
   // 未通过镜头是硬门禁：静默跳过才是真正危险的事，所以默认直接拦住并给出清单
@@ -862,10 +1631,136 @@ async function buildPreflight(task: DramaTask, opts: { include_unreviewed?: bool
     subtitle_count: subtitleCount,
     ok,
     messages,
+    lock_misses: lockMisses,
   }
 }
 
 interface MergeItem { shotIndex: number; file: string; shot?: DramaShot }
+
+// ─── 统一声纹配音（P1-5）────────────────────────────────────────────────────
+
+/** MiMo 口播风格指令，与 anchor-engine 同口径：两条流水线听起来不该是两个人。 */
+const VOICE_STYLE = '自然、清晰、适合中文口播解说。语气有感染力、有起伏，像在给观众讲故事，不要平淡机械。语速中等，节奏稳定。'
+
+/** 素材子目录路径（防逃逸：只接受 drama 目录内的相对路径）。 */
+function dramaSubPath(dramaId: string, rel: string): string | null {
+  const dir = resolve(dramaDir(dramaId))
+  const clean = String(rel || '').replace(/\\/g, '/').split('/').filter(s => s && s !== '.' && s !== '..').join('/')
+  if (!clean) return null
+  const abs = resolve(dir, clean)
+  return abs.startsWith(dir + '/') || abs.startsWith(dir + '\\') ? abs : null
+}
+
+/**
+ * 合成一镜的配音。
+ *
+ * 走 `dramaHost.resolveCredential` 拿 MIMO_API_KEY：**没配就在这里抛出带变量名的
+ * 错误**，而不是生成一条空音轨让人到合成时才发现没声音。
+ */
+async function synthesizeShotVoice(task: DramaTask, shot: DramaShot, host: DramaHost): Promise<{ ok: boolean; error?: string }> {
+  const text = String(shot.dialogue || '').trim()
+  if (!text) return { ok: false, error: '本镜没有台词，跳过配音' }
+
+  // 先取 Key：凭据缺失要在**这一镜**就报出来，别等 20 镜跑完才发现全废
+  const apiKey = await host.resolveCredential('mimo-tts', 'MIMO_API_KEY')
+  const speaker = String(shot.dialogue_speaker || shot.characters?.[0] || '').trim()
+  const voice = String(shot.voice_id || task.voice_map?.[speaker] || 'mimo_default').trim() || 'mimo_default'
+
+  const out = join(dramaDir(task.drama_id), `voice-${shot.shot_index}.wav`)
+  const res = await host.call('mimo', '/chat/completions', {
+    method: 'POST',
+    timeoutMs: 180_000,
+    body: {
+      model: modelFor('tts'),
+      messages: [
+        { role: 'user', content: VOICE_STYLE },
+        { role: 'assistant', content: text },
+      ],
+      audio: { format: 'wav', voice },
+    },
+  })
+  const b64 = res?.choices?.[0]?.message?.audio?.data
+  if (typeof b64 !== 'string' || b64.length === 0) return { ok: false, error: 'TTS 响应缺少 audio.data' }
+  // 不用 Buffer：仓库基线缺 @types/node，每写一次 `Buffer.from` 就多一条 TS2591，
+  // 这里用 atob 解 base64 效果一样，也不引入新的类型噪音
+  let bytes: Uint8Array
+  try { bytes = Uint8Array.from(atob(b64), ch => ch.charCodeAt(0)) }
+  catch { return { ok: false, error: 'TTS 返回的 base64 无法解码' } }
+  if (bytes.length === 0) return { ok: false, error: 'TTS 返回的音频为空' }
+  writeFileSync(out, bytes)
+  shot.audio_file = `voice-${shot.shot_index}.wav`
+  shot.voice_id = voice
+  if (speaker) shot.dialogue_speaker = speaker
+  return { ok: true }
+}
+
+/**
+ * 把逐镜配音按时间轴铺成一条音轨（`adelay` 定位 + `amix` 混合）。
+ *
+ * 【为什么不逐镜 mux 再 concat】逐镜 mux 会把每一段都重编码一遍，20 个镜头就是
+ * 20 次重编码；铺成一条轨再 mux 只有一次。定位用**该镜在成片里的起始偏移**，
+ * 而不是「上一条音频结束」—— 两者在有空镜（无台词）时会差出好几秒。
+ */
+async function buildVoiceTrack(task: DramaTask, items: MergeItem[]): Promise<{ ok: boolean; file?: string; error?: string; placed: number }> {
+  const dir = dramaDir(task.drama_id)
+  const parts: Array<{ file: string; delayMs: number }> = []
+  let cursor = 0
+  for (const it of items) {
+    const videoDur = await probeDurationSeconds(it.file)
+    const rel = it.shot?.audio_file
+    if (rel) {
+      const abs = dramaSubPath(task.drama_id, rel)
+      if (abs && existsSync(abs) && statSync(abs).size > 0) {
+        parts.push({ file: abs, delayMs: Math.max(0, Math.round(cursor * 1000)) })
+      }
+    }
+    cursor += videoDur
+  }
+  if (parts.length === 0) return { ok: false, error: '没有可用的配音文件', placed: 0 }
+
+  const out = join(dir, 'voice-track.m4a')
+  const inputs: string[] = []
+  const filters: string[] = []
+  parts.forEach((p, i) => {
+    inputs.push('-i', p.file)
+    // `all=1` 让单声道与立体声都按同一毫秒数延后，省得按声道数拼参数
+    filters.push(`[${i}:a]adelay=${p.delayMs}:all=1[a${i}]`)
+  })
+
+  const bgmRel = String(task.bgm_file || '')
+  const bgmAbs = bgmRel ? dramaSubPath(task.drama_id, bgmRel) : null
+  const hasBgm = Boolean(bgmAbs && existsSync(bgmAbs) && statSync(bgmAbs).size > 0)
+  if (hasBgm) {
+    const n = parts.length
+    inputs.push('-i', bgmAbs!)
+    const vol = Number(task.bgm_volume)
+    const gain = isFinite(vol) && vol >= 0 ? Math.min(1, vol) : 0.4
+    filters.push(`[${n}:a]volume=${gain}[bg]`)
+    filters.push(`${parts.map((_, i) => `[a${i}]`).join('')}[bg]amix=inputs=${n + 1}:duration=longest:normalize=0[out]`)
+  } else {
+    filters.push(`${parts.map((_, i) => `[a${i}]`).join('')}amix=inputs=${parts.length}:duration=longest:normalize=0[out]`)
+  }
+
+  const r = await ffmpeg([...inputs, '-filter_complex', filters.join(';'), '-map', '[out]', '-c:a', 'aac', '-b:a', '192k', out], 600_000)
+  if (!r.ok || !existsSync(out)) return { ok: false, error: r.error || '音轨合成失败', placed: parts.length }
+  return { ok: true, file: out, placed: parts.length }
+}
+
+/** 配音铺轨 + 混入成片。返回可直接播放的成片路径。 */
+async function muxVoiceIntoCut(task: DramaTask, videoFile: string, items: MergeItem[]): Promise<{ ok: boolean; file?: string; placed: number; error?: string }> {
+  const track = await buildVoiceTrack(task, items)
+  if (!track.ok) return { ok: false, placed: 0, error: track.error }
+  const dir = dramaDir(task.drama_id)
+  const out = join(dir, 'final-voiced.mp4')
+  const r = await ffmpeg([
+    '-i', videoFile, '-i', track.file!,
+    '-map', '0:v:0', '-map', '1:a:0',
+    '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k',
+    '-shortest', out,
+  ], 600_000)
+  if (!r.ok) return { ok: false, placed: track.placed, error: r.error || '配音混入失败' }
+  return { ok: true, file: out, placed: track.placed }
+}
 
 /** 把预检里「会进成片」的镜号解析成真实文件（顺序即分镜顺序）。 */
 function mergeItemsFromReport(task: DramaTask, report: DramaPreflightReport): MergeItem[] {
@@ -892,6 +1787,10 @@ async function mergeDrama(task: DramaTask, opts: {
   subtitles?: boolean; reencode?: boolean; include_unreviewed?: boolean
 }): Promise<{
   ok: boolean; file?: string; duration?: number; mode?: string; shots?: number; error?: string
+  /** 实际混进成片的配音镜数。 */
+  voiced?: number
+  /** 配音混入失败时的说明（画面仍会正常交付）。 */
+  voice_warning?: string
   report: DramaPreflightReport
 }> {
   const report = await buildPreflight(task, { include_unreviewed: opts.include_unreviewed })
@@ -925,6 +1824,18 @@ async function mergeDrama(task: DramaTask, opts: {
     return { ok: false, error: res.error, report }
   }
 
+  // ── 配音 ──
+  // 有配音就先铺轨混进去；混不进去**不卡成片**，但必须把原因带回去给人看，
+  // 静默交付一条没有声音的成片才是最坏的结果。
+  let currentFile = outFile
+  let voiced = 0
+  let voiceWarning: string | undefined
+  if (items.some(i => Boolean(i.shot?.audio_file))) {
+    const v = await muxVoiceIntoCut(task, outFile, items)
+    if (v.ok && v.file) { currentFile = v.file; voiced = v.placed }
+    else voiceWarning = `配音混入失败：${v.error || '未知原因'}（画面已正常合成）`
+  }
+
   if (opts.subtitles) {
     if (!ff.font) {
       updateTask(task, { status: 'paused_video', message: '缺中文字体，未烧字幕' })
@@ -935,7 +1846,16 @@ async function mergeDrama(task: DramaTask, opts: {
     for (const it of items) {
       const dur = await probeDurationSeconds(it.file)
       const text = String(it.shot?.dialogue ?? '').trim()
-      if (text) cues.push({ start: cursor + 0.2, end: Math.max(cursor + 1.2, cursor + dur - 0.2), text })
+      if (text) {
+        // cue 的长度按**实际配音时长**算，不是视频时长：一句 1.8 秒的台词配在
+        // 5 秒的镜头里，字幕挂 5 秒会一直压着后面的反应镜头。
+        // 再用本镜视频时长封顶，免得越过下一镜的起点压到别人的画面上。
+        const audioRel = it.shot?.audio_file
+        const audioAbs = audioRel ? dramaSubPath(task.drama_id, audioRel) : null
+        const audioDur = audioAbs && existsSync(audioAbs) ? await probeDurationSeconds(audioAbs) : 0
+        const span = audioDur > 0 ? Math.min(audioDur, dur) : dur
+        cues.push({ start: cursor + 0.2, end: Math.max(cursor + 1.2, cursor + span - 0.2), text })
+      }
       cursor += dur
     }
     if (cues.length > 0) {
@@ -944,20 +1864,20 @@ async function mergeDrama(task: DramaTask, opts: {
       const srtPath = join(dir, 'final.srt')
       writeFileSync(srtPath, buildSrt(cues), 'utf8')
       const subOut = join(dir, 'final-subbed.mp4')
-      const burned = await burnSubtitles(outFile, cues, subOut)
+      const burned = await burnSubtitles(currentFile, cues, subOut)
       if (!burned.ok) {
         updateTask(task, { status: 'paused_video', message: '字幕烧录失败' })
         return { ok: false, error: `字幕烧录失败：${burned.error}`, report }
       }
       const probe = await probeMedia(subOut)
-      updateTask(task, { status: 'completed', message: `成片已生成（含字幕，${items.length} 镜）` })
-      return { ok: true, file: subOut, duration: probe.duration, mode: res.mode, shots: items.length, report }
+      updateTask(task, { status: 'completed', message: `成片已生成（含字幕，${items.length} 镜${voiced > 0 ? `，${voiced} 镜配音` : ''}）` })
+      return { ok: true, file: subOut, duration: probe.duration, mode: res.mode, shots: items.length, voiced, voice_warning: voiceWarning, report }
     }
   }
 
-  const probe = await probeMedia(outFile)
-  updateTask(task, { status: 'completed', message: `成片已生成（${items.length} 镜）` })
-  return { ok: true, file: outFile, duration: probe.duration, mode: res.mode, shots: items.length, report }
+  const probe = await probeMedia(currentFile)
+  updateTask(task, { status: 'completed', message: `成片已生成（${items.length} 镜${voiced > 0 ? `，${voiced} 镜配音` : ''}）` })
+  return { ok: true, file: currentFile, duration: probe.duration, mode: res.mode, shots: items.length, voiced, voice_warning: voiceWarning, report }
 }
 
 /** Restrict a media request to files inside a drama's own directory. */
@@ -969,7 +1889,316 @@ export function resolveDramaMedia(dramaId: string, filename: string): string | n
   return existsSync(candidate) && statSync(candidate).isFile() ? candidate : null
 }
 
-// ─── 路由处理 ──────────────────────────────────────────────────────────────
+// ─── 创作文档解析（P0-3：绑定项目）────────────────────────────────────────
+//
+// 【为什么解析而不是另存一份】创作文档是真相。插件自己跑出来的分镜只是「未绑定
+// 项目时的临时方案」，一旦绑定，所有提示词都必须回到创作者写下的那几行字上；
+// 插件再生成一份自己的分镜，只会在两份不一致时让人不知道该信哪一份。
+
+/** 分镜块标题：`## SHOT-EP001-001 · 门外停步`。 */
+const SHOT_HEADING_RE = /^##[ \t]+(SHOT-[A-Za-z0-9-]+)(?:[ \t]*·[ \t]*(.*))?$/
+/** 视频提示词块标题：`## MOTION-EP001-001 · 中文名`，与 SHOT 同尾号。 */
+const MOTION_HEADING_RE = /^##[ \t]+(MOTION-[A-Za-z0-9-]+)(?:[ \t]*·[ \t]*(.*))?$/
+/** 固定 bullet：`- 来源：EP001-SC001`。标签到第一个中/英文冒号为止。 */
+const FIELD_RE = /^[-*+][ \t]*([^：:\n]+?)[：:][ \t]*(.*)$/
+/**
+ * 连续性锁行。与 `creator_markdown_check.py` 的 LOCK_RE 保持同一语法：
+ * 少一个括号就解析不出来，而解析不出来的锁等于没锁 —— 所以这里宁可报错也不猜。
+ */
+const LOCK_RE = /^[ \t]*[-*+][ \t]*连续性锁：(LOCK-[A-Za-z0-9-]+)《([^》\n]+)》（镜头：([^；）\n]+)(?:；图片提示词项：([^；）\n]+))?）[ \t]*·[ \t]*锁面：(.+)$/
+
+/** 一条连续性锁。 */
+interface ContinuityLock {
+  id: string
+  /** 中文名称（`《…》` 里的内容）。 */
+  name: string
+  /** `全集` 或 SHOT id 列表；两者不混写（校验脚本同口径）。 */
+  scope: string[]
+  /** 被逐字带走的最小名词短语。 */
+  face: string
+}
+
+/** 把 Markdown 切成 `## <ID>` 段落，段体原样保留。 */
+function splitIdSections(md: string, re: RegExp): Array<{ id: string; title: string; body: string }> {
+  const lines = String(md || '').split(/\r?\n/)
+  const out: Array<{ id: string; title: string; body: string }> = []
+  let cur: { id: string; title: string; body: string } | null = null
+  for (const line of lines) {
+    const m = re.exec(line)
+    if (m) {
+      if (cur) out.push(cur)
+      cur = { id: m[1], title: (m[2] || '').trim(), body: '' }
+      continue
+    }
+    if (cur) cur.body += (cur.body === '' ? '' : '\n') + line
+  }
+  if (cur) out.push(cur)
+  // 段体首尾空行去掉，方便后面逐行比对
+  return out.map(s => ({ ...s, body: s.body.replace(/^\n+|\n+$/g, '') }))
+}
+
+/** 从段体里取 `### <名字>` 小节正文；找不到返回 ''。 */
+function subSection(body: string, name: string): string {
+  const lines = body.split('\n')
+  let hit = false
+  const out: string[] = []
+  for (const line of lines) {
+    const h = /^###\s+(.*)$/.exec(line)
+    if (h) {
+      if (hit) break
+      if (h[1].trim() === name) { hit = true; continue }
+      continue
+    }
+    if (hit) out.push(line)
+  }
+  if (!hit) return ''
+  // 可复制正文是 Markdown 引用块（每行以 `>` 开头），剥掉后才是送进模型的原话
+  return out.join('\n').split('\n').map(l => l.replace(/^>\s?/, '')).join('\n').trim()
+}
+
+/** 段体里的固定 bullet 表；同时返回「我们不认识的字段」的原文。 */
+function parseFields(body: string): { fields: Record<string, string>; unknown: Record<string, string> } {
+  const known = new Set([
+    '来源', '时长', '目的', '景别/机位', '起点', '唯一动作', '终点', '声音',
+    '图片提示词项', '输入参考图', '视觉依据', '分镜', '生成方式', '静态视觉锚点',
+    '状态链', '对白', '台词', '画面', '运镜', '转场',
+  ])
+  const fields: Record<string, string> = {}
+  const unknown: Record<string, string> = {}
+  for (const line of body.split('\n')) {
+    const m = FIELD_RE.exec(line)
+    if (!m) continue
+    const key = m[1].trim()
+    const value = m[2].trim()
+    if (known.has(key)) fields[key] = value
+    else unknown[key] = value
+  }
+  return { fields, unknown }
+}
+
+/** `4s` / `4 秒` / `4.5` → 4 / 4 / 4.5；认不出返回 undefined。 */
+function parseDurationSeconds(text: string): number | undefined {
+  const m = /(\d+(?:\.\d+)?)\s*(?:s\b|sec\b|秒)?/i.exec(String(text || ''))
+  if (!m) return undefined
+  const v = Number(m[1])
+  return isFinite(v) && v > 0 ? v : undefined
+}
+
+/** 把 `### 冻结关键帧提示词` 之后的引用块正文抽出来（没有小节标题时退回整段）。 */
+function keyframeBody(body: string): string {
+  const named = subSection(body, '冻结关键帧提示词')
+  if (named) return named
+  // 老文档可能没写小节标题，直接给整段；引用块照样剥掉
+  return body.split('\n').map(l => l.replace(/^>\s?/, '')).join('\n').trim()
+}
+
+/**
+ * 解析《分镜.md》。
+ *
+ * 认识的字段进结构化槽位，不认识的字段整条进 `raw` —— 解析器的职责是**搬运**，
+ * 不是替创作者删稿。
+ */
+export function parseStoryboardMarkdown(md: string): { shots: DramaShot[]; notes: string[] } {
+  const text = String(md || '')
+  const sections = splitIdSections(text, SHOT_HEADING_RE)
+
+  // 首个 `## SHOT-` 之前的文档级 bullet（例如 `- 未拍场次：SC002（理由：…）`）也是
+  // 创作者写下的内容，解析器不能因为它不在镜头块里就丢掉。
+  const notes: string[] = []
+  const firstShotAt = text.search(/^[ \t]*##[ \t]+SHOT-[A-Za-z0-9-]+/m)
+  const head = firstShotAt >= 0 ? text.slice(0, firstShotAt) : ''
+  for (const line of head.split(/\r?\n/)) {
+    if (FIELD_RE.test(line)) notes.push(line.trim())
+  }
+
+  const shots: DramaShot[] = sections.map((sec, idx) => {
+    const { fields, unknown } = parseFields(sec.body)
+    const visualRaw = fields['视觉依据'] || ''
+    const visual_refs = visualRaw
+      .split('；').map(s => s.trim()).filter(Boolean)
+    // 「视觉依据」就是这一格画面的人物清单；配音要按人分声，这里先给它一个来源
+    const characters = visual_refs
+      .filter(r => r.startsWith('人物「') || r.includes('·人物「'))
+      .map(r => /人物「([^」]+)」/.exec(r)?.[1] || '')
+      .filter(Boolean)
+
+    const sceneDesc = fields['画面'] || sec.title || ''
+    const shot: DramaShot = {
+      shot_index: idx + 1,
+      scene_desc: sceneDesc,
+      characters,
+      action: fields['唯一动作'] || '',
+      camera: fields['景别/机位'] || '',
+      camera_movement: { type: '', intent: fields['景别/机位'] || '' },
+      // 分镜文档没有独立的对白字段；有就用，没有就留空 —— 绝不拿「声音」估时
+      // 依据去当字幕烧进成片，那会把 `…4s，说完留 0.5s 反应` 这种话烧到画面上。
+      dialogue: fields['对白'] || fields['台词'] || undefined,
+      prompt_en: '',
+      transition: { type: '', description: '' },
+      shot_id: sec.id,
+      source_scene: fields['来源'] || undefined,
+      duration_sec: parseDurationSeconds(fields['时长']),
+      start_state: fields['起点'] || undefined,
+      end_state: fields['终点'] || undefined,
+      keyframe_prompt: keyframeBody(sec.body) || undefined,
+      visual_refs: visual_refs.length > 0 ? visual_refs : undefined,
+      raw: Object.keys(unknown).length > 0 ? unknown : undefined,
+    }
+    return shot
+  })
+
+  return { shots, notes }
+}
+
+/** 解析《视觉设定.md》里的连续性锁。解析失败的行原样留档，不静默吞掉。 */
+export function parseContinuityLocks(md: string): { locks: ContinuityLock[]; broken: string[] } {
+  const locks: ContinuityLock[] = []
+  const broken: string[] = []
+  for (const line of String(md || '').split(/\r?\n/)) {
+    if (!/连续性锁[：:]/.test(line)) continue
+    const m = LOCK_RE.exec(line.trim())
+    if (!m) { broken.push(line.trim()); continue }
+    const scopeRaw = m[3].trim()
+    locks.push({
+      id: m[1],
+      name: m[2],
+      scope: scopeRaw === '全集' ? ['全集'] : scopeRaw.split('、').map(s => s.trim()).filter(Boolean),
+      face: m[5].trim(),
+    })
+  }
+  return { locks, broken }
+}
+
+/**
+ * 解析《视频提示词.md》的 `MOTION-...` → 可复制正文。
+ *
+ * 键用**尾号**（`EP001-001`）而不是完整 ID：`SHOT-` 与 `MOTION-` 前缀不同但
+ * 指向同一镜，用尾号对齐就不必在两处各存一份 ID 映射。
+ */
+export function parseVideoMotionPrompts(md: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const sec of splitIdSections(String(md || ''), MOTION_HEADING_RE)) {
+    const body = subSection(sec.body, '可复制提示词')
+    if (body) out[sec.id.replace(/^MOTION-/, '')] = body
+  }
+  return out
+}
+
+/** 从 `<项目>/short-drama.json` 读出我们真正要用的那一项。 */
+function readProjectConfig(absDir: string, root: string): { aspect_ratio?: string; title?: string } {
+  // 配置在项目根、集目录在 `剧集/EP001`：从集目录往上找，最多找到白名单根
+  let dir = absDir
+  for (let i = 0; i < 6; i++) {
+    const p = join(dir, 'short-drama.json')
+    if (existsSync(p)) {
+      try {
+        const cfg = JSON.parse(readFileSync(p, 'utf8')) as any
+        const ratio = String(cfg?.format?.aspect_ratio || '').trim()
+        const title = String(cfg?.title || '').trim()
+        return { aspect_ratio: ratio || undefined, title: title || undefined }
+      } catch {
+        return {}   // 配置坏了不阻断绑定：分镜本身才是生成要用的东西
+      }
+    }
+    if (dir === root || dir === resolve(dir, '..')) break
+    dir = resolve(dir, '..')
+  }
+  return {}
+}
+
+// ─── 项目候选扫描（P0-3）──────────────────────────────────────────────────
+
+/** 一次扫描最多访问多少个目录，避免在超大工作区里把请求拖死。 */
+const PROJECT_SCAN_BUDGET = 4000
+
+export interface DramaProjectCandidate {
+  /** 白名单根（绝对路径）。 */
+  root: string
+  /** 项目目录（相对 root，如 `娜娜的餐厅-短剧/剧集/EP001`）。 */
+  dir: string
+  /** 展示名：优先 `short-drama.json` 的 title，否则目录名。 */
+  name: string
+  /** 有没有《分镜.md》—— 没有它这个目录还不能投产。 */
+  has_storyboard: boolean
+  /** 有没有 `short-drama.json`（可能在上层项目根）。 */
+  has_config: boolean
+  aspect_ratio?: string
+}
+
+/**
+ * 扫出可绑定的短剧项目目录。
+ *
+ * 【为什么不只扫 DSH 工作区注册表】真实项目的两个根（`文学小说创作区`、
+ * `dsh2-作品区`）都没登记成 DSH 工作区，只扫注册表会一个都列不出来。白名单的
+ * 真正职责是**挡住越界**（`evaluateStoryRoot`），所以这里用 HOME + 工作区作为
+ * 扫描起点，每个起点仍先过一遍白名单。
+ */
+export function listDramaProjects(): DramaProjectCandidate[] {
+  const roots = new Set<string>()
+  try { if (process.env.HOME) roots.add(resolve(process.env.HOME)) } catch { /* ignore */ }
+  try { if (process.env.DSH_HOME) roots.add(resolve(process.env.DSH_HOME)) } catch { /* ignore */ }
+  try { for (const w of listDshWorkspaces(process.env.DSH_HOME)) roots.add(resolve(w.path)) } catch { /* ignore */ }
+
+  const out: DramaProjectCandidate[] = []
+  let budget = PROJECT_SCAN_BUDGET
+
+  for (const root of roots) {
+    const gate = evaluateStoryRoot(root, {
+      platform: process.platform, env: process.env, homeDir: safeHomedir(),
+      workspaces: [...roots],
+    })
+    if (!gate.ok) continue
+
+    // BFS：只往下走，遇到候选目录照样继续往下（`剧集/EP001` 还能有子集）
+    const queue: Array<{ abs: string; rel: string; depth: number }> = [{ abs: root, rel: '', depth: 0 }]
+    while (queue.length > 0 && budget > 0) {
+      const node = queue.shift()!
+      let entries: string[] = []
+      try { entries = readdirSync(node.abs) } catch { continue }
+      const files = new Set(entries)
+      const isCandidate = files.has('分镜.md') || files.has('short-drama.json')
+      if (isCandidate && node.rel !== '') {
+        budget--
+        const cfg = readProjectConfig(node.abs, root)
+        out.push({
+          root,
+          dir: node.rel,
+          name: cfg.title ? `${cfg.title} · ${basename(node.rel)}` : basename(node.rel),
+          has_storyboard: files.has('分镜.md'),
+          has_config: files.has('short-drama.json') || cfg.aspect_ratio !== undefined,
+          aspect_ratio: cfg.aspect_ratio,
+        })
+      }
+      if (node.depth >= 3) continue
+      for (const name of entries) {
+        if (name.startsWith('.') || SKIP_PROJECT_DIRS.has(name)) continue
+        const abs = join(node.abs, name)
+        try { if (!statSync(abs).isDirectory()) continue } catch { continue }
+        if (budget <= 0) break
+        queue.push({ abs, rel: node.rel === '' ? name : `${node.rel}/${name}`, depth: node.depth + 1 })
+      }
+    }
+  }
+
+  // 同一目录可能被 HOME 与工作区各扫一次（`/dsh` 下还有 `/root` 的镜像），
+  // 按**绝对路径**去重：按 root+dir 去重会把同一个项目列两遍，用户会以为有两个
+  const seen = new Set<string>()
+  return out.filter(c => {
+    const key = resolve(c.root, c.dir)
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  }).sort((a, b) => (Number(b.has_storyboard) - Number(a.has_storyboard)) || a.dir.localeCompare(b.dir))
+}
+
+function safeHomedir(): string {
+  return process.env.HOME || ''
+}
+
+/** 扫描时跳过的目录（与 ohstory-fs 的 SKIP_DIRS 同口径，另加短剧自己的产物目录）。 */
+const SKIP_PROJECT_DIRS = new Set(['node_modules', '.git', '.next', 'dist', 'lib', '制作成果', '交付', '审查'])
+
+
 
 export async function handleDramaRoute(method: string, urlPath: string, body: any, host: DramaHost): Promise<{ status: number; data: any } | null> {
   const dp = urlPath.replace(/^\/agnes-studio\/api\/?/, '').replace(/^drama\/?/, '')
@@ -997,10 +2226,131 @@ export async function handleDramaRoute(method: string, urlPath: string, body: an
       created_at: Date.now(), updated_at: Date.now(),
     }
     dramaTasks.set(id, task); saveToDisk(task)
-    resolveApiKey(getVendor(task.text_model)).then(k => { runningDramas.add(id); runPipeline(task, k, 'script') }).catch(e => updateTask(task, { status: 'failed', message: `API Key 获取失败: ${e}` }))
+    // 导入的剧本已经落盘，入口必须是「分镜」而不是「故事」：走错一步就会把
+    // 用户刚导入的稿子当成待生成的东西重新跑一遍
+    resolveApiKey(getVendor(task.text_model)).then(k => { runningDramas.add(id); runPipeline(task, k, resumePoint(task)) }).catch(e => updateTask(task, { status: 'failed', message: `API Key 获取失败: ${e}` }))
     return { status: 200, data: { drama_id: id, status: 'started' } }
   }
   if (method === 'GET' && dp === 'list') return { status: 200, data: { tasks: Array.from(dramaTasks.values()).slice(0, 20) } }
+
+  // ── P0-3 项目绑定 ──────────────────────────────────────────────────────
+
+  /** 列出可绑定的短剧项目（工作区白名单内、含《分镜.md》或 short-drama.json 的目录）。 */
+  if (method === 'GET' && dp === 'projects') {
+    return { status: 200, data: { projects: listDramaProjects() } }
+  }
+
+  /** 绑定创作项目：把《分镜.md》等五份文档解析进任务，之后提示词以文档为准。 */
+  if (method === 'POST' && dp === 'bind') {
+    const bindId = String(body?.drama_id || '')
+    const target = dramaTasks.get(bindId) || loadFromDisk(bindId)
+    if (!target) return { status: 404, data: { error: '任务不存在' } }
+
+    const root = String(body?.root || '')
+    const rel = String(body?.dir || '')
+    let homeDir = ''
+    try { homeDir = process.env.HOME || '' } catch { /* ignore */ }
+    const gate = evaluateStoryRoot(root, {
+      platform: process.platform, env: process.env, homeDir,
+      workspaces: listDshWorkspaces(process.env.DSH_HOME).map(w => w.path),
+    })
+    if (!gate.ok) return { status: 403, data: { error: `工作区不在允许范围：${gate.reason}` } }
+
+    let abs = ''
+    try { abs = safeJoin(root, rel) } catch (e) {
+      return { status: 400, data: { error: e instanceof Error ? e.message : '项目路径不合法' } }
+    }
+
+    const sbPath = join(abs, '分镜.md')
+    if (!existsSync(sbPath)) {
+      // 创作文档不存在时**不代写**：分镜是创作决策，插件自动生成一份只会制造
+      // 「两份分镜不一致该信谁」的问题。这里只把下一步说清楚。
+      return {
+        status: 400,
+        data: {
+          error: `该项目目录下没有《分镜.md》（${rel}）。请先在短剧项目里用 $short-drama-storyboard 生成分镜，再回来绑定；本插件不会替你改写创作文档。`,
+        },
+      }
+    }
+
+    let parsed
+    try { parsed = parseStoryboardMarkdown(readFileSync(sbPath, 'utf8')) }
+    catch (e) { return { status: 500, data: { error: `《分镜.md》读取失败：${e instanceof Error ? e.message : String(e)}` } } }
+    if (parsed.shots.length === 0) {
+      return { status: 400, data: { error: '《分镜.md》里没有解析到 `## SHOT-...` 镜头段落，先用 $short-drama-storyboard 补齐分镜。' } }
+    }
+
+    // 视觉设定 / 视频提示词是可选的：缺一份不该挡住绑定，缺了就在返回里说清楚
+    const warnings: string[] = []
+    const visualPath = join(abs, '视觉设定.md')
+    let lockList: ContinuityLock[] = []
+    if (existsSync(visualPath)) {
+      const r = parseContinuityLocks(readFileSync(visualPath, 'utf8'))
+      lockList = r.locks
+      if (r.broken.length > 0) warnings.push(`《视觉设定.md》有 ${r.broken.length} 行连续性锁语法不完整，已忽略（不会静默当成没有锁）`)
+    } else {
+      warnings.push('未找到《视觉设定.md》，本项目没有连续性锁可注入')
+    }
+
+    const motionPath = join(abs, '视频提示词.md')
+    const motion = existsSync(motionPath) ? parseVideoMotionPrompts(readFileSync(motionPath, 'utf8')) : {}
+    if (Object.keys(motion).length === 0) warnings.push('未找到可用的《视频提示词.md》，提交时回落到《分镜.md》正文')
+
+    // 把锁面按镜头范围摊到每一镜：`全集` 的锁进每一镜，`SHOT-...` 列表只进点名的
+    for (const s of parsed.shots) {
+      const hit = lockList.filter(l => l.scope.includes('全集') || (s.shot_id !== undefined && l.scope.includes(s.shot_id)))
+      if (hit.length > 0) {
+        s.lock_faces = hit.map(l => l.face)
+        s.lock_ids = hit.map(l => l.id)
+      }
+    }
+
+    // video_results 按镜号合并：绑定**不能**冲掉已经生成的版本、审核结论和台账
+    const prev = target.video_results || []
+    const byIndex = new Map(prev.map(v => [v.shot_index, v]))
+    const used = new Set<VideoResult>()
+    const merged: VideoResult[] = parsed.shots.map(s => {
+      const old = byIndex.get(s.shot_index)
+      if (old) { used.add(old); return { ...old, shot_id: s.shot_id } }
+      return emptyVideoResult(s.shot_index)
+    })
+    for (const v of prev) if (!used.has(v)) merged.push(v)
+
+    const cfg = readProjectConfig(abs, root)
+    const patch: Partial<DramaTask> = {
+      project_root: root,
+      project_dir: rel,
+      aspect_ratio: cfg.aspect_ratio || target.aspect_ratio,
+      storyboard_notes: parsed.notes.length > 0 ? parsed.notes : undefined,
+      motion_prompts: Object.keys(motion).length > 0 ? motion : undefined,
+      shots: parsed.shots,
+      storyboard: { shots: parsed.shots },
+      video_results: merged,
+    }
+    // 流水线正在等确认时**不能**动状态：waitConfirm 看到状态变化会当成「已确认」，
+    // 直接把还没给人看过的稿子往下推
+    if (!runningDramas.has(bindId)) {
+      patch.status = 'paused_video'
+      patch.message = `已绑定项目 ${rel}：以《分镜.md》为准，共 ${parsed.shots.length} 镜`
+      patch.step = 'step4'
+    }
+    updateTask(target, patch)
+    normalizeTask(target)
+
+    return {
+      status: 200,
+      data: {
+        ok: true,
+        drama_id: bindId,
+        shots: parsed.shots.length,
+        aspect_ratio: target.aspect_ratio || null,
+        locks: parsed.shots.reduce((n, s) => n + (s.lock_ids?.length || 0), 0),
+        motion_prompts: Object.keys(motion).length,
+        notes: parsed.notes,
+        warnings,
+      },
+    }
+  }
 
   // The panel polls `/drama/status/:id`. Keep that shape working (it never
   // matched a route before, so polling silently returned 404).
@@ -1017,6 +2367,7 @@ export async function handleDramaRoute(method: string, urlPath: string, body: an
         completed: (statusTask.video_results || []).filter(r => r.status === 'completed').length,
         review: reviewSummary(statusTask),
         ledger: ledgerSummary(statusTask),
+        lock_misses: lockMissesAll(statusTask),
         final: existsSync(join(dramaDir(statusTask.drama_id), 'final.mp4')),
       },
     }
@@ -1031,7 +2382,50 @@ export async function handleDramaRoute(method: string, urlPath: string, body: an
 
   if (method === 'GET' && parts.length === 1) return { status: 200, data: task }
   if (method === 'POST' && parts[1] === 'stop') { updateTask(task, { status: 'stopped', message: '已停止' }); runningDramas.delete(id); return { status: 200, data: { ok: true } } }
-  if (method === 'POST' && parts[1] === 'resume') { if (!runningDramas.has(id) && task.status !== 'failed' && task.status !== 'completed') { runningDramas.add(id); resolveApiKey(getVendor(task.text_model)).then(k => runPipeline(task, k)) } return { status: 200, data: { ok: true } } }
+  // POST /drama/:id/resume —— 按**已有产物**续跑，绝不回退到 Step 1 覆盖产物
+  if (method === 'POST' && parts[1] === 'resume') {
+    if (runningDramas.has(id) || batchingDramas.has(id)) {
+      return { status: 409, data: { error: '这个任务正在运行，等它结束再恢复' } }
+    }
+    const point = resumePoint(task)
+
+    // 镜头阶段没有「流水线」可续：只把进程中断留下的远端单取回来，
+    // 取不回来的留给用户点「生成」——恢复按钮本身不许产生新的扣费。
+    if (point === 'video') {
+      const targets = (task.video_results || [])
+        .filter(vr => (vr.versions || []).some(v => v.remote_job_id && v.interrupted && v.status !== 'completed'))
+        .map(vr => vr.shot_index)
+      if (targets.length === 0) {
+        updateTask(task, { status: 'paused_video', message: '没有可取回的中断任务；需要新素材请点「生成」' })
+        return { status: 200, data: { ok: true, resume: 'video', targets: [], message: task.message } }
+      }
+      runningDramas.add(id)
+      markGenerationActive(task)
+      updateTask(task, { message: `正在按远端任务取回 ${targets.length} 个中断镜头（不重新提交）…` })
+      void (async () => {
+        try {
+          for (const idx of targets) {
+            if (task.status === 'stopped') break
+            await runShotVideo(task, idx, host, { allowSubmit: false })
+          }
+        } finally {
+          runningDramas.delete(id)
+          settleTaskStatus(task)
+        }
+      })()
+      return { status: 200, data: { ok: true, resume: 'video', targets } }
+    }
+
+    runningDramas.add(id)
+    markGenerationActive(task)
+    resolveApiKey(getVendor(task.text_model))
+      .then(k => runPipeline(task, k, point))
+      .catch(e => {
+        runningDramas.delete(id)
+        updateTask(task, { status: 'failed', message: `恢复失败：${e instanceof Error ? e.message : String(e)}` })
+      })
+    return { status: 200, data: { ok: true, resume: point } }
+  }
   if (method === 'POST' && parts[1] === 'confirm') {
     const { field, content, action, shot_index } = body
     // 注意：waitConfirm 等的是「状态变了」，所以确认时**必须**改状态。
@@ -1043,17 +2437,21 @@ export async function handleDramaRoute(method: string, urlPath: string, body: an
         status: 'step2',
         message: '故事已确认，正在生成剧本...',
       })
+      // 进程重启后没有流水线在等这个状态：不补一条，点了确认就永远停在 step2
+      ensurePipeline(task, host, 'script')
     } else if (field === 'script') {
       updateTask(task, {
         ...(content ? { edited_script: content, script: content } : {}),
         status: 'step3',
         message: '剧本已确认，正在生成分镜...',
       })
+      ensurePipeline(task, host, 'storyboard')
     }
     else if (field === 'assets' && action === 'approve') {
       // User approved assets → advance pipeline past paused_assets
       // The pipeline's waitConfirm detects status change from 'paused_assets'
       if (task.status === 'paused_assets') updateTask(task, { status: 'step4', message: '素材已确认，准备生成视频...' })
+      ensurePipeline(task, host, 'video')
     }
     else if (field === 'video') {
       if (shot_index !== undefined) {
@@ -1067,10 +2465,38 @@ export async function handleDramaRoute(method: string, urlPath: string, body: an
         if (task.status === 'stopped') {
           return { status: 409, data: { error: '任务已停止，请先点「恢复」再生成' } }
         }
+        // 锁校验放在**返回之前**同步做：拦下时不产生任何网络请求与费用，
+        // 界面这一跳就能拿到红字，不必等下一次轮询
+        const misses = lockMissesForShot(task, shot_index)
+        if (misses.length > 0 && body?.force !== true) {
+          const lockShot = (task.shots || task.storyboard?.shots || []).find(s => s.shot_index === shot_index)
+          const labels = lockLabelsForFaces(lockShot, misses)
+          vr.error = labels.map(m => `锁未命中：${m}`).join('；')
+          updateTask(task, { video_results: task.video_results, message: `镜头 ${shot_index} 被连续性锁拦下` })
+          return {
+            status: 409,
+            data: {
+              error: `镜头 ${shot_index} ${vr.error}。确认无误后可用「强制生成（记录原因）」继续。`,
+              lock_misses: misses,
+              lock_ids: labels,
+              shot_index,
+            },
+          }
+        }
+        if (body?.force === true && misses.length > 0 && !String(body?.force_reason || '').trim()) {
+          const lockShot = (task.shots || task.storyboard?.shots || []).find(s => s.shot_index === shot_index)
+          return {
+            status: 400,
+            data: { error: '强制生成必须填写原因', lock_misses: misses, lock_ids: lockLabelsForFaces(lockShot, misses), shot_index },
+          }
+        }
         applyCostSetting(task, body.cost_per_second)
         markGenerationActive(task)
         updateTask(task, { video_results: task.video_results, status: task.status, message: `镜头 ${shot_index} 生成中...` })
-        void runShotVideo(task, shot_index, host)
+        void runShotVideo(task, shot_index, host, {
+          force: body?.force === true,
+          force_reason: String(body?.force_reason || ''),
+        })
       } else if (action === 'complete') {
         const pending = (task.video_results || []).filter(r => r.status !== 'completed')
         if (pending.length > 0) {
@@ -1156,6 +2582,10 @@ export async function handleDramaRoute(method: string, urlPath: string, body: an
     if (task.status === 'stopped') {
       return { status: 409, data: { error: '任务已停止，请先点「恢复」再批量生成' } }
     }
+    // 任务级互斥：第二个「批量」请求在排队之前就被挡掉，而不是等它撞上镜头锁
+    if (batchingDramas.has(id)) {
+      return { status: 409, data: { error: '这个任务已经有一批镜头在生成，等它跑完再点' } }
+    }
     const scope = normalizeScope(body?.scope)
     applyCostSetting(task, body?.cost_per_second)
     const targets = shotsForScope(task, scope)
@@ -1172,7 +2602,11 @@ export async function handleDramaRoute(method: string, urlPath: string, body: an
       status: task.status,
       message: `正在依次生成 ${targets.length} 个镜头（${scopeLabel(scope)}）...`,
     })
-    void runShotVideos(task, targets, host)
+    batchingDramas.add(id)
+    void runShotVideos(task, targets, host, {
+      force: body?.force === true,
+      force_reason: String(body?.force_reason || ''),
+    }).finally(() => batchingDramas.delete(id))
     return { status: 200, data: { ok: true, queued: targets.length, scope, shots: targets } }
   }
 
@@ -1192,6 +2626,8 @@ export async function handleDramaRoute(method: string, urlPath: string, body: an
         shots: result.shots,
         duration: result.duration,
         mode: result.mode,
+        voiced: result.voiced ?? 0,
+        voice_warning: result.voice_warning ?? null,
         file,
         url: `/agnes-studio/api/media/${task.drama_id}/${file}`,
         report: result.report,
@@ -1217,9 +2653,261 @@ export async function handleDramaRoute(method: string, urlPath: string, body: an
         review: reviewSummary(task),
         ledger: ledgerSummary(task),
         cost_per_second: task.cost_per_second ?? 0,
+        lock_misses: lockMissesAll(task),
+        project_dir: task.project_dir ?? null,
+        aspect_ratio: task.aspect_ratio ?? null,
         final: existsSync(join(dramaDir(task.drama_id), 'final.mp4')),
       },
     }
+  }
+
+  // ── P0-2 首尾帧接力 ────────────────────────────────────────────────────
+  // POST /drama/:id/frame —— 从某个已通过版本抽帧，接到本镜的首/尾帧上
+  if (method === 'POST' && parts[1] === 'frame') {
+    const shotIndex = Number(body?.shot_index)
+    const at: 'first' | 'last' = body?.at === 'first' ? 'first' : 'last'
+    const shots = task.shots || task.storyboard?.shots || []
+    const shot = shots.find(s => s.shot_index === shotIndex)
+    if (!shot) return { status: 404, data: { error: `镜头 ${shotIndex} 不存在` } }
+
+    const srcIndex = body?.from_shot_index !== undefined && body?.from_shot_index !== null
+      ? Number(body.from_shot_index)
+      : shotIndex
+    const srcVr = (task.video_results || []).find(r => r.shot_index === srcIndex)
+    if (!srcVr) return { status: 404, data: { error: `镜头 ${srcIndex} 还没有视频` } }
+
+    // 承接上一镜必须用**已通过版本**：没审过的画面接过来，等于把没验收的东西
+    // 变成下游所有镜头的起点，而且它已经是「需重做」状态
+    const approved = srcVr.approved_version_id
+      ? srcVr.versions.find(v => v.id === srcVr.approved_version_id)
+      : undefined
+    if (srcIndex !== shotIndex && (!approved || srcVr.review_status !== 'approved')) {
+      return {
+        status: 409,
+        data: { error: `镜头 ${srcIndex} 还没有「已通过」的版本，不能承接它的${at === 'last' ? '末帧' : '首帧'}。先审核通过那一镜。` },
+      }
+    }
+    const source = approved || [...srcVr.versions].reverse().find(v => v.status === 'completed')
+    if (!source) return { status: 400, data: { error: `镜头 ${srcIndex} 没有可抽帧的视频` } }
+
+    const srcFile = join(dramaDir(task.drama_id), basename(source.file))
+    const outName = `frame-${shotIndex}-${at}.jpg`
+    const outAbs = join(dramaDir(task.drama_id), outName)
+    const drawn = await extractFrame(srcFile, at, outAbs)
+    if (!drawn.ok) return { status: 500, data: { error: `抽帧失败：${drawn.error}` } }
+
+    if (at === 'first') shot.first_frame = outName
+    else shot.last_frame = outName
+    updateTask(task, { shots: task.shots, storyboard: task.storyboard })
+    return {
+      status: 200,
+      data: { ok: true, shot_index: shotIndex, at, file: outName, from_shot_index: srcIndex, from_version: source.id },
+    }
+  }
+
+  // ── P1-4 角色 / 场景资产图 ────────────────────────────────────────────
+  if (method === 'POST' && parts[1] === 'asset') {
+    const action = String(body?.action || '')
+    const idx = Number(body?.asset_index)
+    const assets = task.assets || []
+    const asset = assets[idx]
+    if (!asset) return { status: 404, data: { error: `素材 ${body?.asset_index} 不存在` } }
+
+    // 读图：素材存在 dramas/<id>/assets/ 下，而媒体路由只放行 basename，
+    // 所以子目录文件走这条按需转 data URL 的路，task.json 里不留 base64
+    if (action === 'read') {
+      const abs = asset.local_file ? dramaSubPath(task.drama_id, asset.local_file) : null
+      if (!abs || !existsSync(abs) || statSync(abs).size === 0) {
+        return { status: 404, data: { error: '素材图片文件不存在' } }
+      }
+      const buf = readFileSync(abs)
+      const ext = extname(abs).toLowerCase()
+      const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg'
+      return { status: 200, data: { ok: true, data_url: `data:${mime};base64,${buf.toString('base64')}` } }
+    }
+
+    if (action === 'approve' || action === 'unapprove') {
+      asset.approved = action === 'approve'
+      if (asset.approved && asset.status !== 'done') {
+        return { status: 400, data: { error: '还没有生成成功的图片，无法通过' } }
+      }
+      updateTask(task, { assets: task.assets, message: `${asset.name}：${asset.approved ? '已通过，将作为参考图' : '已取消通过'}` })
+      return { status: 200, data: { ok: true, approved: asset.approved === true } }
+    }
+
+    if (action !== 'generate') {
+      return { status: 400, data: { error: `未知素材动作「${action}」` } }
+    }
+
+    const prompt = String(body?.prompt || asset.img_prompt || asset.prompt_en || asset.desc || '').trim()
+    if (!prompt) return { status: 400, data: { error: `素材「${asset.name}」没有可用的图片提示词` } }
+
+    const model = modelFor('image', body?.model || task.image_model)
+    asset.status = 'generating'
+    updateTask(task, { assets: task.assets, message: `正在生成素材图：${asset.name}…` })
+    try {
+      const res = await host.call(getVendor(model), '/v1/images/generations', {
+        method: 'POST',
+        timeoutMs: 240_000,
+        body: {
+          model, prompt,
+          size: String(body?.size || '1024x1024'),
+          extra_body: { response_format: 'url' },
+        },
+      })
+      const url = String(res?.data?.[0]?.url || res?.url || '')
+      if (!url) throw new Error('图片接口未返回地址')
+      const dir = join(dramaDir(task.drama_id), 'assets')
+      mkdirSync(dir, { recursive: true })
+      const safe = asset.name.replace(/[^\w一-龥-]+/g, '_').slice(0, 40) || `asset${idx}`
+      const fileName = `asset-${idx}-${safe}.png`
+      await downloadWithRetry(url, join(dir, fileName), 3)
+      asset.local_file = `assets/${fileName}`
+      asset.image_url = undefined   // 远端 URL 可能过期；本地文件才是真相
+      asset.status = 'done'
+      asset.error = undefined
+      updateTask(task, { assets: task.assets, message: `素材图已生成：${asset.name}` })
+      return { status: 200, data: { ok: true, asset_index: idx, local_file: asset.local_file } }
+    } catch (e) {
+      asset.status = 'error'
+      asset.error = e instanceof Error ? e.message : String(e)
+      updateTask(task, { assets: task.assets, message: `素材图生成失败：${asset.name}` })
+      return { status: 502, data: { error: asset.error, asset_index: idx } }
+    }
+  }
+
+  // ── P1-5 声纹配音 ──────────────────────────────────────────────────────
+  if (method === 'POST' && parts[1] === 'voice') {
+    const action = String(body?.action || '')
+    const shots = task.shots || task.storyboard?.shots || []
+
+    if (action === 'settings') {
+      const patch: Partial<DramaTask> = {}
+      if (body?.voice_map && typeof body.voice_map === 'object') {
+        patch.voice_map = Object.fromEntries(
+          Object.entries(body.voice_map as Record<string, unknown>)
+            .filter(([, v]) => typeof v === 'string')
+            .map(([k, v]) => [k, String(v)]),
+        )
+      }
+      if (body?.bgm_file !== undefined) patch.bgm_file = String(body.bgm_file || '') || undefined
+      if (body?.bgm_volume !== undefined) {
+        const v = Number(body.bgm_volume)
+        patch.bgm_volume = isFinite(v) && v >= 0 ? Math.min(1, v) : 0.4
+      }
+      if (body?.global_seed !== undefined) {
+        const v = Number(body.global_seed)
+        patch.global_seed = Number.isFinite(v) ? Math.trunc(v) : undefined
+      }
+      updateTask(task, patch)
+      return { status: 200, data: { ok: true, voice_map: task.voice_map || {}, bgm_volume: task.bgm_volume ?? 0.4, global_seed: task.global_seed ?? null } }
+    }
+
+    // 配音前先把凭据问清楚：MIMO_API_KEY 没配时**明确报错**，
+    // 不生成空音轨、也不让 20 镜白跑一遍
+    try {
+      await host.resolveCredential('mimo-tts', 'MIMO_API_KEY')
+    } catch (e) {
+      return { status: 400, data: { error: e instanceof Error ? e.message : String(e) } }
+    }
+
+    if (action === 'synthesize') {
+      const shot = shots.find(s => s.shot_index === Number(body?.shot_index))
+      if (!shot) return { status: 404, data: { error: `镜头 ${body?.shot_index} 不存在` } }
+      try {
+        const r = await synthesizeShotVoice(task, shot, host)
+        updateTask(task, { shots: task.shots, storyboard: task.storyboard, message: r.ok ? `镜头 ${shot.shot_index} 配音完成` : `镜头 ${shot.shot_index} 配音失败：${r.error}` })
+        if (!r.ok) return { status: 400, data: { error: r.error, shot_index: shot.shot_index } }
+        return { status: 200, data: { ok: true, shot_index: shot.shot_index, audio_file: shot.audio_file, voice_id: shot.voice_id } }
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e)
+        updateTask(task, { message: `配音失败：${msg}` })
+        return { status: 502, data: { error: msg } }
+      }
+    }
+
+    if (action === 'synthesize_all') {
+      const targets = shots.filter(s => String(s.dialogue || '').trim() !== '')
+      if (targets.length === 0) return { status: 400, data: { error: '没有任何镜头带台词，无需配音' } }
+      if (batchingDramas.has(id)) return { status: 409, data: { error: '这个任务正在跑批处理，等它结束' } }
+      const retryFailed = body?.retry_failed !== false
+      batchingDramas.add(id)
+      void (async () => {
+        const failed: Array<{ shot_index: number; error: string }> = []
+        try {
+          let done = 0
+          for (const s of targets) {
+            if (task.status === 'stopped') break
+            // 只重跑没有音轨的镜头；retry_failed=false 时连失败过的也跳过
+            const hasAudio = Boolean(s.audio_file && dramaSubPath(task.drama_id, s.audio_file) && existsSync(dramaSubPath(task.drama_id, s.audio_file)!))
+            if (hasAudio) { done++; continue }
+            if (!retryFailed && s.audio_file) { done++; continue }
+            updateTask(task, { message: `配音进度 ${done}/${targets.length}：镜头 ${s.shot_index}` })
+            try {
+              const r = await synthesizeShotVoice(task, s, host)
+              if (!r.ok) failed.push({ shot_index: s.shot_index, error: r.error || '未知错误' })
+            } catch (e) {
+              failed.push({ shot_index: s.shot_index, error: e instanceof Error ? e.message : String(e) })
+            }
+            done++
+          }
+          updateTask(task, {
+            shots: task.shots, storyboard: task.storyboard,
+            message: failed.length === 0
+              ? `全片配音完成（${done}/${targets.length}）`
+              : `配音完成 ${done - failed.length}/${targets.length}，${failed.length} 镜失败：${failed.map(f => f.shot_index).join('、')}`,
+          })
+        } finally {
+          batchingDramas.delete(id)
+        }
+      })()
+      return { status: 200, data: { ok: true, queued: targets.length } }
+    }
+
+    if (action === 'reset') {
+      const shot = shots.find(s => s.shot_index === Number(body?.shot_index))
+      if (!shot) return { status: 404, data: { error: `镜头 ${body?.shot_index} 不存在` } }
+      const abs = shot.audio_file ? dramaSubPath(task.drama_id, shot.audio_file) : null
+      if (abs) { try { rmSync(abs, { force: true }) } catch { /* 已经不在了 */ } }
+      shot.audio_file = undefined
+      updateTask(task, { shots: task.shots, storyboard: task.storyboard, message: `镜头 ${shot.shot_index} 的配音已清除` })
+      return { status: 200, data: { ok: true } }
+    }
+
+    return { status: 400, data: { error: `未知配音动作「${action}」` } }
+  }
+
+  // ── 逐镜设置（种子 / 说话人）────────────────────────────────────────────
+  // 只放行白名单字段：这是个通用 patch 口子，一旦接受任意字段就能被手拼请求
+  // 改掉 shot_id、lock_faces 这类由创作文档决定的东西。
+  if (method === 'POST' && parts[1] === 'shot') {
+    const shotIndex = Number(body?.shot_index)
+    const shots = task.shots || task.storyboard?.shots || []
+    const shot = shots.find(s => s.shot_index === shotIndex)
+    if (!shot) return { status: 404, data: { error: `镜头 ${shotIndex} 不存在` } }
+
+    const touched: string[] = []
+    if (body?.seed !== undefined) {
+      if (body.seed === null || body.seed === '') shot.seed = undefined
+      else {
+        const n = Number(body.seed)
+        if (!Number.isFinite(n)) return { status: 400, data: { error: '种子必须是整数' } }
+        shot.seed = Math.trunc(n)
+      }
+      touched.push('种子')
+    }
+    if (body?.dialogue_speaker !== undefined) {
+      shot.dialogue_speaker = String(body.dialogue_speaker || '').trim() || undefined
+      touched.push('说话人')
+    }
+    if (touched.length === 0) return { status: 400, data: { error: '没有可更新的字段' } }
+
+    updateTask(task, {
+      shots: task.shots,
+      storyboard: task.storyboard,
+      message: `镜头 ${shotIndex}：已更新${touched.join('、')}`,
+    })
+    return { status: 200, data: { ok: true, shot_index: shotIndex } }
   }
 
   if (method === 'POST' && parts[1] === 'regenerate') { const { step } = body; if (step === 'story') updateTask(task, { story: undefined, edited_story: undefined, status: 'step1' }); else if (step === 'script') updateTask(task, { script: undefined, edited_script: undefined }); return { status: 200, data: { ok: true } } }
@@ -1228,25 +2916,67 @@ export async function handleDramaRoute(method: string, urlPath: string, body: an
 
 // ─── 启动恢复 ──────────────────────────────────────────────────────────────
 
+/**
+ * 启动时把磁盘上的任务收敛成「可恢复」的状态。
+ *
+ * 三条原则：
+ *  1. **中断要留痕，不是抹掉**。带 `remote_job_id` 的残局保留 id 并标 `interrupted`，
+ *     下一次「生成 / 恢复」先按 id 取回，绝不重新提交（重新提交就是双扣费）。
+ *  2. **中断的镜头标 `rework`（原因「进程中断」）**，让人一眼看出这一镜需要重做，
+ *     而不是混在「待审」里被误当成可进成片。
+ *  3. **停在 `paused_*` 的任务不许标 failed**。它们本来就该停在那里等人；
+ *     标成 failed 会让界面把「恢复」按钮和错误态一起摆出来，而实际上产物都在。
+ */
 export function rehydrateDramas(): void {
-  try { if (!existsSync(DRAMA_DIR)) return; const dirs = readdirSync(DRAMA_DIR); let count = 0
+  try {
+    if (!existsSync(DRAMA_DIR)) return
+    const dirs = readdirSync(DRAMA_DIR)
+    let count = 0
     for (const d of dirs) {
-      const t = loadFromDisk(d); if (!t) continue; dramaTasks.set(d, t)
-      // 重启后不可能还有请求在跑：把「生成中」的镜头和版本判为中断失败，
-      // 否则它永远卡在 generating，批量按钮再也不会碰它（也永远合不了成片）。
+      const t = loadFromDisk(d)
+      if (!t) continue
+      dramaTasks.set(d, t)
+
       let interrupted = false
       for (const vr of t.video_results || []) {
         if (vr.status === 'generating') {
-          vr.status = vr.versions.some(v => v.status === 'completed') ? 'completed' : 'failed'
-          vr.error = '进程重启导致中断'
+          const hasGood = vr.versions.some(v => v.status === 'completed')
+          vr.status = hasGood ? 'completed' : 'failed'
+          vr.error = '进程中断，待按远端任务取回'
+          // 生成中断 ≠ 有人审过：退回重做，并写明原因，避免它混进「待审」
+          if (vr.review_status !== 'approved') {
+            vr.review_status = 'rework'
+            vr.rework_reason = '进程中断'
+            vr.reviewed_at = Date.now()
+          }
           interrupted = true
         }
         for (const v of vr.versions) {
-          if (v.status === 'generating') { v.status = 'failed'; v.note = v.note || '进程重启导致中断'; interrupted = true }
+          if (v.status === 'generating') {
+            v.status = 'failed'
+            v.note = v.note || '进程中断'
+            // 关键：**不删 remote_job_id**。删了就只能重新提交，钱白花一次
+            v.interrupted = Boolean(v.remote_job_id)
+            interrupted = true
+          }
         }
       }
+
+      // 合成中途挂掉：final.mp4 可能是半截文件，状态必须退回可操作的 paused_video
+      if (t.status === 'merging') {
+        updateTask(t, { status: 'paused_video', message: '进程重启导致合成中断，请重新合成' })
+        count++
+        continue
+      }
+
+      // 只有「流水线正跑在中间」的任务才标 failed；paused_* 本来就该停着等人
+      if (['started', 'step1', 'step2', 'step3', 'step4'].includes(t.status)) {
+        updateTask(t, { status: 'failed', message: '进程重启导致中断，点「重试」按已有产物续跑' })
+        count++
+        continue
+      }
+
       if (interrupted) saveToDisk(t)
-      if (['started', 'step1', 'step2', 'step3', 'step4'].includes(t.status)) { updateTask(t, { status: 'failed', message: '进程重启导致中断' }); count++ }
     }
     if (count) console.log(`[短剧] 已恢复 ${count} 个历史任务`)
   } catch (e) { console.error('[短剧] 恢复失败:', e) }

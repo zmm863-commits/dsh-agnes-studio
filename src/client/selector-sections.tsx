@@ -29,6 +29,20 @@ export type VideoMode = 'text' | 'keyframe' | 'reference'
 /** 视频模式候选（顺序即界面顺序）。 */
 const VIDEO_MODES = ['text', 'keyframe', 'reference'] as const
 
+/**
+ * 运镜 chips（T5）。
+ *
+ * `text` 是追加进提示词的那句正文（不带前导逗号 —— 提示词可能为空，
+ * 由调用方决定怎么接），`label` 是按钮上的短字，五个正好一行。
+ */
+export const CAMERA_CHIPS: Array<{ label: string; text: string }> = [
+  { label: '推近', text: '镜头缓慢推近' },
+  { label: '拉远', text: '镜头缓缓拉远' },
+  { label: '环绕', text: '镜头环绕主体运动' },
+  { label: '手持', text: '手持跟拍，轻微晃动' },
+  { label: '航拍', text: '航拍俯瞰视角' },
+]
+
 /** 模型选择器。 */
 export interface ModelSelectorProps {
   /** 当前页签类型，决定标题文案与联动行为。 */
@@ -126,7 +140,7 @@ export function SizeSelector(props: SizeSelectorProps): unknown {
   )
 }
 
-/** 视频生成模式 + 首尾帧 + 分辨率 / 宽高比 / 时长。 */
+/** 视频生成模式 + 首尾帧 + 分辨率 / 宽高比 / 时长 / 运镜。 */
 export interface VideoModeSelectorProps {
   mode: VideoMode
   onModeChange: (mode: VideoMode) => void
@@ -139,6 +153,10 @@ export interface VideoModeSelectorProps {
   onAspectRatioChange: (value: string) => void
   duration: string
   onDurationChange: (value: string) => void
+  /** 非空 = 提交前校验没过（如首尾帧模式缺首帧），就地展示原因。 */
+  blockReason?: string
+  /** 运镜 chip：把一句镜头描述追加到提示词（调用方负责拼接与去重）。 */
+  onAppendPrompt?: (text: string) => void
 }
 
 /** 三个小下拉统一的标签样式（原先内联重复了三次）。 */
@@ -152,7 +170,7 @@ export function VideoModeSelector(props: VideoModeSelectorProps): unknown {
   const {
     mode, onModeChange, firstFrame, lastFrame, onUploadFrame,
     resolution, onResolutionChange, aspectRatio, onAspectRatioChange,
-    duration, onDurationChange,
+    duration, onDurationChange, blockReason, onAppendPrompt,
   } = props
 
   return createElement('div', { className: 'agnes-section' },
@@ -184,41 +202,63 @@ export function VideoModeSelector(props: VideoModeSelectorProps): unknown {
           : '尾帧（可选）',
       ),
     ) : null,
-    createElement('div', { className: 'agnes-input-row', style: { marginTop: '8px' } },
-      createElement('div', null,
-        createElement('div', { style: FIELD_LABEL_STYLE }, '分辨率'),
-        createElement('select', {
-          className: 'agnes-select',
-          value: resolution,
-          onChange: (e: Event) => onResolutionChange((e.target as HTMLSelectElement).value),
-        },
-          ...VIDEO_RESOLUTIONS.map(r =>
-            createElement('option', { key: r, value: r }, r),
-          ),
+    // 提交前校验（T2）：缺首帧就在这里说清楚，生成按钮同时被禁用
+    blockReason ? createElement('div', { className: 'agnes-seed-warn' }, blockReason) : null,
+
+    createElement('div', { style: { marginTop: '8px' } },
+      createElement('div', { style: FIELD_LABEL_STYLE }, '分辨率'),
+      createElement('select', {
+        className: 'agnes-select',
+        value: resolution,
+        onChange: (e: Event) => onResolutionChange((e.target as HTMLSelectElement).value),
+      },
+        ...VIDEO_RESOLUTIONS.map(r =>
+          createElement('option', { key: r, value: r }, r),
         ),
       ),
-      createElement('div', null,
-        createElement('div', { style: FIELD_LABEL_STYLE }, '宽高比'),
-        createElement('select', {
-          className: 'agnes-select',
-          value: aspectRatio,
-          onChange: (e: Event) => onAspectRatioChange((e.target as HTMLSelectElement).value),
-        },
-          ...VIDEO_ASPECT_RATIOS.map(r =>
-            createElement('option', { key: r, value: r }, r),
-          ),
+    ),
+    /*
+     * 宽高比 / 时长从下拉改成 chips 行（T5）。
+     *
+     * 选值一共就 5 个和 7 个，藏在下拉里每改一次都要点两下；chips 一行铺开，
+     * 当前值一眼可见。状态仍然直连 videoAspectRatio / videoDuration，
+     * 数据结构没动。
+     */
+    createElement('div', { style: { marginTop: '8px' } },
+      createElement('div', { style: FIELD_LABEL_STYLE }, '宽高比'),
+      createElement('div', { className: 'agnes-ratio-grid' },
+        ...VIDEO_ASPECT_RATIOS.map(r =>
+          createElement('button', {
+            key: r,
+            className: `agnes-ratio-btn ${aspectRatio === r ? 'active' : ''}`,
+            onClick: () => onAspectRatioChange(r),
+          }, r),
         ),
       ),
     ),
     createElement('div', { style: { marginTop: '8px' } },
       createElement('div', { style: FIELD_LABEL_STYLE }, '时长 (秒)'),
-      createElement('select', {
-        className: 'agnes-select',
-        value: duration,
-        onChange: (e: Event) => onDurationChange((e.target as HTMLSelectElement).value),
-      },
+      createElement('div', { className: 'agnes-ratio-grid' },
         ...VIDEO_DURATIONS.map(d =>
-          createElement('option', { key: d, value: d }, `${d} 秒`),
+          createElement('button', {
+            key: d,
+            className: `agnes-ratio-btn ${duration === d ? 'active' : ''}`,
+            onClick: () => onDurationChange(d),
+          }, `${d}s`),
+        ),
+      ),
+    ),
+    // 运镜 chips（T5）：点一下把这句追加进提示词，不覆盖用户已经写好的正文
+    createElement('div', { style: { marginTop: '8px' } },
+      createElement('div', { style: FIELD_LABEL_STYLE }, '运镜（点一下追加到提示词）'),
+      createElement('div', { className: 'agnes-ratio-grid' },
+        ...CAMERA_CHIPS.map(c =>
+          createElement('button', {
+            key: c.label,
+            className: 'agnes-ratio-btn agnes-camera-chip',
+            title: `追加：${c.text}`,
+            onClick: () => { onAppendPrompt?.(c.text) },
+          }, c.label),
         ),
       ),
     ),

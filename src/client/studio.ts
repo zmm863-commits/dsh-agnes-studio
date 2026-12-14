@@ -93,6 +93,14 @@ export interface ImageGenRequest {
   images?: string[]    // reference images for img2img
   negative_prompt?: string
   seed?: number
+  /**
+   * 取消用的中断信号（1.1.8 生成队列）。
+   *
+   * 图片是一次同步出结果的请求，用户点「取消」时真正能做的只有**断掉到宿主
+   * 代理的这次 fetch**；视频不同 —— 任务提交后在平台侧跑，撤销不了，只能停止
+   * 等待（见 panel 的诚实话术）。两者语义不同，别互相套用。
+   */
+  signal?: AbortSignal
 }
 
 /** Video generation request — supports multiple vendors and modes. */
@@ -181,7 +189,7 @@ export function removeCustomModel(modelId: string): void {
 // ─── API Functions ──────────────────────────────────────────────────────────
 
 /** Generate image through Host proxy — supports multiple vendors. */
-export async function generateImage(req: ImageGenRequest): Promise<{ url: string }> {
+export async function generateImage(req: ImageGenRequest, signal?: AbortSignal): Promise<{ url: string }> {
   const model = req.model || 'agnes-image-2.5-flash'
 
   const params: Record<string, unknown> = {
@@ -206,7 +214,7 @@ export async function generateImage(req: ImageGenRequest): Promise<{ url: string
     params.seed = req.seed
   }
 
-  const resp = await callHostProxy('/v1/images/generations', params)
+  const resp = await callHostProxy('/v1/images/generations', params, 'POST', signal ?? req.signal)
   const data = resp.data as Array<{ url?: string; b64_json?: string }>
   if (data && data[0] && data[0].url) {
     return { url: data[0].url }
@@ -399,12 +407,22 @@ export async function fetchModels(): Promise<{
 
 // ─── Host Proxy ─────────────────────────────────────────────────────────────
 
-/** Call the Host proxy endpoint. */
-async function callHostProxy(endpoint: string, params?: unknown, method: 'POST' | 'GET' = 'POST'): Promise<Record<string, unknown>> {
+/**
+ * Call the Host proxy endpoint.
+ * @param signal - 可选中断信号：取消图片任务时由队列传入，直接断掉这次 fetch。
+ */
+async function callHostProxy(
+  endpoint: string,
+  params?: unknown,
+  method: 'POST' | 'GET' = 'POST',
+  signal?: AbortSignal,
+): Promise<Record<string, unknown>> {
   const resp = await fetch('/agnes-studio/api/proxy', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ endpoint, params, method }),
+    // abort 时 fetch 会以 AbortError 拒绝；调用方（队列执行器）据此落 canceled
+    signal,
   })
 
   if (!resp.ok) {
@@ -802,6 +820,122 @@ export function clampSeed(model: string, seed: number): number | null {
   const { min, max } = seedRangeFor(model)
   const value = Math.trunc(seed)
   return value >= min && value <= max ? value : null
+}
+
+// ─── 提示词预设（1.1.8 · T2）────────────────────────────────────────────────
+
+/**
+ * 一个命名预设：把「模型 + 尺寸 + 比例 + 模式 + 时长」打包成一键回填。
+ *
+ * 为什么不存提示词正文、更不存参考图：
+ *  - 预设解决的是「那套参数叫什么」，提示词有自己的历史（agnes-studio-prompts）；
+ *  - 参考图多半是 dataURL，存进来直接撑爆配额（同 GenHistoryItem 的取舍）。
+ */
+export interface StudioPreset {
+  id: string
+  name: string
+  /** 生图预设与生视频预设分属两个页签，互不混用。 */
+  kind: 'image' | 'video'
+  model?: string
+  /** 图片：像素尺寸；视频：分辨率档位（720P / 1080P）。 */
+  size?: string
+  ratio?: string
+  /** 仅视频：生成模式（text / keyframe / reference）。 */
+  mode?: string
+  /** 仅视频：时长（秒）。 */
+  seconds?: string
+  /** 内置预设的标记只用于说明来源；删掉之后不会被重新种回来。 */
+  builtIn?: boolean
+}
+
+const PRESETS_KEY = 'agnes-studio-presets'
+
+/**
+ * 内置起点（4 个）。
+ *
+ * 对应最常被问到的四种开场：竖屏封面、常规横屏短片、拿现成图改图、
+ * 首尾帧控制节奏。它们只是**第一次打开时写进去的种子数据** —— 用户删掉就
+ * 没了，不会每次开面板又长回来（那会让人以为删除功能是坏的）。
+ */
+export const BUILT_IN_PRESETS: StudioPreset[] = [
+  { id: 'bi-cover-v', name: '竖屏封面', kind: 'image', model: 'agnes-image-2.5-flash', size: '768x1024', ratio: '9:16', builtIn: true },
+  { id: 'bi-ref-edit', name: '参考图改图', kind: 'image', model: 'agnes-image-2.5-flash', size: '1024x1024', ratio: '1:1', builtIn: true },
+  { id: 'bi-169-5s', name: '16:9 · 5s', kind: 'video', model: 'agnes-video-2.5-flash', size: '720P', ratio: '16:9', mode: 'text', seconds: '5', builtIn: true },
+  { id: 'bi-kf-10s', name: '首尾帧 10s', kind: 'video', model: 'agnes-video-2.5-flash', size: '720P', ratio: '16:9', mode: 'keyframe', seconds: '10', builtIn: true },
+]
+
+/**
+ * 读取预设（首次读不到 key 时写入内置起点）。
+ *
+ * 旧数据兼容：key 不存在 → 种一次；key 存在（哪怕是 `[]`，即用户全删了）→
+ * 原样返回，绝不把内置预设又塞回去。
+ * @returns 预设列表；不可用时返回内置的副本。
+ */
+export function listPresets(): StudioPreset[] {
+  try {
+    const raw = localStorage?.getItem(PRESETS_KEY)
+    if (raw === null || raw === undefined) {
+      localStorage?.setItem(PRESETS_KEY, JSON.stringify(BUILT_IN_PRESETS))
+      return BUILT_IN_PRESETS.map(p => ({ ...p }))
+    }
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .filter((p): p is StudioPreset => p !== null && typeof p === 'object'
+        && typeof (p as StudioPreset).id === 'string'
+        && typeof (p as StudioPreset).name === 'string'
+        && ((p as StudioPreset).kind === 'image' || (p as StudioPreset).kind === 'video'))
+  } catch {
+    return BUILT_IN_PRESETS.map(p => ({ ...p }))
+  }
+}
+
+/** 追加一个预设（同名覆盖，避免连点「存为预设」攒一堆重名）。 */
+export function pushPreset(preset: Omit<StudioPreset, 'id'> & { id?: string }): StudioPreset[] {
+  const list = listPresets()
+  const id = preset.id ?? `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+  const next: StudioPreset = { ...preset, id, builtIn: false } as StudioPreset
+  const merged = [next, ...list.filter(p => p.name !== preset.name || p.kind !== preset.kind)]
+  try { localStorage?.setItem(PRESETS_KEY, JSON.stringify(merged)) } catch { /* ignore */ }
+  return merged
+}
+
+/** 删除一个预设（内置的也允许删，且删了不再回来）。 */
+export function removePreset(id: string): StudioPreset[] {
+  const next = listPresets().filter(p => p.id !== id)
+  try { localStorage?.setItem(PRESETS_KEY, JSON.stringify(next)) } catch { /* ignore */ }
+  return next
+}
+
+// ─── 面板打开耗时（1.1.8 · T3）───────────────────────────────────────────────
+
+const OPEN_TIMES_KEY = 'agnes-studio-open-times'
+/** 只留最近 10 次：再多没有对照价值，还占地方。 */
+const OPEN_TIMES_MAX = 10
+
+/**
+ * 记一次「面板打开 → 首帧」耗时。
+ * @param ms - 毫秒。
+ * @returns 更新后的列表（最多 10 条）。
+ */
+export function pushOpenTime(ms: number): number[] {
+  if (!Number.isFinite(ms) || ms < 0) return listOpenTimes()
+  const next = [Math.round(ms), ...listOpenTimes()].slice(0, OPEN_TIMES_MAX)
+  try { localStorage?.setItem(OPEN_TIMES_KEY, JSON.stringify(next)) } catch { /* ignore */ }
+  return next
+}
+
+/**
+ * 读取最近若干次打开耗时（最新在前）。
+ * @returns 毫秒列表；不可用时为空数组。
+ */
+export function listOpenTimes(): number[] {
+  try {
+    const raw = localStorage?.getItem(OPEN_TIMES_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as unknown
+    return Array.isArray(parsed) ? parsed.filter((n): n is number => typeof n === 'number' && Number.isFinite(n)).slice(0, OPEN_TIMES_MAX) : []
+  } catch { return [] }
 }
 
 // ─── Version ───────────────────────────────────────────────────────────────

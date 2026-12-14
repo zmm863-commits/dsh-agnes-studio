@@ -29,6 +29,28 @@ export interface DramaTask {
   shot_duration: number;
   /** 视频单价（元/秒），只用于估算成本；0 表示不估算。 */
   cost_per_second?: number;
+
+  // ── 绑定的创作项目 ──
+  project_root?: string;
+  project_dir?: string;
+  /** `short-drama.json#/format.aspect_ratio`（真实项目是 9:16）。 */
+  aspect_ratio?: string;
+  storyboard_notes?: string[];
+  /** 《视频提示词.md》尾号 → 可复制正文。 */
+  motion_prompts?: Record<string, string>;
+
+  // ── 项目设置 ──
+  voice_map?: Record<string, string>;
+  bgm_file?: string;
+  bgm_volume?: number;
+  global_seed?: number;
+
+  /**
+   * 连续性锁未命中的镜头（由状态接口带上）。
+   * 没有此项 = 没绑定项目或全部命中。
+   */
+  lock_misses?: Array<{ shot_index: number; lock_ids: string[]; faces: string[] }>;
+
   // 时间戳
   created_at: number;
   updated_at: number;
@@ -60,6 +82,33 @@ export interface DramaShot {
   dialogue?: string;
   prompt_en: string;
   transition: { type: string; description: string };
+
+  // ── 绑定项目后由《分镜.md》解析（未绑定时为空）──
+  shot_id?: string;
+  source_scene?: string;
+  duration_sec?: number;
+  start_state?: string;
+  end_state?: string;
+  keyframe_prompt?: string;
+  visual_refs?: string[];
+  /** 分镜块里没解析的字段原样留档，绝不丢创作者写下的内容。 */
+  raw?: Record<string, string>;
+
+  // ── 首尾帧接力 ──
+  first_frame?: string;
+  last_frame?: string;
+
+  // ── 配音 ──
+  dialogue_speaker?: string;
+  voice_id?: string;
+  audio_file?: string;
+
+  /** 每镜种子覆盖；没有就用任务的 global_seed。 */
+  seed?: number;
+
+  // ── 连续性锁 ──
+  lock_faces?: string[];
+  lock_ids?: string[];
 }
 
 /** 素材 */
@@ -70,7 +119,12 @@ export interface DramaAsset {
   prompt_en?: string;
   img_prompt?: string;
   image_url?: string;
+  local_file?: string;
   status: 'pending' | 'generating' | 'done' | 'error';
+  /** 生成失败原因（界面上要显示，不能只剩一个「失败」徽标）。 */
+  error?: string;
+  /** 创作者点过「通过」的资产图才会作为参考图送进视频生成。 */
+  approved?: boolean;
 }
 
 /** 制片审核结论（与生成状态正交：生成成功 ≠ 可进成片）。 */
@@ -90,9 +144,21 @@ export interface VideoVersion {
   file: string;
   prompt: string;
   mode: 'text' | 'image';
+  /** 实际提交的请求模式（text / keyframe / reference）；与 mode 是两回事。 */
+  req_mode?: 'text' | 'keyframe' | 'reference';
   model: string;
   seed?: number;
   refs?: string[];
+  /**
+   * 远端生成任务 id。重启后按它取回，**不重新提交** —— 重新提交就是二次扣费。
+   */
+  remote_job_id?: string;
+  /** 提交时 prompt 里包含的连续性锁面。 */
+  lock_faces?: string[];
+  /** 进程中断留下的残局，可按 remote_job_id 取回。 */
+  interrupted?: boolean;
+  /** 跳过锁校验强制生成的原因。 */
+  force_reason?: string;
   started_at: number;
   finished_at: number;
   /** 成片时长（秒）；失败版本为 0。 */
@@ -105,6 +171,8 @@ export interface VideoVersion {
 /** 视频结果 */
 export interface VideoResult {
   shot_index: number;
+  /** 绑定项目后的镜头 ID；老任务只有 shot_index。 */
+  shot_id?: string;
   status: 'pending' | 'generating' | 'completed' | 'failed';
   video_url?: string;
   error?: string;
@@ -151,6 +219,8 @@ export interface DramaPreflightReport {
   subtitle_count: number;
   ok: boolean;
   messages: string[];
+  /** 连续性锁未命中的镜头（合成前必须看见，不静默）。 */
+  lock_misses: Array<{ shot_index: number; lock_ids: string[]; faces: string[] }>;
 }
 
 /** 审核汇总 */
@@ -251,6 +321,9 @@ export async function confirmDrama(
     shot_index?: number;
     /** 视频单价（元/秒），只用于估算成本。 */
     cost_per_second?: number;
+    /** 锁未命中时强制生成（必须带 force_reason，宿主会校验）。 */
+    force?: boolean;
+    force_reason?: string;
   },
 ): Promise<void> {
   await fetch(`${API_BASE}/drama/${dramaId}/confirm`, {
@@ -271,12 +344,17 @@ export type VideoScope = 'missing' | 'failed' | 'rework' | 'all';
  */
 export async function generateAllShotVideos(
   dramaId: string,
-  opts: { scope?: VideoScope; cost_per_second?: number } = {},
+  opts: { scope?: VideoScope; cost_per_second?: number; force?: boolean; force_reason?: string } = {},
 ): Promise<{ queued: number; scope?: VideoScope; shots?: number[]; message?: string }> {
   const resp = await fetch(`${API_BASE}/drama/${dramaId}/videos`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ scope: opts.scope || 'missing', cost_per_second: opts.cost_per_second }),
+    body: JSON.stringify({
+      scope: opts.scope || 'missing',
+      cost_per_second: opts.cost_per_second,
+      force: opts.force === true,
+      force_reason: opts.force_reason,
+    }),
   })
   const data = await resp.json().catch(() => ({}))
   if (!resp.ok || data?.error) throw new Error(data?.error || `启动失败（HTTP ${resp.status}）`)
@@ -336,6 +414,10 @@ export interface MergeResult {
   duration?: number;
   shots?: number;
   mode?: string;
+  /** 实际混进成片的配音镜数。 */
+  voiced?: number;
+  /** 配音混入失败时的说明（画面仍会正常交付）。 */
+  voice_warning?: string | null;
   error?: string;
   blocked?: boolean;
   report?: DramaPreflightReport;
@@ -376,6 +458,195 @@ export async function regenerateDrama(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
+}
+
+// ─── 项目绑定 / 首尾帧 / 资产图 / 配音 ──────────────────────────────────────
+
+/** 一个可绑定的短剧项目目录。 */
+export interface DramaProjectCandidate {
+  root: string;
+  dir: string;
+  name: string;
+  has_storyboard: boolean;
+  has_config: boolean;
+  aspect_ratio?: string;
+}
+
+/** 列出工作区白名单内、含《分镜.md》或 short-drama.json 的目录。 */
+export async function listDramaProjects(): Promise<DramaProjectCandidate[]> {
+  try {
+    const resp = await fetch(`${API_BASE}/drama/projects`);
+    if (!resp.ok) return [];
+    const data = (await resp.json()) as { projects?: DramaProjectCandidate[] };
+    return Array.isArray(data.projects) ? data.projects : [];
+  } catch {
+    // 列不出来不该让整个面板报错：界面上显示「没找到项目」即可
+    return [];
+  }
+}
+
+/** 绑定结果。`error` 时宿主不会改动任务。 */
+export interface BindProjectResult {
+  ok: boolean;
+  shots?: number;
+  aspect_ratio?: string | null;
+  locks?: number;
+  motion_prompts?: number;
+  notes?: string[];
+  warnings?: string[];
+  error?: string;
+}
+
+/** 绑定创作项目：把《分镜.md》等文档解析进任务，之后提示词以文档为准。 */
+export async function bindDramaProject(
+  dramaId: string,
+  root: string,
+  dir: string,
+): Promise<BindProjectResult> {
+  const resp = await fetch(`${API_BASE}/drama/bind`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ drama_id: dramaId, root, dir }),
+  });
+  const data = (await resp.json().catch(() => ({}))) as BindProjectResult;
+  if (!resp.ok || data.error) {
+    return { ok: false, error: data.error || `绑定失败（HTTP ${resp.status}）` };
+  }
+  return { ...data, ok: true };
+}
+
+/** 从某个视频抽一帧接到本镜首/尾帧上。 */
+export async function extractShotFrame(
+  dramaId: string,
+  payload: { shot_index: number; at: 'first' | 'last'; from_shot_index?: number },
+): Promise<{ ok: boolean; file?: string; from_version?: string; error?: string }> {
+  const resp = await fetch(`${API_BASE}/drama/${dramaId}/frame`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = (await resp.json().catch(() => ({}))) as { ok?: boolean; file?: string; from_version?: string; error?: string };
+  if (!resp.ok || data.error) return { ok: false, error: data.error || `抽帧失败（HTTP ${resp.status}）` };
+  return { ok: true, file: data.file, from_version: data.from_version };
+}
+
+/** 素材图动作。`read` 返回 data URL（素材在 assets/ 子目录，媒体路由只放行 basename）。 */
+export async function assetAction(
+  dramaId: string,
+  payload: {
+    action: 'generate' | 'read' | 'approve' | 'unapprove';
+    asset_index: number;
+    prompt?: string;
+    model?: string;
+    size?: string;
+  },
+): Promise<{ ok: boolean; data_url?: string; local_file?: string; approved?: boolean; error?: string }> {
+  const resp = await fetch(`${API_BASE}/drama/${dramaId}/asset`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = (await resp.json().catch(() => ({}))) as {
+    ok?: boolean; data_url?: string; local_file?: string; approved?: boolean; error?: string;
+  };
+  if (!resp.ok || data.error) return { ok: false, error: data.error || `操作失败（HTTP ${resp.status}）` };
+  return { ok: true, ...data };
+}
+
+/** 配音动作。 */
+export async function voiceAction(
+  dramaId: string,
+  payload: {
+    action: 'settings' | 'synthesize' | 'synthesize_all' | 'reset';
+    shot_index?: number;
+    voice_map?: Record<string, string>;
+    bgm_file?: string;
+    bgm_volume?: number;
+    global_seed?: number;
+    retry_failed?: boolean;
+  },
+): Promise<{ ok: boolean; queued?: number; error?: string; [k: string]: unknown }> {
+  const resp = await fetch(`${API_BASE}/drama/${dramaId}/voice`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+  if (!resp.ok || data.error) return { ok: false, error: data.error || `操作失败（HTTP ${resp.status}）` };
+  return { ok: true, ...data };
+}
+
+/** 逐镜设置（只允许种子与说话人，宿主侧有白名单校验）。 */
+export async function updateShotSettings(
+  dramaId: string,
+  payload: { shot_index: number; seed?: number | null; dialogue_speaker?: string },
+): Promise<{ ok: boolean; error?: string }> {
+  const resp = await fetch(`${API_BASE}/drama/${dramaId}/shot`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+  if (!resp.ok || data.error) return { ok: false, error: data.error || `更新失败（HTTP ${resp.status}）` };
+  return { ok: true };
+}
+
+/**
+ * 单镜生成：与 `confirmDrama` 的区别是**会把宿主的拒绝带回来**。
+ *
+ * 锁未命中时宿主返回 409 + 可读原因；`confirmDrama` 吞掉状态码，界面上就会
+ * 「点了没反应」，而那正是这个功能最不能出的故障。
+ */
+export async function confirmVideoShot(
+  dramaId: string,
+  payload: {
+    shot_index: number;
+    cost_per_second?: number;
+    force?: boolean;
+    force_reason?: string;
+  },
+): Promise<{ ok: boolean; error?: string; lock_misses?: string[] }> {
+  const resp = await fetch(`${API_BASE}/drama/${dramaId}/confirm`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ field: 'video', action: 'start', ...payload }),
+  });
+  const data = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string; lock_misses?: string[] };
+  if (!resp.ok || data.error) {
+    return { ok: false, error: data.error || `生成失败（HTTP ${resp.status}）`, lock_misses: data.lock_misses };
+  }
+  return { ok: true };
+}
+
+/**
+ * 按「视觉依据 / 图片提示词项」算出这一镜命中的**已通过**资产名。
+ *
+ * 与宿主端 `matchedAssetsForShot` 同口径：两边对不上时，界面挂着参考图、
+ * 实际提交却没有，是最难查的一类问题。
+ */
+export function matchedAssetNames(task: DramaTask, shot: DramaShot | undefined): string[] {
+  if (!shot) return [];
+  const assets = task.assets || [];
+  const names = new Set<string>();
+  for (const ref of shot.visual_refs || []) {
+    const m = /「([^」]+)」/.exec(ref);
+    if (m && m[1].trim().length >= 2) names.add(m[1].trim());
+  }
+  const imgSection = String(shot.raw?.['图片提示词项'] || '');
+  for (const m of imgSection.matchAll(/《([^》]+)》/g)) {
+    const name = m[1].trim();
+    if (name.length >= 2) names.add(name);
+  }
+  if (names.size === 0) return [];
+  return assets
+    .filter((a) => {
+      if (!a.approved || a.status !== 'done') return false;
+      const mine = String(a.name || '').trim();
+      if (mine.length < 2) return false;
+      for (const n of names) if (n === mine || n.includes(mine) || mine.includes(n)) return true;
+      return false;
+    })
+    .map((a) => a.name);
 }
 
 /** 轮询短剧状态（自动间隔） */

@@ -11,7 +11,7 @@
  */
 import { iconSvg } from './icons.ts'
 import { createElement, useState } from './react-shim.ts'
-import { TEXT_MODEL_OPTIONS, type GenHistoryItem, type KeyStatus, type PromptHistoryItem, type SeedMode, type StudioProject } from './studio.ts'
+import { TEXT_MODEL_OPTIONS, type GenHistoryItem, type KeyStatus, type PromptHistoryItem, type SeedMode, type StudioPreset, type StudioProject } from './studio.ts'
 import { DramaPanel } from './drama-panel.tsx'
 import { BatchSelector, ModelSelector, SeedSelector, SizeSelector, VideoModeSelector, type VideoMode } from './selector-sections.tsx'
 
@@ -51,6 +51,23 @@ export interface ImageVideoWorkspaceProps {
   onGenerateVideo: () => void
   onBatchGenerate: () => void
   onDownload: (url: string, filename: string) => void
+  /**
+   * 视频结果 →「以此帧续接下一段」（T5）。
+   * MVP 直接把视频地址当新任务的首帧；真抽帧需宿主 ffmpeg。
+   */
+  onContinueVideo: (url: string) => void
+
+  // ── 提交前校验 / 预设（T2）──────────────────────────────────────────────
+  /**
+   * 非空 = 有原因不能提交（如首尾帧模式缺首帧）。
+   * 界面要把它写在控件旁边，而不是等失败了让用户从错误里猜。
+   */
+  blockReason: string
+  /** 命名预设列表（模型 + 尺寸 + 比例 + 模式 + 时长）。 */
+  presets: StudioPreset[]
+  onApplyPreset: (p: StudioPreset) => void
+  onSavePreset: (name: string) => void
+  onDeletePreset: (id: string) => void
 
   // ── 项目 / 场景 ───────────────────────────────────────────────────────
   project: StudioProject | null
@@ -92,6 +109,12 @@ export interface ImageVideoWorkspaceProps {
   paramsOpen: boolean
   /** 切换参数栏展开状态。 */
   onToggleParams: () => void
+  /**
+   * 本页是否只是「挂载着但被隐藏」（T3 懒挂载）。
+   * 隐藏靠根节点内联 display:none —— 外面不再套一层 div，否则会破坏
+   * `.agnes-main > .agnes-body` 的布局约定。
+   */
+  inactive: boolean
   /** 停止等待当前生成（不撤销平台侧任务）。 */
   onCancel: () => void
   /** 中性提示（非错误）。 */
@@ -230,6 +253,17 @@ function historySummary(item: GenHistoryItem): string {
   return parts.join(' · ')
 }
 
+/** 预设的一句话参数摘要（悬停提示用，让用户点之前知道会改什么）。 */
+function presetSummary(p: StudioPreset): string {
+  const parts: string[] = []
+  if (p.model) parts.push(p.model)
+  if (p.size) parts.push(String(p.size).replace('x', '×'))
+  if (p.ratio) parts.push(p.ratio)
+  if (p.mode && p.mode !== 'text') parts.push(p.mode === 'keyframe' ? '首尾帧' : '参考图')
+  if (p.seconds) parts.push(`${p.seconds}s`)
+  return parts.join(' · ')
+}
+
 /**
  * 生图 / 生视频工作区。
  * @param props - 数据与回调。
@@ -246,7 +280,9 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
     videoResolution, onVideoResolutionChange, videoAspectRatio, onVideoAspectRatioChange,
     videoDuration, onVideoDurationChange,
     refImages, onRefImagesChange, keyStatus,
-    paramsOpen, onToggleParams, onCancel, notice, history, onShowHistory,
+    paramsOpen, onToggleParams, inactive, onCancel, notice, history, onShowHistory,
+    blockReason, presets, onApplyPreset, onSavePreset, onDeletePreset,
+    onContinueVideo,
     seedMode, onSeedModeChange, seed, onSeedChange, lastSeed,
     batch, onBatchChange, batchResults, selectedBatchIndex, onSelectBatchResult,
     promptHistory, onUsePrompt, onStarPrompt,
@@ -265,19 +301,46 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
   const [openHistoryId, setOpenHistoryId] = useState<string | null>(null)
   /** 对比滑杆位置：0 表示全是左边那张，100 表示全是右边。 */
   const [compareSplit, setCompareSplit] = useState(50)
+  /** 「存为预设」的内联输入态（面板是浮层，能不弹模态就不弹）。 */
+  const [presetDraftOpen, setPresetDraftOpen] = useState(false)
+  const [presetDraft, setPresetDraft] = useState('')
+  /**
+   * 短剧页是否已经激活过（T3）。
+   *
+   * 它是工作区里的一个**互斥预览分支**，不这么记的话每次切走都会卸载，
+   * 任务列表、当前步骤与轮询全部重来。激活一次之后就一直挂着，切走只隐藏。
+   */
+  const [dramaMounted, setDramaMounted] = useState(tab === 'storyboard')
+  if (tab === 'storyboard' && !dramaMounted) setDramaMounted(true)
 
   const isMedia = tab === 'image' || tab === 'video'
   /** 模型 id → 显示名（原 panel 内的 getModelDisplayName，逻辑仅此一行）。 */
   const modelName = (id: string, models: Record<string, string>): string => models[id] || id
   const currentScene = project?.scenes[selectedScene]
+  /** 只显示当前页签那一类预设：生图页不会想看到视频的时长参数。 */
+  const visiblePresets = presets.filter((p: StudioPreset) => p.kind === (tab === 'video' ? 'video' : 'image'))
 
-  return createElement('div', { className: 'agnes-body' },
+  return createElement('div', {
+    className: 'agnes-body',
+    // T3 懒挂载：切走后本页仍挂着，只把根节点藏起来（内联样式压过 .agnes-body 的 display:flex）
+    style: inactive ? { display: 'none' } : undefined,
+  },
     createElement('div', { className: 'agnes-center' },
       createElement('div', { className: 'agnes-preview-area', style: tab === 'storyboard' ? { alignItems: 'stretch', justifyContent: 'stretch' } : undefined },
-        tab === 'storyboard'
-          ? createElement(DramaPanel, { textModels: TEXT_MODEL_OPTIONS, imageModels, videoModels })
+        // 短剧页常驻（T3）：切走只隐藏，组件内部状态与轮询都留着
+        dramaMounted
+          ? createElement('div', {
+              className: 'agnes-drama-slot',
+              style: tab === 'storyboard'
+                ? { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }
+                : { display: 'none' },
+            },
+              createElement(DramaPanel, { textModels: TEXT_MODEL_OPTIONS, imageModels, videoModels }),
+            )
+          : null,
+        tab === 'storyboard' ? null : (
           // ── 对比模式：两张叠放，滑杆擦除左边那张 ──
-          : compare !== null
+          compare !== null
             ? createElement('div', { className: 'agnes-compare' },
                 createElement('img', { src: compare[1], alt: 'B', className: 'agnes-compare-img' }),
                 // A 叠在 B 上方，用 clip-path 裁掉右侧。不能用「外层定宽 + overflow:hidden」：
@@ -375,6 +438,12 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
                     className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
                     onClick: () => { navigator.clipboard?.writeText(result.url) },
                   }, '复制链接'),
+                  // 视频 →「末帧续接下一段」（T5）：把这一段当新任务的首帧
+                  result.type === 'video' ? createElement('button', {
+                    className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
+                    title: '把这一段设为下一段的首帧（当前直接用视频地址当帧源，真·抽帧需宿主 ffmpeg 配合）',
+                    onClick: () => onContinueVideo(result.url),
+                  }, '↻ 以此帧续接下一段') : null,
                   // 只有图片能当参考图；视频结果是任务产物，不能回灌进 images 参数
                   result.type === 'image' ? createElement('button', {
                     className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
@@ -416,7 +485,8 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
                     tab === 'video' ? '在右侧输入提示词，选择模型和模式，描述想要的视频内容' :
                     '在「短剧」标签页中开始创作',
                   ),
-                ),
+                )
+        ),
       ),
 
       // 展示区底部：次要动作与状态（生成与参数开关在 dock 上）
@@ -536,6 +606,59 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
       ? createElement('div', { className: 'agnes-right' },
           createElement('div', { className: 'agnes-right-scroll' },
 
+        /*
+         * 预设行（T2）：参数栏最上面一排 chip。
+         *
+         * 复用提示词历史的 chip 样式（同一排视觉语言，也少一套 CSS）；
+         * 「存为预设」就地展开一个输入框而不是弹模态 —— 浮层面板里多一层
+         * 模态只会挡住参数区。
+         */
+        isMedia ? createElement('div', { className: 'agnes-prompt-history agnes-preset-row' },
+          createElement('span', { className: 'agnes-hint', style: { marginTop: 0 } }, '预设：'),
+          ...visiblePresets.map((p: StudioPreset) =>
+            createElement('span', { key: p.id, className: 'agnes-prompt-chip' },
+              createElement('button', {
+                className: 'agnes-prompt-chip-main',
+                title: presetSummary(p),
+                onClick: () => { onApplyPreset(p) },
+              }, p.name),
+              createElement('button', {
+                className: 'agnes-prompt-chip-star',
+                title: `删除预设「${p.name}」（内置的也能删，删了不再回来）`,
+                onClick: () => { onDeletePreset(p.id) },
+              }, '✕'),
+            ),
+          ),
+          presetDraftOpen
+            ? createElement('span', { className: 'agnes-preset-save' },
+                createElement('input', {
+                  className: 'agnes-seed-input',
+                  value: presetDraft,
+                  placeholder: '预设名',
+                  'aria-label': '预设名',
+                  autoFocus: true,
+                  onChange: (e: Event) => setPresetDraft((e.target as HTMLInputElement).value),
+                  onKeyDown: (e: KeyboardEvent) => {
+                    if (e.key === 'Enter') { onSavePreset(presetDraft); setPresetDraft(''); setPresetDraftOpen(false) }
+                    if (e.key === 'Escape') { setPresetDraft(''); setPresetDraftOpen(false) }
+                  },
+                }),
+                createElement('button', {
+                  className: 'agnes-btn agnes-btn-sm agnes-btn-primary',
+                  onClick: () => { onSavePreset(presetDraft); setPresetDraft(''); setPresetDraftOpen(false) },
+                }, '存'),
+                createElement('button', {
+                  className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+                  onClick: () => { setPresetDraft(''); setPresetDraftOpen(false) },
+                }, '×'),
+              )
+            : createElement('button', {
+                className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+                title: '把当前的模型 / 尺寸 / 比例（视频还含模式与时长）存成一个名字',
+                onClick: () => { setPresetDraftOpen(true); setPresetDraft('') },
+              }, '＋ 存为预设'),
+        ) : null,
+
         isMedia ? createElement('div', { className: 'agnes-section' },
           createElement('div', { className: 'agnes-section-title' }, '提示词'),
           createElement('textarea', {
@@ -642,6 +765,13 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
           onAspectRatioChange: onVideoAspectRatioChange,
           duration: videoDuration,
           onDurationChange: onVideoDurationChange,
+          blockReason,
+          // 运镜：追加而不是替换，且同一句只加一次（连点不会堆一排重复描述）
+          onAppendPrompt: (text: string) => {
+            if (prompt.includes(text)) return
+            const base = prompt.trim()
+            onPromptChange(base ? `${base}，${text}` : text)
+          },
         }) : null,
         isMedia ? createElement('div', { className: 'agnes-divider' }) : null,
 

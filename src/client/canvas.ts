@@ -27,6 +27,13 @@ export interface CanvasEdge {
   to: string         // 目标节点
 }
 
+/**
+ * 画布文档 —— **只装画布自己的状态**（节点、连线、视口）。
+ *
+ * 1.1.8 加的「选中节点 → 下一步」操作条、放大查看、费用确认，都是纯 UI 瞬时态：
+ * 它们**刻意不进这个文档**，否则每次选中节点都会触发自动保存（防抖 400ms），
+ * 把 localStorage 里那份画布写得莫名其妙。真正要持久化的仍然只有 doc。
+ */
 export interface CanvasDoc {
   version: 1
   nodes: CanvasNode[]

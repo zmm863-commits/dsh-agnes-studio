@@ -13,13 +13,14 @@
 import { createElement } from './react-shim.ts'
 import { iconSvg } from './icons.ts'
 import {
-  type DramaTask, type DramaPreflightReport, type ReworkReason,
+  type DramaTask, type DramaPreflightReport, type ReworkReason, type DramaProjectCandidate,
   createDrama, importScript, getDramaStatus, stopDrama, resumeDrama, confirmDrama,
   regenerateDrama, generateAllShotVideos, mergeDrama, pollDramaStatus, saveDramaTask, listDramaTasks,
   deleteDramaTask,
 } from './drama.ts'
 import {
   TEXT_MODELS, IMAGE_MODELS_DEFAULT, VIDEO_MODELS_DEFAULT, DURATION_OPTIONS, TERMINAL, STATUS_LABELS,
+  MIMO_VOICES,
   formatTime, getStepIndex, getTaskPreview, buildModelOptions,
   renderProgressSteps, renderStatusMessage, renderTextEditor, renderReadOnlySection,
   renderAssets, renderShots, renderFinalCut, renderCompletedView,
@@ -51,6 +52,46 @@ export interface DramaViewVars {
   includeUnreviewed: boolean
   /** 每镜当前预览的版本 id（本地状态，不写回 Host） */
   previewVersions: Record<number, string>
+
+  // ── P0-3 项目绑定 ──
+  /** 可绑定项目候选（打开下拉时才拉一次）。 */
+  projects: DramaProjectCandidate[]
+  bindOpen: boolean
+  bindBusy: boolean
+  bindMessage: string
+  onToggleProjects: () => void
+  onBindProject: (root: string, dir: string) => void
+
+  // ── P0-2 首尾帧 ──
+  extracting: number | null
+  onExtractFrame: (shotIndex: number, at: 'first' | 'last', fromShotIndex?: number) => void
+
+  // ── 锁面 ──
+  forceReasons: Record<number, string>
+  onForceReasonChange: (shotIndex: number, value: string) => void
+  onForceGenerate: (shotIndex: number, reason: string) => void
+
+  // ── P1-4 资产图 ──
+  assetImages: Record<number, string>
+  assetGenerating: number | null
+  onGenerateAsset: (assetIndex: number) => void
+  onApproveAsset: (assetIndex: number, approve: boolean) => void
+  shotRefs: Record<number, string[]>
+
+  // ── P1-4 种子 ──
+  globalSeed: number | undefined
+  onGlobalSeedChange: (value: number | undefined) => void
+  onSeedChange: (shotIndex: number, seed: number | undefined) => void
+
+  // ── P1-5 配音 ──
+  voicing: number | null
+  voiceBusy: boolean
+  voiceMap: Record<string, string>
+  onVoiceMapChange: (speaker: string, voice: string) => void
+  onVoiceShot: (shotIndex: number) => void
+  onVoiceAll: () => void
+  bgmVolume: number
+  onBgmVolumeChange: (value: number) => void
 
   // ── 状态写入 ──
   setPrompt: (value: string) => void
@@ -391,6 +432,193 @@ export function renderTaskList(v: DramaViewVars): unknown {
   )
 }
 
+/**
+ * 项目绑定条。
+ *
+ * 【为什么放在所有内容最前面】绑定之后「创作文档是真相」——分镜、提示词、画幅
+ * 全部改由项目目录里的 Markdown 决定。这条不显眼，用户就会以为上面那些还是
+ * 插件自己生成的东西。
+ */
+export function renderProjectBind(v: DramaViewVars): unknown {
+  const { currentTask, projects, bindOpen, bindBusy, bindMessage, onToggleProjects, onBindProject } = v
+  if (!currentTask) return null
+
+  const bound = Boolean(currentTask.project_dir)
+  const hint = bindOpen && projects.length === 0 && !bindBusy
+    ? '没找到含《分镜.md》或 short-drama.json 的目录。分镜还没写的话，先在短剧项目里用 $short-drama-storyboard 生成。'
+    : ''
+
+  return createElement(
+    'div',
+    { className: 'agdp-bind' },
+    createElement(
+      'div',
+      { className: 'agdp-bind-head' },
+      createElement('span', { className: 'agdp-bind-label' }, '创作项目'),
+      createElement(
+        'span',
+        { className: bound ? 'agdp-bind-value bound' : 'agdp-bind-value' },
+        bound
+          ? `${currentTask.project_dir}${currentTask.aspect_ratio ? ` · ${currentTask.aspect_ratio}` : ''}`
+          : '未绑定（当前分镜是插件自己生成的临时方案）',
+      ),
+      createElement(
+        'button',
+        {
+          className: 'agnes-btn agnes-btn-sm ' + (bindOpen ? 'agnes-btn-ghost' : 'agnes-btn-secondary'),
+          onClick: onToggleProjects,
+          disabled: bindBusy,
+        },
+        bindBusy ? '处理中…' : bindOpen ? '收起' : bound ? '更换项目' : '绑定项目',
+      ),
+    ),
+    bound
+      ? createElement(
+          'div',
+          { className: 'agdp-bind-hint' },
+          '已绑定：提示词、画幅与连续性锁都以项目目录里的五份 Markdown 为准，插件不再改写它们。',
+        )
+      : null,
+    bindOpen
+      ? createElement(
+          'div',
+          { className: 'agdp-bind-list' },
+          projects.length === 0 && !bindBusy
+            ? createElement('div', { className: 'agdp-bind-hint' }, hint)
+            : projects.map((p) =>
+                createElement(
+                  'div',
+                  { key: `${p.root}::${p.dir}`, className: 'agdp-bind-item' },
+                  createElement(
+                    'div',
+                    { className: 'agdp-bind-item-main' },
+                    createElement('span', { className: 'agdp-bind-item-name' }, p.name),
+                    createElement(
+                      'span',
+                      { className: 'agdp-bind-item-meta' },
+                      p.dir + (p.aspect_ratio ? ` · ${p.aspect_ratio}` : ''),
+                    ),
+                  ),
+                  createElement(
+                    'button',
+                    {
+                      className: 'agnes-btn agnes-btn-sm ' + (p.has_storyboard ? 'agnes-btn-primary' : 'agnes-btn-ghost'),
+                      disabled: bindBusy || !p.has_storyboard,
+                      title: p.has_storyboard
+                        ? `用 ${p.dir}/分镜.md 覆盖本任务的分镜`
+                        : '这个目录没有《分镜.md》，先用 $short-drama-storyboard 生成',
+                      onClick: () => onBindProject(p.root, p.dir),
+                    },
+                    p.has_storyboard ? '绑定' : '缺分镜.md',
+                  ),
+                ),
+              ),
+        )
+      : null,
+    bindMessage
+      ? createElement(
+          'div',
+          { className: bindMessage.startsWith('⚠') || bindMessage.startsWith('❌') ? 'agdr-error' : 'agdp-bind-hint' },
+          bindMessage,
+        )
+      : null,
+  )
+}
+
+/**
+ * 配音区：角色 → 音色映射 + 全片配音 + BGM 音量。
+ *
+ * 【为什么按「角色」而不是按「镜头」配】声纹要跨镜一致：同一角色在第 3 镜和
+ * 第 17 镜换了音色，观众立刻听得出。所以映射的键是说话人，镜头只是取值。
+ */
+export function renderVoiceSection(v: DramaViewVars): unknown {
+  const { currentTask, voiceMap, onVoiceMapChange, onVoiceAll, voiceBusy, bgmVolume, onBgmVolumeChange } = v
+  if (!currentTask) return null
+  const shots = currentTask.shots || currentTask.storyboard?.shots || []
+  if (shots.length === 0) return null
+
+  const speakers: string[] = []
+  for (const s of shots) {
+    if (!String(s.dialogue || '').trim()) continue
+    const name = String(s.dialogue_speaker || s.characters?.[0] || '').trim() || '旁白'
+    if (!speakers.includes(name)) speakers.push(name)
+  }
+
+  const done = shots.filter((s) => s.audio_file).length
+
+  return createElement(
+    'div',
+    { className: 'agnes-section' },
+    createElement(
+      'div',
+      { className: 'agnes-section-title' },
+      '配音',
+      createElement(
+        'span',
+        { className: 'agdr-hint', style: { marginLeft: '8px', fontWeight: 400 } },
+        `已配 ${done}/${shots.filter((s) => String(s.dialogue || '').trim()).length} 镜`,
+      ),
+    ),
+    speakers.length === 0
+      ? createElement('div', { className: 'agdp-bind-hint' }, '没有任何镜头带台词，无需配音。')
+      : createElement(
+          'div',
+          { className: 'agdr-voice-map' },
+          ...speakers.map((name) =>
+            createElement(
+              'div',
+              { key: name, className: 'agdr-voice-row' },
+              createElement('span', { className: 'agdr-voice-name' }, name),
+              createElement(
+                'select',
+                {
+                  className: 'agnes-select agdr-reason',
+                  value: voiceMap[name] || 'mimo_default',
+                  onChange: (e: Event) => onVoiceMapChange(name, (e.target as HTMLSelectElement).value),
+                },
+                ...MIMO_VOICES.map((voice) =>
+                  createElement('option', { key: voice.value, value: voice.value }, voice.label),
+                ),
+              ),
+            ),
+          ),
+        ),
+    createElement(
+      'div',
+      { className: 'agdr-actions' },
+      createElement(
+        'button',
+        {
+          className: 'agnes-btn agnes-btn-sm agnes-btn-primary',
+          disabled: voiceBusy || speakers.length === 0,
+          title: '逐镜合成台词配音（需要已配置 MIMO_API_KEY）',
+          onClick: onVoiceAll,
+        },
+        voiceBusy ? '配音中…' : '全片配音',
+      ),
+      createElement(
+        'label',
+        { className: 'agdr-price-wrap', title: 'BGM 音量（0~1），0 表示不混入背景音乐' },
+        createElement('span', null, 'BGM 音量'),
+        createElement('input', {
+          className: 'agnes-input agdr-price',
+          type: 'number',
+          min: 0,
+          max: 1,
+          step: 0.05,
+          value: String(bgmVolume),
+          onChange: (e: Event) => onBgmVolumeChange(Number((e.target as HTMLInputElement).value)),
+        }),
+      ),
+    ),
+    createElement(
+      'div',
+      { className: 'agdp-bind-hint' },
+      '配音依赖 MIMO_API_KEY；没配置时会直接报错，不会静默出一条空音轨。字幕按实际配音时长对齐。',
+    ),
+  )
+}
+
 export function renderCenter(v: DramaViewVars): unknown {
   const {
     currentTask, editContent, ffStatus, finalCut, handleConfirmField, handleConfirmVideoShot,
@@ -431,6 +659,8 @@ export function renderCenter(v: DramaViewVars): unknown {
       createElement(
         'div',
         { style: { flex: 1, overflowY: 'auto', padding: '12px 16px' } },
+        // 项目绑定条：绑定之后创作文档才是真相，所以它必须在所有内容之前
+        renderProjectBind(v),
         // Story editor
         task.status === 'paused_story'
           ? renderTextEditor({ task, field: 'story', editContent, onEditChange: setEditContent, onConfirm: handleConfirmField, onRegenerate: handleRegenerateStep })
@@ -458,11 +688,29 @@ export function renderCenter(v: DramaViewVars): unknown {
               onPreview: handlePreviewVersion,
               costPerSecond,
               onCostPerSecondChange: setCostPerSecond,
+              onExtractFrame: v.onExtractFrame,
+              extracting: v.extracting,
+              onForceGenerate: v.onForceGenerate,
+              forceReasons: v.forceReasons,
+              onForceReasonChange: v.onForceReasonChange,
+              shotRefs: v.shotRefs,
+              onSeedChange: v.onSeedChange,
+              onVoiceShot: v.onVoiceShot,
+              voicing: v.voicing,
             })
           : null,
         // Assets
         stepIdx >= 3 && task.status !== 'paused_story' && task.status !== 'paused_script'
-          ? renderAssets(task)
+          ? renderAssets(task, {
+              onGenerateAsset: v.onGenerateAsset,
+              onApproveAsset: v.onApproveAsset,
+              images: v.assetImages,
+              generating: v.assetGenerating,
+            })
+          : null,
+        // Voice（配音设置 + 全片配音）
+        stepIdx >= 3 && task.status !== 'paused_story' && task.status !== 'paused_script'
+          ? renderVoiceSection(v)
           : null,
         // Final cut (合成门禁 + 合成前检查报告)
         renderFinalCut(task, {
@@ -620,6 +868,24 @@ export function renderRight(v: DramaViewVars, leading?: unknown): unknown {
           createElement('div', { className: 'agnes-setting-row' },
             createElement('span', { className: 'agnes-setting-label' }, '镜头时长'),
             createElement('span', { className: 'agnes-setting-value' }, task.shot_duration + 's'),
+          ),
+          // 全局种子：留空 = 随机。写进版本快照，重跑默认沿用同一张「底牌」
+          createElement(
+            'div',
+            { className: 'agnes-setting-row' },
+            createElement('span', { className: 'agnes-setting-label' }, '全局种子'),
+            createElement('input', {
+              className: 'agnes-input agdr-seed',
+              type: 'number',
+              value: v.globalSeed === undefined || v.globalSeed === null ? '' : String(v.globalSeed),
+              placeholder: '随机',
+              title: '留空 = 每次随机；填了以后每次生成都用同一个种子（每镜可用分镜卡上的「种子」覆盖）',
+              onChange: (e: Event) => {
+                const raw = (e.target as HTMLInputElement).value
+                const n = Number(raw)
+                v.onGlobalSeedChange(raw.trim() === '' || !Number.isFinite(n) ? undefined : Math.trunc(n))
+              },
+            }),
           ),
           createElement('div', { className: 'agnes-setting-row' },
             createElement('span', { className: 'agnes-setting-label' }, '进度'),

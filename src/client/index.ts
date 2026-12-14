@@ -19,8 +19,18 @@
  */
 import type { ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
 import { injectStyles } from './styles.ts'
-import { AgnesSeat, SessionBridge } from './seat.tsx'
-import { hidePanel, isPanelVisible, subscribePanel, togglePanel } from './panel-state.ts'
+import { registerUpdateBadgeSlot } from './update-badge.tsx'
+import { AgnesDockPage, AgnesPanelIcon, AgnesSeat, SessionBridge, setDockCloser } from './seat.tsx'
+import { hidePanel, isPanelVisible, subscribePanel, showPanel, togglePanel } from './panel-state.ts'
+import {
+  PANEL_KEY,
+  PRODUCT_NAME,
+  SIDEBAR_ICON,
+  getMountMode,
+  setMountMode,
+  subscribeMountMode,
+  type MountMode,
+} from './panel-chrome.tsx'
 
 /** Required services. */
 // sessions / uiConversation 是为了「从面板发起创作任务」：
@@ -41,8 +51,16 @@ interface SlotService {
   register: (
     spec: {
       name: string
+      /** list 槽（如 shell.overlay / sidebar.panellist）用 id 寻址。 */
       id?: string
+      /**
+       * keyed 槽（`main` 是 keyed）用 key 寻址，且必须与 sidebar.panellist 的
+       * id 同名 —— 官方侧栏行点下去调的就是 layout.selectPanel(id)。
+       */
+      key?: string
       order?: number
+      /** sidebar.panellist 的行标题；侧栏用 resolveSlotLabel 解析函数或字符串。 */
+      label?: string | (() => string)
       children?: Record<string, { kind: string; scope?: string }>
       /** 槽位运行时会把 sessionId 传进来；返回的对象成为组件的 props。 */
       inject?: (sessionId: string) => Record<string, unknown>
@@ -61,16 +79,27 @@ const SHELL_OVERLAY = 'shell.overlay'
  */
 const SESSION_ACTIONS_SLOT = 'conversation.session.header.actions'
 
-/** Sidebar entry icon (16px nav-icon look). */
 /**
- * 侧边栏入口图标（16px nav-icon 观感）。
- *
- * 与包根目录的 icon.svg 同一个形象（场记板 + 播放三角），但这里必须是
- * currentColor 的线条版：侧栏会跟随宿主主题换底色，带固定深色底板的图标
- * 在浅色主题下会变成一块黑砖。
+ * 停靠模式才注册的两个槽（浮层模式一个都不注册 —— 这是「默认浮层行为与改造前
+ * 完全一致」这条验收红线的实现基础）：
+ *  - `main` 是 keyed 槽，key = PANEL_KEY；它就是 DSH 主区里「一个真正的页面」，
+ *    页面本体由 seat.tsx 的 AgnesDockPage 承载（内容贴在它上面，见该文件头）。
+ *  - `sidebar.panellist` 是 list 槽，id 必须与上面的 key 同名，否则侧栏行点下去
+ *    `layout.selectPanel(id)` 会因为「main 里没有这个 key」直接抛错。
  */
-const SIDEBAR_ICON =
-  '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.6" y="4.7" width="12.8" height="9.1" rx="1.6"/><path d="M1.6 7.5h12.8"/><path d="M3.5 4.7 5.1 2.3M6.7 4.7 8.3 2.3M9.9 4.7 11.5 2.3"/><path d="M6.9 9.5v3.5l3-1.75Z" fill="currentColor" stroke="none"/></svg>'
+const MAIN_SLOT = 'main'
+const PANELLIST_SLOT = 'sidebar.panellist'
+/** 侧栏图标行的排序：官方插件页 0、计划任务 10，我们排在其后。 */
+const PANELLIST_ORDER = 20
+
+/** 本插件用到的 ctx.layout 子集（只声明用得上的两个成员，见 ui-layout 的 ILayout）。 */
+interface LayoutFace {
+  selectPanel?: (id: string | null) => void
+  panelInfo?: { getSnapshot?: () => { activePanelId?: string | null } }
+}
+
+// 侧栏入口图标（16px nav-icon 观感）已迁到 panel-chrome.tsx：浮层态的命令式
+// 入口与停靠态的官方图标行要用同一枚图形，两处各写一份迟早会走样。
 
 /**
  * 把一段文本发进指定会话。
@@ -123,6 +152,10 @@ export function apply(ctx: ClientContext): void {
   // Styles must exist before the entry row is placed (its own class names).
   injectStyles()
 
+  // 插件详情页标题旁的「x.y.z 可用」徽标。注册函数内部已 try/catch 并判空，
+  // 拿不到 slots 只 warn，不会影响面板本身。
+  registerUpdateBadgeSlot(ctx)
+
   const slots = (ctx as unknown as { slots: SlotService }).slots
 
   // ── The panel seat ──────────────────────────────────────────────────
@@ -153,6 +186,211 @@ export function apply(ctx: ClientContext): void {
     }, SessionBridge)),
     'dsh-agnes-studio: session bridge',
   )
+
+  // ── 停靠模式（T1）：main 页面 + 官方侧栏图标行 ─────────────────────────
+  //
+  // 只有停靠态才注册这两个槽；浮层态（默认）一个字节都不多注册。
+  // 全部包 try/catch：注册失败只告警 + 回滚到浮层，**绝不能让 apply() 抛错**
+  // （历史踩过：服务名写错导致 apply 无限期挂起、控制台无报错）。
+  const layoutFace = (): LayoutFace | undefined => {
+    // ctx.layout 由 ui-layout 通过 reflect.provide 提供；本插件的 inject 只写
+    // ['slots']（smoke 断言锁死了这一条），所以只能运行时按需取，取不到就降级。
+    try {
+      return (ctx as unknown as { layout?: LayoutFace }).layout
+    } catch {
+      return undefined
+    }
+  }
+
+  /** 读当前选中的 main 面板；官方接口不可用时返回 undefined。 */
+  function readActivePanelId(): string | null | undefined {
+    try {
+      return layoutFace()?.panelInfo?.getSnapshot?.()?.activePanelId
+    } catch {
+      return undefined
+    }
+  }
+
+  /** 选中一个 main 面板（null = 回到对话）。失败只告警，绝不往上抛。 */
+  function selectPanelSafely(id: string | null): boolean {
+    const selectPanel = layoutFace()?.selectPanel
+    if (typeof selectPanel !== 'function') {
+      console.warn('[dsh-agnes-studio] layout service unavailable; dock mode stays off')
+      return false
+    }
+    try {
+      selectPanel(id)
+      return true
+    } catch (error) {
+      console.warn('[dsh-agnes-studio] selectPanel failed:', error)
+      return false
+    }
+  }
+
+  let disposeDockSlots: (() => void) | null = null
+  let dockRetryTimer: ReturnType<typeof setTimeout> | null = null
+  // 内层两个注册单独留一份句柄：外层 inject 的回调返回值由槽运行时负责回收，
+  // 但「运行时到底会不会调它」不该是我们唯一的依靠 —— 漏回收会让侧栏留下一个
+  // 指向已注销页面的死图标（点一下 selectPanel 直接抛）。
+  let disposeDockPage: (() => void) | null = null
+  let disposeDockIcon: (() => void) | null = null
+
+  const clearDockRetry = (): void => {
+    if (dockRetryTimer !== null) {
+      clearTimeout(dockRetryTimer)
+      dockRetryTimer = null
+    }
+  }
+
+  /** 释放内层注册：先撤图标行（不能让图标指向正在消失的页面），再撤页面。 */
+  const releaseInnerDockSlots = (): void => {
+    const icon = disposeDockIcon
+    const page = disposeDockPage
+    disposeDockIcon = null
+    disposeDockPage = null
+    for (const [name, dispose] of [['panellist', icon], ['main page', page]] as const) {
+      if (typeof dispose !== 'function') continue
+      try {
+        dispose()
+      } catch (error) {
+        console.warn('[dsh-agnes-studio] ' + name + ' release failed:', error)
+      }
+    }
+  }
+
+  /**
+   * 注册停靠模式的两个槽。
+   *
+   * 顺序是安全的关键：先把 `main` 注册进去，**再**注册 sidebar.panellist ——
+   * 官方侧栏行点下去无条件调 `layout.selectPanel(id)`，而它会校验同名 main key
+   * 已经注册；图标先于页面存在，用户点一下就是控制台报错。嵌套注册（在 main 的
+   * inject 回调里再 inject 图标行）让这个顺序由结构保证，不靠调用时机。
+   *
+   * 成功与否只看**有没有抛**，不看返回值：inject/register 的返回值（清理函数）
+   * 各版本不一定是函数，拿它当判据会把好好的注册判成失败。
+   * @returns 是否已经挂上。
+   */
+  function registerDockSlots(): boolean {
+    if (disposeDockSlots !== null) return true
+    try {
+      const asDisposer = (value: unknown): (() => void) | null =>
+        typeof value === 'function' ? (value as () => void) : null
+      const disposeMain = asDisposer(slots.inject(MAIN_SLOT, () => {
+        disposeDockPage = asDisposer(slots.register({ name: MAIN_SLOT, key: PANEL_KEY }, AgnesDockPage))
+        disposeDockIcon = asDisposer(slots.inject(PANELLIST_SLOT, () => slots.register({
+          name: PANELLIST_SLOT,
+          id: PANEL_KEY,
+          order: PANELLIST_ORDER,
+          label: () => PRODUCT_NAME,
+        }, AgnesPanelIcon)))
+        return () => { releaseInnerDockSlots() }
+      }))
+      if (disposeMain === null) {
+        // 理论上不会发生：ctx.slots.inject 返回清理函数（本文件开头那两处
+        // ctx.effect(() => slots.inject(...)) 就是靠它才成立的，且 Cordis 明确
+        // 「execute 返回无效形状会抛 TypeError」）。真出现也不算失败 —— 内层两个
+        // 注册的句柄在自己手里，释放时照样撤得干净，只是少一层自动回收。
+        console.warn('[dsh-agnes-studio] slots.inject returned no disposer; relying on manual release')
+      }
+      disposeDockSlots = () => {
+        releaseInnerDockSlots()
+        if (disposeMain === null) return
+        try {
+          disposeMain()
+        } catch (error) {
+          console.warn('[dsh-agnes-studio] dock slot release failed:', error)
+        }
+      }
+      return true
+    } catch (error) {
+      console.warn('[dsh-agnes-studio] dock slot registration failed:', error)
+      // 半途失败也要收干净：留着注册到一半的 main 页面，下次进停靠会撞重复注册。
+      releaseInnerDockSlots()
+      disposeDockSlots = null
+      return false
+    }
+  }
+
+  function disposeDockSlotsNow(): void {
+    clearDockRetry()
+    const dispose = disposeDockSlots
+    disposeDockSlots = null
+    if (dispose === null) {
+      releaseInnerDockSlots()
+      return
+    }
+    try {
+      dispose()
+    } catch (error) {
+      console.warn('[dsh-agnes-studio] dock slot release failed:', error)
+    }
+  }
+
+  /** 回滚到浮层：停靠没做成，也不能把用户留在「哪儿都看不到面板」的状态。 */
+  function revertToOverlay(reason: string): void {
+    console.warn('[dsh-agnes-studio] dock mode unavailable (' + reason + '); staying on the overlay')
+    setMountMode('overlay')
+  }
+
+  /**
+   * 进入停靠态：注册槽 → 选中页面 → 撤掉命令式侧栏入口。
+   * 选中失败退一拍再试一次（槽注册可能晚一帧落地），仍失败就回滚。
+   */
+  function enterDockMode(): void {
+    if (!registerDockSlots()) {
+      revertToOverlay('slot registration failed')
+      return
+    }
+    const landed = (): boolean =>
+      selectPanelSafely(PANEL_KEY) && readActivePanelId() === PANEL_KEY
+    if (landed()) {
+      removeImperativeEntry()
+      return
+    }
+    clearDockRetry()
+    dockRetryTimer = setTimeout(() => {
+      dockRetryTimer = null
+      if (getMountMode() !== 'dock') return
+      if (landed()) {
+        removeImperativeEntry()
+        return
+      }
+      revertToOverlay('main panel never became active')
+    }, 80)
+  }
+
+  /**
+   * 回到浮层态。
+   *
+   * 顺序不能换：**先** showPanel()（把浮层开关打开），再让出 main、注销停靠槽。
+   * 座位的渲染条件是「停靠页在展示 或 浮层开着」，反过来做会让过渡帧返回 null，
+   * 面板被卸载 —— 用户当前页签与输入就丢了（1.1.8 的硬要求）。
+   */
+  function leaveDockMode(): void {
+    showPanel()
+    selectPanelSafely(null)
+    disposeDockSlotsNow()
+    tryPlaceEntry()
+  }
+
+  /** 显示方式变化的总入口。任何异常都吞掉并告警：壳的失败不能带走面板。 */
+  function applyMountMode(mode: MountMode): void {
+    try {
+      if (mode === 'dock') enterDockMode()
+      else leaveDockMode()
+    } catch (error) {
+      console.warn('[dsh-agnes-studio] mount mode change failed:', error)
+      try {
+        if (mode === 'dock') revertToOverlay('unexpected error')
+      } catch { /* 已经告警过了，不再抛 */ }
+    }
+  }
+
+  // 面板标题栏的关闭按钮在停靠态要能「回到对话」，组件拿不到 ctx，走这个注入点。
+  setDockCloser(() => {
+    if (getMountMode() !== 'dock') return
+    selectPanelSafely(null)
+  })
 
   // ── Sidebar entry (self-healing DOM injection) ──────────────────────
   const entry = document.createElement('button')
@@ -222,6 +460,13 @@ export function apply(ctx: ClientContext): void {
   }
 
   function placeEntry(root: HTMLElement): boolean {
+    // rootObserver 会绕过 tryPlace 直接调这里，所以停靠这道闸必须设在这一层：
+    // 否则 React 一重渲染侧栏，观察器就把入口又塞回去了（官方图标行 + 我们这行
+    // 并排出现）。摘不摘都安全，元素与监听器都留着，回浮层原样复用。
+    if (getMountMode() !== 'overlay') {
+      if (entry.parentElement !== null) entry.remove()
+      return false
+    }
     const anchor = anchorRow(root)
     if (anchor === undefined) return false
     if (entry.parentElement !== root) {
@@ -243,6 +488,13 @@ export function apply(ctx: ClientContext): void {
   })
 
   function tryPlace(): void {
+    // 停靠态：官方 `sidebar.panellist` 图标行接管入口，命令式入口必须撤掉，
+    // 否则侧栏里会出现两个一模一样的图标。回浮层时由 leaveDockMode() 主动调
+    // tryPlaceEntry() 重新放置（不等 MutationObserver，避免肉眼可见的空档）。
+    if (getMountMode() !== 'overlay') {
+      removeImperativeEntry()
+      return
+    }
     if (rootEl !== undefined && !rootEl.isConnected) {
       rootObserver.disconnect()
       rootEl = undefined
@@ -260,20 +512,59 @@ export function apply(ctx: ClientContext): void {
     if (placed) rootObserver.observe(rootEl, { childList: true, subtree: true })
   }
 
+  /**
+   * 撤掉命令式侧栏入口并停止自愈。
+   * 只是把元素摘下来，不销毁它 —— 回浮层时同一个元素（连着监听器与 active
+   * 高亮状态）原样放回去。
+   */
+  function removeImperativeEntry(): void {
+    if (entry.parentElement !== null) entry.remove()
+    placed = false
+    rootEl = undefined
+    rootObserver.disconnect()
+  }
+
+  /** 回浮层时重新放置入口。 */
+  function tryPlaceEntry(): void {
+    tryPlace()
+  }
+
   const waitObserver = new MutationObserver(() => { tryPlace() })
   waitObserver.observe(document.body, { childList: true, subtree: true })
 
   // Clicking a session row hands the screen back to the conversation.
+  // 跨面板互斥（降级/兼容通道）：`dsh-panel-activate` 是本插件与兄弟插件
+  // （骰子大作战 / 任务板 / ssh）之间的约定事件，宿主并不派发它。官方
+  // activePanelId 订阅在座位里（覆盖 DSH 自己的 main 面板），这条覆盖的是
+  // **没有**注册成 main 面板的兄弟浮层，两条都要留。
   const onOtherActivate = (event: Event): void => {
     const detail = (event as CustomEvent).detail
-    if (detail !== 'agnes-studio' && isPanelVisible()) hidePanel()
+    if (detail === 'agnes-studio') return
+    // 浮层：与改造前完全一致 —— 只关浮层。
+    if (isPanelVisible()) {
+      hidePanel()
+      return
+    }
+    // 停靠：让出 main 选区。不停靠时这里什么都不做（readActivePanelId 不是我们的
+    // key），兄弟面板才不会被我们盖住、我们也不会盖在它上面。
+    if (getMountMode() === 'dock' && readActivePanelId() === PANEL_KEY) selectPanelSafely(null)
   }
   document.addEventListener('dsh-panel-activate', onOtherActivate)
 
   tryPlace()
 
+  // ── 显示方式（浮层 / 停靠）────────────────────────────────────────────
+  // 必须放在入口就位**之后**：进停靠的第一步就是撤掉命令式入口，而那要等
+  // entry / rootObserver 这些 const 初始化完（TDZ）。
+  // 订阅在 apply 期间注册一次，之后每次标题栏上的切换都会走 applyMountMode。
+  const unsubscribeMountMode = subscribeMountMode(() => { applyMountMode(getMountMode()) })
+  if (getMountMode() === 'dock') applyMountMode('dock')
+
   // ── Teardown ────────────────────────────────────────────────────────
   ctx.effect(() => () => {
+    unsubscribeMountMode()
+    setDockCloser(undefined)
+    disposeDockSlotsNow()
     waitObserver.disconnect()
     rootObserver.disconnect()
     unsubscribeEntry()

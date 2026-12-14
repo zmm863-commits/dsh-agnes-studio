@@ -275,4 +275,185 @@ export const dramaReviewStyles = `
   color: var(--ag-text-3, #6e80a3);
   font-size: 11px;
 }
+
+/* ── 项目绑定条（P0-3）────────────────────────────────────────────────── */
+[data-dsh-agnes-studio] .agdp-bind {
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px dashed var(--ag-line-strong, rgba(32, 96, 190, 0.32));
+  background: var(--ag-surface-2, rgba(255, 255, 255, 0.55));
+  font-size: 12px;
+}
+[data-dsh-agnes-studio] .agdp-bind-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+[data-dsh-agnes-studio] .agdp-bind-label {
+  font-weight: 600;
+  color: var(--ag-text, #0c1a33);
+}
+[data-dsh-agnes-studio] .agdp-bind-value {
+  color: var(--ag-text-3, #6e80a3);
+}
+[data-dsh-agnes-studio] .agdp-bind-value.bound {
+  color: var(--ag-ok, #0f9d58);
+  font-weight: 600;
+}
+[data-dsh-agnes-studio] .agdp-bind-head button {
+  margin-left: auto;
+}
+[data-dsh-agnes-studio] .agdp-bind-hint {
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--ag-text-3, #6e80a3);
+}
+[data-dsh-agnes-studio] .agdp-bind-list {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+[data-dsh-agnes-studio] .agdp-bind-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--ag-line, rgba(32, 74, 150, 0.15));
+  background: var(--ag-surface-3, rgba(255, 255, 255, 0.85));
+}
+[data-dsh-agnes-studio] .agdp-bind-item-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+[data-dsh-agnes-studio] .agdp-bind-item-name {
+  font-weight: 600;
+  color: var(--ag-text, #0c1a33);
+  font-size: 12px;
+}
+[data-dsh-agnes-studio] .agdp-bind-item-meta {
+  font-size: 10px;
+  color: var(--ag-text-3, #6e80a3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── 镜头 ID / 参考图 chips ───────────────────────────────────────────── */
+[data-dsh-agnes-studio] .agdr-shot-id {
+  margin-left: 6px;
+  font-weight: 400;
+  font-size: 10px;
+  color: var(--ag-text-3, #6e80a3);
+}
+[data-dsh-agnes-studio] .agdr-refs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  font-size: 11px;
+}
+[data-dsh-agnes-studio] .agdr-refs-label {
+  color: var(--ag-text-3, #6e80a3);
+}
+[data-dsh-agnes-studio] .agdr-ref-chip {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--ag-accent-soft, rgba(124, 92, 255, 0.16));
+  color: var(--ag-accent-2, #7c3aed);
+  border: 1px solid transparent;
+}
+
+/* ── 连续性锁未命中 ───────────────────────────────────────────────────── */
+[data-dsh-agnes-studio] .agdr-lock-miss {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 107, 107, 0.45);
+  background: rgba(255, 107, 107, 0.1);
+  color: var(--ag-danger, #ff6b6b);
+  font-size: 12px;
+  font-weight: 600;
+}
+[data-dsh-agnes-studio] .agdr-lock-miss-hint {
+  margin-top: 2px;
+  font-weight: 400;
+  font-size: 11px;
+  color: var(--ag-text-2, #2a3c5e);
+}
+[data-dsh-agnes-studio] .agdr-force-reason {
+  flex: 1;
+  min-width: 140px;
+  height: 26px;
+  font-size: 11px;
+}
+
+/* ── 首尾帧接力 ───────────────────────────────────────────────────────── */
+[data-dsh-agnes-studio] .agdr-frames {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+[data-dsh-agnes-studio] .agdr-frame-state {
+  font-size: 11px;
+  color: var(--ag-text-3, #6e80a3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 逐镜微调（配音 / 种子）───────────────────────────────────────────── */
+[data-dsh-agnes-studio] .agdr-shot-tuning {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+[data-dsh-agnes-studio] .agdr-seed-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--ag-text-3, #6e80a3);
+}
+[data-dsh-agnes-studio] .agdr-seed {
+  width: 76px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--ag-line, rgba(32, 74, 150, 0.15));
+  background: var(--ag-surface-3, rgba(255, 255, 255, 0.85));
+  color: var(--ag-text, #0c1a33);
+  font-size: 11px;
+}
+
+/* ── 配音：角色 → 音色 ────────────────────────────────────────────────── */
+[data-dsh-agnes-studio] .agdr-voice-map {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+[data-dsh-agnes-studio] .agdr-voice-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+[data-dsh-agnes-studio] .agdr-voice-name {
+  flex: 0 0 96px;
+  font-size: 12px;
+  color: var(--ag-text-2, #2a3c5e);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 `

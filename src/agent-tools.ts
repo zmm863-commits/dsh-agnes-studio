@@ -1,0 +1,1138 @@
+/**
+ * agent 工具三件套（宿主半）—— 让模型不必打开面板也能出图、出视频、查产物。
+ *
+ * 【为什么不直接 import index.ts】`index.ts` 是插件入口，它反过来 import 本文件
+ * （在 apply() 里调用 registerAgentTools）。ESM 循环引用能跑，但只要本文件在
+ * **模块顶层**碰一下 index.ts 的导出就会踩 TDZ。更干净的做法是把需要的宿主能力
+ * 用 `AgentToolHost` 桥接进来：本文件只依赖 node 内置模块 + ffmpeg/vendors/
+ * http-guard 这三个无环依赖，Key 解析与上游调用全部由 index.ts 注入 —— 这也正好
+ * 满足「复用宿主已有的 resolveApiKeyForVendor 与上游调用路径，不另起一套」。
+ *
+ * 【为什么用裸 ToolDefinition 而不是 defineTool】`defineTool` 来自
+ * `@deepseek-ai/dsh-tools`，而它**不在** package.json 的 dependencies /
+ * peerDependencies 里 —— tsdown 只把 production deps 当外部依赖，import 它会把
+ * 整个工具运行时（连带 dsh-llm / dsh-scope / dsh-agent）打进 lib/index.js。
+ * `ctx.tools.register()` 明确接受原始 JSON Schema 的 ToolDefinition（MCP 工具就
+ * 是这么进来的），所以这里手写 schema，代价是**参数校验要自己做**（见 checkArgs）。
+ *
+ * 【产物一律落盘】厂商给的 URL 24 小时就过期，聊天里留一个死链毫无价值。
+ * 所有图片/视频都写进 dataRoot()/agent/，返回**相对路径**（工具卡与编辑器按
+ * 工作区解析它），厂商 URL 只作为中间产物。
+ */
+import type { Context } from '@deepseek-ai/cordis'
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { join, relative } from 'node:path'
+import { dataRoot } from './ffmpeg.js'
+import { getVendorFromModel } from './vendors.js'
+import { checkOutboundUrl, containedPath } from './http-guard.js'
+
+// ═══════════════════════════════════════════════════════════════════════
+// 桥接：由 index.ts 注入的宿主能力
+// ═══════════════════════════════════════════════════════════════════════
+
+/** 一次上游调用的入参（与 /agnes-studio/api/proxy 的字段一一对应）。 */
+export interface AgentCallOptions {
+  /** 客户端视角的端点，如 `/v1/images/generations`（会经 buildUpstreamUrl 拼接）。 */
+  endpoint: string
+  params?: Record<string, unknown>
+  method?: 'GET' | 'POST'
+  vendor: string
+  model?: string
+  timeoutMs?: number
+  /** 幂等调用（生图）可给重试次数；视频提交必须是 0，避免重复扣额度。 */
+  retries?: number
+}
+
+/** 本文件需要、且必须来自宿主既有实现的能力。 */
+export interface AgentToolHost {
+  /**
+   * 解析厂商 Key。**必须复用 index.ts 的 resolveApiKeyForVendor**，
+   * 否则会出现两套优先级，用户在面板里配好的 Key 工具读不到。
+   * 失败时错误信息里已经带了具体变量名（如 DEEPSEEK_API_KEY）。
+   */
+  resolveKey(vendor: string, modelId?: string): Promise<string>
+  /** 走宿主同一条上游路径（端点拼接 / 超时 / 重试 / KEY 池回报）。 */
+  call(options: AgentCallOptions): Promise<unknown>
+}
+
+/** 工具注册表的最小结构面（不 import dsh-tools，理由见文件头）。 */
+interface ToolRegistryLike {
+  register?(definition: unknown): () => void
+}
+
+/** 注册结果的回执，便于 index.ts 记日志（现在只用来确认注册了几把工具）。 */
+export interface AgentToolRegistration {
+  names: string[]
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// 输出契约（output.schema）——必须落在 DSH 支持的 JSON Schema 子集里
+// ═══════════════════════════════════════════════════════════════════════
+
+/**
+ * 通用错误文案里追加一句「去哪填 Key」。
+ *
+ * `resolveKeyWithConfig`（model-config-engine.ts，不在本模块写作用域内）的报错
+ * 还写着「在 设置 → 模型配置 里填写」；T3 之后官方卡片才是推荐入口，所以这里
+ * 统一补一句，用户看到哪条都不会被带偏。
+ */
+function withKeyHint(message: string): string {
+  if (!message.includes('API Key 未配置') && !message.includes('未配置')) return message
+  if (message.includes('插件配置')) return message
+  return `${message}（推荐入口：DSH 设置 → 插件 → 插件配置 → dsh-agnes-studio）`
+}
+
+/** 统一把异常转成带可读中文的原因。 */
+function reason(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error)
+  return withKeyHint(raw)
+}
+
+// ── 参数校验（裸注册没有 defineTool 帮你做，必须自己来）──────────────────
+
+/** 参数不对时抛出的错误：message 会原样进模型可见的结果，所以必须可读。 */
+class ArgsError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'ArgsError'
+  }
+}
+
+function asObject(args: unknown): Record<string, unknown> {
+  if (args === null || typeof args !== 'object' || Array.isArray(args)) {
+    throw new ArgsError('参数必须是一个 JSON 对象')
+  }
+  return args as Record<string, unknown>
+}
+
+function requiredString(args: Record<string, unknown>, key: string): string {
+  const value = args[key]
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new ArgsError(`缺少必填参数 ${key}（非空字符串）`)
+  }
+  return value.trim()
+}
+
+function optionalString(args: Record<string, unknown>, key: string): string | undefined {
+  const value = args[key]
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string') throw new ArgsError(`参数 ${key} 必须是字符串`)
+  return value
+}
+
+function optionalNumber(args: Record<string, unknown>, key: string): number | undefined {
+  const value = args[key]
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new ArgsError(`参数 ${key} 必须是有限数字`)
+  }
+  return value
+}
+
+function optionalStringArray(args: Record<string, unknown>, key: string): string[] | undefined {
+  const value = args[key]
+  if (value === undefined || value === null) return undefined
+  if (!Array.isArray(value)) throw new ArgsError(`参数 ${key} 必须是字符串数组`)
+  const out: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string' || item.trim() === '') {
+      throw new ArgsError(`参数 ${key} 里的每一项都必须是非空字符串`)
+    }
+    out.push(item.trim())
+  }
+  return out
+}
+
+// ── 落盘与路径 ───────────────────────────────────────────────────────────
+
+/** 工具产物根目录：`dataRoot()/agent`（与短剧、口播等同级，方便统一清理）。 */
+export function agentDir(): string {
+  const dir = join(dataRoot(), 'agent')
+  try { mkdirSync(dir, { recursive: true }) } catch { /* 不存在就当没有 */ }
+  return dir
+}
+
+function agentSubdir(name: string): string {
+  const dir = join(agentDir(), name)
+  try { mkdirSync(dir, { recursive: true }) } catch { /* ignore */ }
+  return dir
+}
+
+/**
+ * 绝对路径 → 相对**当前工作区**的路径。
+ *
+ * 工具卡与编辑器都按工作区根解析相对路径，所以返回相对路径才能点得开；
+ * 同时结果里也带 `absolutePath`，需要绝对路径的调用方不用再猜。
+ * 跨盘符（Windows）时 `relative` 会原样返回绝对路径，那也是可用的值。
+ */
+function workspaceRelative(absolute: string): string {
+  try {
+    const rel = relative(process.cwd(), absolute)
+    return rel === '' ? absolute : rel
+  } catch {
+    return absolute
+  }
+}
+
+/** 文件名里的时间戳 + 随机后缀：同一秒多次生成也不会互相覆盖。 */
+function stamp(): string {
+  const now = new Date()
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  const head = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+  return `${head}-${Math.random().toString(36).slice(2, 6)}`
+}
+
+/** 从 URL 或 base64 把一张图写到磁盘，返回落盘信息。 */
+async function saveImage(
+  data: { url?: string; b64_json?: string },
+): Promise<{ absolutePath: string; bytes: number; sourceUrl: string | null }> {
+  const dir = agentSubdir('images')
+  if (typeof data.b64_json === 'string' && data.b64_json !== '') {
+    const buffer = Buffer.from(data.b64_json, 'base64')
+    const file = containedPath(dir, `${stamp()}.png`)
+    if (file === null) throw new Error('落盘路径不合法')
+    writeFileSync(file, buffer)
+    return { absolutePath: file, bytes: buffer.length, sourceUrl: null }
+  }
+  if (typeof data.url !== 'string' || data.url === '') {
+    throw new Error('图片生成失败：上游既没有返回 url 也没有返回 b64_json')
+  }
+  // 厂商回的地址也要过出口校验：虽然是我们自己发出去的请求，但响应体里的 URL
+  // 属于不可信输入（厂商被劫持 / 中转站返回内网地址都会打到本机）。
+  const checked = checkOutboundUrl(data.url)
+  if (!checked.ok) throw new Error(`图片地址不可用：${checked.reason}`)
+  const buffer = await download(checked.url.toString())
+  const ext = guessImageExt(checked.url.toString())
+  const file = containedPath(dir, `${stamp()}.${ext}`)
+  if (file === null) throw new Error('落盘路径不合法')
+  writeFileSync(file, buffer)
+  return { absolutePath: file, bytes: buffer.length, sourceUrl: checked.url.toString() }
+}
+
+/** 按 Content-Disposition / URL 后缀猜图片扩展名；猜不到就用 png。 */
+function guessImageExt(url: string): string {
+  const path = url.split('?')[0]?.split('#')[0] ?? ''
+  const m = /\.(png|jpe?g|webp|gif|bmp)$/i.exec(path)
+  return m === null ? 'png' : m[1]!.toLowerCase()
+}
+
+/** 下载一个 http(s) 资源，60s 超时。失败抛可读错误。 */
+async function download(url: string): Promise<Buffer> {
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 60_000)
+  try {
+    const resp = await fetch(url, { signal: controller.signal })
+    if (!resp.ok) throw new Error(`下载失败：HTTP ${resp.status}`)
+    return Buffer.from(await resp.arrayBuffer())
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
+// ── 产物清单（agnes_list_media 读它）──────────────────────────────────────
+
+interface HistoryEntry {
+  kind: 'image' | 'video'
+  /** 相对 dataRoot 的路径，例如 `agent/images/20261214-101500-ab12.png`。 */
+  rel: string
+  absolutePath: string
+  prompt: string
+  model: string
+  at: number
+  bytes: number
+}
+
+function historyPath(): string {
+  return join(agentDir(), 'history.json')
+}
+
+function readHistory(): HistoryEntry[] {
+  try {
+    const raw = JSON.parse(readFileSync(historyPath(), 'utf8')) as HistoryEntry[]
+    return Array.isArray(raw) ? raw : []
+  } catch {
+    return []
+  }
+}
+
+function appendHistory(entry: HistoryEntry): void {
+  try {
+    const list = readHistory()
+    list.unshift(entry)
+    // 只留最近 500 条：文件会被反复读写，无上限迟早变成负担。
+    if (list.length > 500) list.length = 500
+    writeFileSync(historyPath(), JSON.stringify(list, null, 2), 'utf8')
+  } catch {
+    // 记账失败绝不能让「图已经生成好了」变成失败
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// 工具 1：生图（同步，几十秒内出结果）
+// ═══════════════════════════════════════════════════════════════════════
+
+const IMAGE_OUTPUT_SCHEMA = {
+  type: 'object',
+  properties: {
+    ok: { type: 'boolean', description: '是否成功' },
+    kind: { type: 'string', const: 'image', description: '产物类型' },
+    path: { type: 'string', description: '相对当前工作区的路径（工具卡按工作区解析）' },
+    absolutePath: { type: 'string', description: '落盘的绝对路径' },
+    mediaUrl: { type: 'string', description: '面板内可直接打开的本机地址' },
+    model: { type: 'string', description: '实际使用的模型 id' },
+    vendor: { type: 'string', description: '模型所属厂商' },
+    elapsedMs: { type: 'number', description: '本次生成耗时（毫秒）' },
+    bytes: { type: 'number', description: '文件字节数' },
+    size: { type: 'string', description: '请求的像素尺寸' },
+    seed: { type: 'number', description: '请求的种子（厂商未回显时仍是你发出去的值）' },
+    viewHint: { type: 'string', description: '在面板哪个页签能看到它' },
+  },
+  required: ['ok', 'kind', 'path', 'absolutePath', 'model', 'vendor', 'elapsedMs', 'viewHint'],
+  additionalProperties: false,
+} as const
+
+interface GenerateImageArgs {
+  prompt: string
+  model?: string
+  size?: string
+  ratio?: string
+  seed?: number
+  images?: string[]
+}
+
+async function generateImage(host: AgentToolHost, raw: unknown): Promise<Record<string, unknown>> {
+  const args = asObject(raw)
+  const input: GenerateImageArgs = {
+    prompt: requiredString(args, 'prompt'),
+    model: optionalString(args, 'model'),
+    size: optionalString(args, 'size'),
+    ratio: optionalString(args, 'ratio'),
+    seed: optionalNumber(args, 'seed'),
+    images: optionalStringArray(args, 'images'),
+  }
+
+  const model = input.model ?? 'agnes-image-2.5-flash'
+  const size = input.size ?? '1024x1024'
+  const vendor = getVendorFromModel(model)
+  const startedAt = Date.now()
+
+  // 参数形状与面板的 studio.ts generateImage 完全一致 —— 两处各写一套的话，
+  // 面板能跑通而工具跑不通（或反过来）只是时间问题。
+  const params: Record<string, unknown> = {
+    model,
+    prompt: input.prompt,
+    size,
+    extra_body: { response_format: 'url' },
+  }
+  const extra = params.extra_body as Record<string, unknown>
+  if (input.ratio !== undefined && input.ratio !== '') extra.ratio = input.ratio
+  if (input.images !== undefined && input.images.length > 0) extra.image = input.images
+  if (input.seed !== undefined) params.seed = input.seed
+
+  let payload: unknown
+  try {
+    payload = await host.call({
+      endpoint: '/v1/images/generations',
+      params,
+      method: 'POST',
+      vendor,
+      model,
+      // 生图幂等：上游偶发 5xx 时重试是安全的（面板走的也是这条重试策略）。
+      retries: 3,
+      timeoutMs: 180_000,
+    })
+  } catch (error) {
+    throw new Error(reason(error))
+  }
+
+  const data = (payload as { data?: Array<{ url?: string; b64_json?: string }> } | null)?.data
+  if (!Array.isArray(data) || data.length === 0) {
+    throw new Error(
+      `图片生成失败：上游没有返回 data[]（模型 ${model} 可能不支持 /v1/images/generations）。` +
+      '换一个图像模型再试，或在面板「生图」页签确认同一模型能正常出图。',
+    )
+  }
+
+  const saved = await saveImage(data[0] ?? {})
+  const elapsedMs = Date.now() - startedAt
+  const rel = workspaceRelative(saved.absolutePath)
+
+  appendHistory({
+    kind: 'image',
+    rel: relative(dataRoot(), saved.absolutePath),
+    absolutePath: saved.absolutePath,
+    prompt: input.prompt,
+    model,
+    at: Date.now(),
+    bytes: saved.bytes,
+  })
+
+  const view: Record<string, unknown> = {
+    ok: true,
+    kind: 'image',
+    path: rel,
+    absolutePath: saved.absolutePath,
+    mediaUrl: mediaUrlOf(saved.absolutePath),
+    model,
+    vendor,
+    elapsedMs,
+    bytes: saved.bytes,
+    size,
+    viewHint: '打开侧边栏「🎬 泡泡猫的影视工具」→「生图」页签，结果预览与历史条都在那里。',
+  }
+  if (input.seed !== undefined) view.seed = input.seed
+  return view
+}
+
+/**
+ * 把落盘文件映射成面板能打开的 HTTP 地址。
+ *
+ * 本插件只有三条媒体路由（index.ts 的 `/agnes-studio/api/media/*`）：
+ *   agent/**      → /agnes-studio/api/media/agent/<相对 agent 目录的路径>
+ *   dramas/<id>/  → /agnes-studio/api/media/<id>/<文件名>
+ *   anchors/<id>/ → /agnes-studio/api/media/anchor/<id>/<文件名>
+ * 其余目录（compose / covers / …）没有对应路由，返回空串 —— 宁可不给地址，
+ * 也不能给一个 404 的链接。
+ */
+function mediaUrlOf(absolutePath: string): string {
+  const rel = relative(dataRoot(), absolutePath).split('\\').join('/')
+  if (rel === '' || rel.startsWith('..')) return ''
+  const parts = rel.split('/').map(encodeURIComponent)
+  if (parts[0] === 'agent') return `/agnes-studio/api/media/agent/${parts.slice(1).join('/')}`
+  if (parts[0] === 'dramas' && parts.length >= 3) return `/agnes-studio/api/media/${parts.slice(1).join('/')}`
+  if (parts[0] === 'anchors' && parts.length >= 3) return `/agnes-studio/api/media/anchor/${parts.slice(1).join('/')}`
+  return ''
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// 工具 2：提交生视频（异步契约 —— 提交即返回，绝不原地等）
+// ═══════════════════════════════════════════════════════════════════════
+
+/** 轮询方式：不同厂商的状态查询端点不一样，提交时就定下来记进 job。 */
+type PollKind = 'agnesapi' | 'minimax-v2'
+
+interface VideoJob {
+  jobId: string
+  kind: 'video'
+  vendor: string
+  model: string
+  prompt: string
+  /** 上游给的任务标识（不同厂商字段名不同，两个都留）。 */
+  videoId: string
+  taskId: string
+  poll: PollKind
+  createdAt: number
+  status: 'submitted' | 'running' | 'completed' | 'failed'
+  /** 完成后的落盘路径（绝对）。 */
+  outputPath?: string
+  error?: string
+  /** 上游返回的原始状态串，排错用。 */
+  lastStatus?: string
+}
+
+const JOBS_FILE = 'jobs.json'
+/** job 保留 7 天：够用户回看，也不会让文件无限膨胀。 */
+const JOB_TTL_MS = 7 * 24 * 60 * 60 * 1000
+
+function jobsPath(): string {
+  return join(agentDir(), JOBS_FILE)
+}
+
+function readJobs(): Record<string, VideoJob> {
+  try {
+    const parsed = JSON.parse(readFileSync(jobsPath(), 'utf8')) as Record<string, VideoJob>
+    if (parsed === null || typeof parsed !== 'object') return {}
+    const now = Date.now()
+    for (const [id, job] of Object.entries(parsed)) {
+      if (job === null || typeof job !== 'object' || now - (job.createdAt ?? 0) > JOB_TTL_MS) {
+        delete parsed[id]
+      }
+    }
+    return parsed
+  } catch {
+    return {}
+  }
+}
+
+function writeJobs(jobs: Record<string, VideoJob>): void {
+  try { writeFileSync(jobsPath(), JSON.stringify(jobs, null, 2), 'utf8') } catch { /* ignore */ }
+}
+
+function saveJob(job: VideoJob): void {
+  const jobs = readJobs()
+  jobs[job.jobId] = job
+  writeJobs(jobs)
+}
+
+function loadJob(jobId: string): VideoJob | undefined {
+  return readJobs()[jobId]
+}
+
+const VIDEO_OUTPUT_SCHEMA = {
+  type: 'object',
+  properties: {
+    ok: { type: 'boolean', description: '提交是否成功' },
+    kind: { type: 'string', const: 'video' },
+    jobId: { type: 'string', description: '本地任务 id，用 agnes_poll_job 轮询它' },
+    videoId: { type: 'string', description: '上游视频 id（部分厂商没有）' },
+    taskId: { type: 'string', description: '上游任务 id（部分厂商没有）' },
+    model: { type: 'string' },
+    vendor: { type: 'string' },
+    status: { type: 'string', description: '提交后的初始状态，恒为 submitted' },
+    pollWith: { type: 'string', description: '该用哪个工具轮询，固定为 agnes_poll_job' },
+    note: { type: 'string', description: '为什么要异步轮询' },
+    viewHint: { type: 'string' },
+  },
+  required: ['ok', 'kind', 'jobId', 'model', 'vendor', 'status', 'pollWith', 'viewHint'],
+  additionalProperties: false,
+} as const
+
+interface GenerateVideoArgs {
+  prompt: string
+  model?: string
+  size?: string
+  aspectRatio?: string
+  seconds?: string
+  mode?: string
+  seed?: number
+  images?: string[]
+  firstFrame?: string
+  lastFrame?: string
+}
+
+async function generateVideo(host: AgentToolHost, raw: unknown): Promise<Record<string, unknown>> {
+  const args = asObject(raw)
+  const input: GenerateVideoArgs = {
+    prompt: requiredString(args, 'prompt'),
+    model: optionalString(args, 'model'),
+    size: optionalString(args, 'size'),
+    aspectRatio: optionalString(args, 'aspectRatio'),
+    seconds: optionalString(args, 'seconds'),
+    mode: optionalString(args, 'mode'),
+    seed: optionalNumber(args, 'seed'),
+    images: optionalStringArray(args, 'images'),
+    firstFrame: optionalString(args, 'firstFrame'),
+    lastFrame: optionalString(args, 'lastFrame'),
+  }
+
+  const model = input.model ?? 'agnes-video-2.5-flash'
+  const vendor = getVendorFromModel(model)
+  const mode = input.mode === 'keyframe' || input.mode === 'reference' ? input.mode : 'text'
+
+  // 三条分支与面板 studio.ts generateVideo 逐字对应（厂商参数差异太大，
+  // 统一成一套参数反而会让其中两家跑不通）。
+  let endpoint = '/v1/videos'
+  const params: Record<string, unknown> = { model, prompt: input.prompt }
+  let poll: PollKind = 'agnesapi'
+
+  if (model.startsWith('agnes-video-2.5')) {
+    endpoint = '/v1/videos'
+    params.mode = mode
+    params.seconds = input.seconds ?? '5'
+    params.size = input.size ?? '720P'
+    if (input.aspectRatio !== undefined && input.aspectRatio !== '') params.aspect_ratio = input.aspectRatio
+    // 首尾帧与参考图按 mode 挑着发（与面板 studio.ts 一致：发了 mode 不匹配的
+    // 字段会被上游直接拒）
+    if (mode === 'keyframe') {
+      if (input.firstFrame !== undefined && input.firstFrame !== '') params.first_frame = input.firstFrame
+      if (input.lastFrame !== undefined && input.lastFrame !== '') params.last_frame = input.lastFrame
+    }
+    if (input.images !== undefined && input.images.length > 0 && mode === 'reference') params.images = input.images
+    if (input.seed !== undefined) params.seed = input.seed
+    poll = 'agnesapi'
+  } else if (model.toLowerCase().includes('minimax') && model.includes('H3')) {
+    endpoint = '/v2/video_generation'
+    params.duration = Number.parseInt(input.seconds ?? '5', 10) || 5
+    params.resolution = input.size ?? '768P'
+    params.ratio = input.aspectRatio ?? '16:9'
+    if (input.firstFrame !== undefined && input.firstFrame !== '') params.first_frame = input.firstFrame
+    if (input.lastFrame !== undefined && input.lastFrame !== '') params.last_frame = input.lastFrame
+    poll = 'minimax-v2'
+  } else {
+    params.width = 1152
+    params.height = 768
+    params.num_frames = 121
+    params.frame_rate = 24
+    if (input.images !== undefined && input.images.length > 0) {
+      params.image = input.images.length === 1 ? input.images[0] : input.images
+    }
+    if (input.seed !== undefined) params.seed = input.seed
+    poll = 'agnesapi'
+  }
+
+  let payload: Record<string, unknown>
+  try {
+    payload = await host.call({
+      endpoint,
+      params,
+      method: 'POST',
+      vendor,
+      model,
+      // 视频提交**绝不重试**：重复提交会创建第二个任务、烧掉一份额度。
+      retries: 0,
+      timeoutMs: 120_000,
+    }) as Record<string, unknown>
+  } catch (error) {
+    throw new Error(reason(error))
+  }
+
+  const videoId = String(payload.video_id ?? payload.id ?? '')
+  const taskId = String(payload.task_id ?? payload.id ?? '')
+  if (videoId === '' && taskId === '') {
+    throw new Error(
+      `视频提交失败：上游没有返回 video_id / task_id（模型 ${model}）。` +
+      '先在面板「生视频」页签确认该模型能提交成功。',
+    )
+  }
+
+  const job: VideoJob = {
+    jobId: `job_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+    kind: 'video',
+    vendor,
+    model,
+    prompt: input.prompt,
+    videoId,
+    taskId,
+    poll,
+    createdAt: Date.now(),
+    status: 'submitted',
+  }
+  saveJob(job)
+
+  return {
+    ok: true,
+    kind: 'video',
+    jobId: job.jobId,
+    videoId,
+    taskId,
+    model,
+    vendor,
+    status: 'submitted',
+    pollWith: 'agnes_poll_job',
+    note: '视频要几十秒到几分钟，已提交并返回 jobId；用 agnes_poll_job 轮询（建议每次调用间隔 5-10 秒）。',
+    viewHint: '打开侧边栏「🎬 泡泡猫的影视工具」→「生视频」页签，可看到任务进度与成片。',
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// 工具 3：轮询任务
+// ═══════════════════════════════════════════════════════════════════════
+
+const POLL_OUTPUT_SCHEMA = {
+  type: 'object',
+  properties: {
+    ok: { type: 'boolean' },
+    jobId: { type: 'string' },
+    status: {
+      type: 'string',
+      enum: ['submitted', 'running', 'completed', 'failed', 'unknown'],
+      description: '任务状态；completed 时带 path，failed 时带 error',
+    },
+    progress: { type: 'number', description: '0-100；上游没给就是 0' },
+    path: { type: 'string', description: '完成后的相对路径' },
+    absolutePath: { type: 'string' },
+    mediaUrl: { type: 'string' },
+    error: { type: 'string', description: '失败原因（仅 failed）' },
+    model: { type: 'string' },
+    vendor: { type: 'string' },
+    elapsedMs: { type: 'number', description: '从提交到现在的毫秒数' },
+    viewHint: { type: 'string' },
+    pollAgainInMs: { type: 'number', description: '建议的下次轮询间隔' },
+  },
+  required: ['ok', 'jobId', 'status', 'viewHint'],
+  additionalProperties: false,
+} as const
+
+const COMPLETED_STATES = new Set(['completed', 'succeeded', 'success', 'finished'])
+const FAILED_STATES = new Set(['failed', 'error', 'cancelled', 'canceled'])
+
+/** 从各种厂商的状态响应里抠出成片 URL（字段名各家都不同，逐层兜底）。 */
+function extractVideoUrl(payload: Record<string, unknown>): string {
+  const candidates: unknown[] = [
+    payload.url,
+    (payload.metadata as Record<string, unknown> | undefined)?.url,
+    (payload.data as Record<string, unknown> | undefined)?.url,
+    (payload.output as Record<string, unknown> | undefined)?.video_url,
+    (payload.output as Record<string, unknown> | undefined)?.url,
+    (payload.task_result as Record<string, unknown> | undefined)?.video_urls,
+  ]
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate !== '') return candidate
+    if (Array.isArray(candidate) && typeof candidate[0] === 'string') return candidate[0]
+    if (Array.isArray(candidate) && candidate[0] !== null && typeof candidate[0] === 'object') {
+      const first = candidate[0] as Record<string, unknown>
+      if (typeof first.url === 'string') return first.url
+    }
+  }
+  return ''
+}
+
+async function pollJob(host: AgentToolHost, raw: unknown): Promise<Record<string, unknown>> {
+  const args = asObject(raw)
+  const jobId = requiredString(args, 'jobId')
+  const job = loadJob(jobId)
+  if (job === undefined) {
+    throw new ArgsError(
+      `找不到任务 ${jobId}：任务只保留 7 天，或本机临时目录被清理过。` +
+      '重新提交一次，或用 agnes_list_media 直接看已经落盘的产物。',
+    )
+  }
+
+  const endpoint = buildPollEndpoint(job)
+  let payload: Record<string, unknown>
+  try {
+    payload = await host.call({
+      endpoint,
+      method: 'GET',
+      vendor: job.vendor,
+      model: job.model,
+      retries: 1,
+      timeoutMs: 30_000,
+    }) as Record<string, unknown>
+  } catch (error) {
+    throw new Error(reason(error))
+  }
+
+  const rawStatus = String(payload.status ?? payload.task_status ?? payload.state ?? '').toLowerCase()
+  const progress = Number(payload.progress ?? payload.task_progress ?? 0)
+  const base = {
+    ok: true,
+    jobId,
+    model: job.model,
+    vendor: job.vendor,
+    elapsedMs: Date.now() - job.createdAt,
+    viewHint: '打开侧边栏「🎬 泡泡猫的影视工具」→「生视频」页签，可看到任务进度与成片。',
+  }
+
+  if (FAILED_STATES.has(rawStatus)) {
+    const err = payload.error ?? payload.message
+    const detail = typeof err === 'string'
+      ? err
+      : typeof (err as { message?: unknown } | undefined)?.message === 'string'
+        ? String((err as { message: string }).message)
+        : '视频生成失败（上游未给出原因）'
+    job.status = 'failed'
+    job.error = detail
+    job.lastStatus = rawStatus
+    saveJob(job)
+    return { ...base, ok: false, status: 'failed', error: withKeyHint(detail) }
+  }
+
+  const url = extractVideoUrl(payload)
+  const completed = COMPLETED_STATES.has(rawStatus) || url !== ''
+  if (completed) {
+    if (job.outputPath !== undefined && existsSync(job.outputPath)) {
+      return {
+        ...base,
+        status: 'completed',
+        progress: 100,
+        path: workspaceRelative(job.outputPath),
+        absolutePath: job.outputPath,
+        mediaUrl: mediaUrlOf(job.outputPath),
+      }
+    }
+    if (url === '') {
+      // 状态说完成了却没有地址：按 running 处理，让调用方再问一次，
+      // 而不是直接判失败（上游偶发「先 completed 后补 url」）。
+      job.status = 'running'
+      job.lastStatus = rawStatus
+      saveJob(job)
+      return { ...base, status: 'running', progress: Math.max(progress, 1), pollAgainInMs: 5_000 }
+    }
+    const checked = checkOutboundUrl(url)
+    if (!checked.ok) throw new Error(`成片地址不可用：${checked.reason}`)
+    const buffer = await download(checked.url.toString())
+    const dir = agentSubdir('videos')
+    const file = containedPath(dir, `${stamp()}.mp4`)
+    if (file === null) throw new Error('落盘路径不合法')
+    writeFileSync(file, buffer)
+
+    job.status = 'completed'
+    job.outputPath = file
+    job.lastStatus = rawStatus
+    saveJob(job)
+    appendHistory({
+      kind: 'video',
+      rel: relative(dataRoot(), file),
+      absolutePath: file,
+      prompt: job.prompt,
+      model: job.model,
+      at: Date.now(),
+      bytes: buffer.length,
+    })
+
+    return {
+      ...base,
+      status: 'completed',
+      progress: 100,
+      path: workspaceRelative(file),
+      absolutePath: file,
+      mediaUrl: mediaUrlOf(file),
+    }
+  }
+
+  job.status = rawStatus === '' ? 'submitted' : 'running'
+  job.lastStatus = rawStatus
+  saveJob(job)
+  return {
+    ...base,
+    status: job.status,
+    progress: Number.isFinite(progress) ? Math.min(Math.max(progress, 0), 99) : 0,
+    pollAgainInMs: 5_000,
+  }
+}
+
+/** 按厂商拼状态查询端点（提交时记下来的 poll 种类）。 */
+function buildPollEndpoint(job: VideoJob): string {
+  if (job.poll === 'minimax-v2') {
+    return `/v2/video_generation?task_id=${encodeURIComponent(job.taskId || job.videoId)}`
+  }
+  return `/agnesapi?video_id=${encodeURIComponent(job.videoId || job.taskId)}&model_name=${encodeURIComponent(job.model)}`
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// 工具 4：列出已产出的媒体
+// ═══════════════════════════════════════════════════════════════════════
+
+const LIST_OUTPUT_SCHEMA = {
+  type: 'object',
+  properties: {
+    ok: { type: 'boolean' },
+    root: { type: 'string', description: '产物根目录（dataRoot 的绝对路径）' },
+    count: { type: 'number', description: '返回条数' },
+    truncated: { type: 'boolean', description: '是否因 limit 被截断' },
+    items: {
+      type: 'array',
+      description: '按修改时间倒序的产物',
+      items: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '相对工作区的路径' },
+          absolutePath: { type: 'string' },
+          mediaUrl: { type: 'string' },
+          kind: { type: 'string', enum: ['image', 'video', 'other'] },
+          source: { type: 'string', description: '来自哪个落盘目录，如 agent / dramas / compose' },
+          bytes: { type: 'number' },
+          mtimeMs: { type: 'number' },
+        },
+        required: ['path', 'kind', 'source', 'bytes', 'mtimeMs'],
+        additionalProperties: false,
+      },
+    },
+    viewHint: { type: 'string' },
+  },
+  required: ['ok', 'root', 'count', 'items', 'viewHint'],
+  additionalProperties: false,
+} as const
+
+const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.avif'])
+const VIDEO_EXT = new Set(['.mp4', '.webm', '.mov', '.mkv', '.m4v', '.gif'])
+
+/**
+ * 产物落盘目录清单。
+ *
+ * 「短剧与生成历史的落盘目录」= 本插件所有写盘的子目录：`agent/` 是工具与
+ * 生成历史的落盘点，`dramas/`、`anchors/` 等是各创作模块的产出。面板里的
+ * 「生成历史」条目本身存在浏览器 localStorage（只存厂商 URL），宿主读不到，
+ * 所以这里以**真正落了盘的文件**为准 —— 那才是不会过期的东西。
+ */
+function mediaRoots(): Array<{ dir: string; source: string; depth: number }> {
+  const root = dataRoot()
+  return [
+    { dir: join(root, 'agent', 'images'), source: 'agent/images', depth: 1 },
+    { dir: join(root, 'agent', 'videos'), source: 'agent/videos', depth: 1 },
+    { dir: join(root, 'dramas'), source: 'dramas', depth: 2 },
+    { dir: join(root, 'anchors'), source: 'anchors', depth: 2 },
+    { dir: join(root, 'compose'), source: 'compose', depth: 1 },
+    { dir: join(root, 'covers'), source: 'covers', depth: 1 },
+    { dir: join(root, 'bgvideo'), source: 'bgvideo', depth: 2 },
+    { dir: join(root, 'mv'), source: 'mv', depth: 2 },
+    { dir: join(root, 'toolbox'), source: 'toolbox', depth: 2 },
+    { dir: join(root, 'videoparse'), source: 'videoparse', depth: 2 },
+    { dir: join(root, 'comfyui', 'out'), source: 'comfyui/out', depth: 1 },
+    { dir: join(root, 'animate'), source: 'animate', depth: 1 },
+  ]
+}
+
+interface MediaItem {
+  path: string
+  absolutePath: string
+  mediaUrl: string
+  kind: 'image' | 'video' | 'other'
+  source: string
+  bytes: number
+  mtimeMs: number
+}
+
+/** 递归收集，带深度与条数上限，避免大目录把一次工具调用拖死。 */
+function collect(dir: string, source: string, depth: number, out: MediaItem[], budget: { left: number }): void {
+  if (budget.left <= 0 || depth < 0) return
+  let entries: string[]
+  try {
+    entries = readdirSync(dir)
+  } catch {
+    return
+  }
+  for (const name of entries) {
+    if (budget.left <= 0) return
+    const full = join(dir, name)
+    let stat: ReturnType<typeof statSync>
+    try {
+      stat = statSync(full)
+    } catch {
+      continue
+    }
+    if (stat.isDirectory()) {
+      collect(full, source, depth - 1, out, budget)
+      continue
+    }
+    if (!stat.isFile()) continue
+    const dot = name.lastIndexOf('.')
+    const ext = dot >= 0 ? name.slice(dot).toLowerCase() : ''
+    const isImage = IMAGE_EXT.has(ext)
+    const isVideo = VIDEO_EXT.has(ext) && !isImage
+    if (!isImage && !isVideo) continue
+    const rel = relative(dataRoot(), full)
+    out.push({
+      path: workspaceRelative(full),
+      absolutePath: full,
+      mediaUrl: mediaUrlOf(full),
+      kind: isImage ? 'image' : 'video',
+      source,
+      bytes: stat.size,
+      mtimeMs: stat.mtimeMs,
+    })
+    budget.left -= 1
+  }
+}
+
+async function listMedia(_host: AgentToolHost, raw: unknown): Promise<Record<string, unknown>> {
+  const args = asObject(raw)
+  const kind = optionalString(args, 'kind') ?? 'all'
+  if (kind !== 'all' && kind !== 'image' && kind !== 'video') {
+    throw new ArgsError('参数 kind 只能是 all / image / video')
+  }
+  const limitRaw = optionalNumber(args, 'limit') ?? 50
+  const limit = Math.min(Math.max(Math.trunc(limitRaw), 1), 200)
+
+  const items: MediaItem[] = []
+  // 预算给 4 倍 limit：目录里可能混着不关心的文件，先多收一点再截断。
+  const budget = { left: limit * 4 }
+  for (const root of mediaRoots()) {
+    if (budget.left <= 0) break
+    if (!existsSync(root.dir)) continue
+    collect(root.dir, root.source, root.depth, items, budget)
+  }
+
+  items.sort((a, b) => b.mtimeMs - a.mtimeMs)
+  const filtered = kind === 'all' ? items : items.filter(item => item.kind === kind)
+  const page = filtered.slice(0, limit)
+
+  return {
+    ok: true,
+    root: dataRoot(),
+    count: page.length,
+    truncated: filtered.length > page.length,
+    items: page,
+    viewHint:
+      '产物按落盘目录归档：agent/* 是本工具与生成历史的产出，dramas/* 是短剧项目素材。' +
+      '在面板「🎬 泡泡猫的影视工具」→「短剧」或「设置」页签里也能浏览同一批文件。',
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// 注册
+// ═══════════════════════════════════════════════════════════════════════
+
+/** 一条裸 ToolDefinition（DSH 接受原始 JSON Schema 注册，见文件头说明）。 */
+interface RawToolDefinition {
+  name: string
+  description: string
+  parameters: Record<string, unknown>
+  output: {
+    schema: Record<string, unknown>
+    render: (args: unknown, value: unknown) => Array<{ type: 'text'; text: string }>
+  }
+  execute: (args: unknown, exec: { signal: AbortSignal }) => Promise<unknown>
+}
+
+/** 把规范值渲染成模型可见的一段中文摘要。 */
+function renderText(value: unknown): Array<{ type: 'text'; text: string }> {
+  if (value === null || typeof value !== 'object') {
+    return [{ type: 'text', text: String(value) }]
+  }
+  const record = value as Record<string, unknown>
+  const lines: string[] = []
+  const push = (label: string, v: unknown): void => {
+    if (v !== undefined && v !== null && v !== '') lines.push(`${label}${String(v)}`)
+  }
+  push('状态：', record.status)
+  push('模型：', record.model)
+  push('厂商：', record.vendor)
+  push('路径：', record.path)
+  push('耗时：', record.elapsedMs !== undefined ? `${record.elapsedMs}ms` : undefined)
+  push('大小：', record.bytes !== undefined ? `${record.bytes} bytes` : undefined)
+  push('进度：', record.progress !== undefined ? `${record.progress}%` : undefined)
+  push('错误：', record.error)
+  push('提示：', record.note)
+  push('查看：', record.viewHint)
+  if (Array.isArray(record.items)) {
+    lines.push(`共 ${record.count ?? record.items.length} 条（root=${String(record.root ?? '')}）：`)
+    for (const item of record.items as Array<Record<string, unknown>>) {
+      lines.push(`  - [${String(item.kind)}] ${String(item.path)} (${String(item.bytes)} bytes, ${String(item.source)})`)
+    }
+  }
+  if (lines.length === 0) lines.push(JSON.stringify(value))
+  // 兜底再给一次结构化原文：模型需要字段级细节时不能只拿到摘要。
+  if (record.path !== undefined || record.jobId !== undefined) {
+    lines.push('', JSON.stringify(value))
+  }
+  return [{ type: 'text', text: lines.join('\n') }]
+}
+
+/**
+ * 注册三把工具 + 轮询工具。
+ *
+ * @param ctx - 插件上下文，仅用于把注册挂进 effect（插件卸载即注销）。
+ * @param tools - `ctx.tools`；服务不存在时（离线冒烟、精简 profile）直接跳过，
+ *                **绝不抛错** —— 面板功能不能因为少了工具服务而整体不可用。
+ * @param host - 由 index.ts 注入的宿主能力（Key 解析 + 上游调用）。
+ * @returns 注册成功的工具名；未注册时返回空数组。
+ */
+export function registerAgentTools(
+  ctx: Context,
+  tools: ToolRegistryLike | undefined,
+  host: AgentToolHost,
+): AgentToolRegistration {
+  const empty: AgentToolRegistration = { names: [] }
+  if (tools === undefined || typeof tools.register !== 'function') return empty
+  // 先取绑定后的方法：注册表的 register 是类方法，丢掉 this 会挂；
+  // 顺便也让下面 effect 闭包里的调用拿到稳定的窄化类型。
+  const registerTool: (definition: unknown) => () => void = tools.register.bind(tools)
+
+  const wrap = (
+    name: string,
+    description: string,
+    parameters: Record<string, unknown>,
+    schema: Record<string, unknown>,
+    run: (args: unknown) => Promise<Record<string, unknown>>,
+  ): RawToolDefinition => ({
+    name,
+    description,
+    parameters,
+    output: {
+      schema,
+      render: (_args, value) => renderText(value),
+    },
+    async execute(args, exec) {
+      // DSH 约定：工具主体必须响应取消信号。轮询/下载都会周期性看一眼。
+      if (exec.signal.aborted) {
+        throw new Error('调用已被取消')
+      }
+      try {
+        return await run(args)
+      } catch (error) {
+        // 抛出即 isError；message 已经是给模型看的可读中文。
+        if (error instanceof ArgsError || error instanceof Error) throw error
+        throw new Error(String(error))
+      }
+    },
+  })
+
+  const definitions: RawToolDefinition[] = [
+    wrap(
+      'agnes_generate_image',
+      '用「泡泡猫的影视工具」的文生图 / 图生图能力生成一张图片，落盘后返回相对路径、耗时与所用模型。' +
+      '入参 prompt 必填；model 默认 agnes-image-2.5-flash；size 如 1024x1024；ratio 如 1:1；' +
+      'seed 为可选整数种子；images 为可选的参考图数组（URL 或 data URL，用于图生图）。' +
+      '缺厂商 Key 时错误里会写明具体变量名（如 AGNES_API_KEY）。厂商 URL 24 小时过期，本工具一律落盘返回。',
+      {
+        type: 'object',
+        properties: {
+          prompt: { type: 'string', description: '画面描述，必填' },
+          model: { type: 'string', description: '图像模型 id，默认 agnes-image-2.5-flash' },
+          size: { type: 'string', description: '像素尺寸，如 1024x1024' },
+          ratio: { type: 'string', description: '宽高比，如 1:1、16:9' },
+          seed: { type: 'number', description: '随机种子（整数）' },
+          images: { type: 'array', items: { type: 'string' }, description: '参考图 URL 或 data URL' },
+        },
+        required: ['prompt'],
+      },
+      IMAGE_OUTPUT_SCHEMA,
+      args => generateImage(host, args),
+    ),
+    wrap(
+      'agnes_generate_video',
+      '提交一个文生视频 / 图生视频任务（异步）。视频要几十秒到几分钟，所以本工具**只负责提交**，' +
+      '立即返回 jobId；之后用 agnes_poll_job 轮询，建议每次间隔 5-10 秒。' +
+      '入参 prompt 必填；model 默认 agnes-video-2.5-flash；size 分辨率档（如 720P）；aspectRatio 如 16:9；' +
+      'seconds 时长；mode 可为 text/keyframe/reference；images 为参考图。' +
+      '提交不重试（重复提交会创建第二个任务并重复扣额度）。',
+      {
+        type: 'object',
+        properties: {
+          prompt: { type: 'string', description: '视频描述，必填' },
+          model: { type: 'string', description: '视频模型 id，默认 agnes-video-2.5-flash' },
+          size: { type: 'string', description: '分辨率档，如 720P / 1080P' },
+          aspectRatio: { type: 'string', description: '宽高比，如 16:9' },
+          seconds: { type: 'string', description: '时长秒数，如 5' },
+          mode: { type: 'string', enum: ['text', 'keyframe', 'reference'], description: '生成模式' },
+          seed: { type: 'number', description: '随机种子（整数）' },
+          images: { type: 'array', items: { type: 'string' }, description: '参考图 URL 或 data URL' },
+          firstFrame: { type: 'string', description: '首帧图 URL 或 data URL（mode=keyframe）' },
+          lastFrame: { type: 'string', description: '尾帧图 URL 或 data URL（mode=keyframe）' },
+        },
+        required: ['prompt'],
+      },
+      VIDEO_OUTPUT_SCHEMA,
+      args => generateVideo(host, args),
+    ),
+    wrap(
+      'agnes_poll_job',
+      '轮询 agnes_generate_video 提交的任务状态。拿到 completed 时返回落盘后的相对路径、绝对路径与耗时；' +
+      'failed 时返回可读的失败原因。任务保留 7 天。若仍是 running，请间隔 5-10 秒后再次调用，不要连续高频轮询。',
+      {
+        type: 'object',
+        properties: {
+          jobId: { type: 'string', description: 'agnes_generate_video 返回的 jobId' },
+        },
+        required: ['jobId'],
+      },
+      POLL_OUTPUT_SCHEMA,
+      args => pollJob(host, args),
+    ),
+    wrap(
+      'agnes_list_media',
+      '列出「泡泡猫的影视工具」已经落盘的图片与视频（短剧素材、口播、合成片段、本工具产出与生成历史）。' +
+      '返回相对路径、绝对路径、大小与修改时间，按最新在前排序。' +
+      'kind 可为 all/image/video，默认 all；limit 默认 50，最大 200。厂商 URL 会过期，本工具只报落盘文件。',
+      {
+        type: 'object',
+        properties: {
+          kind: { type: 'string', enum: ['all', 'image', 'video'], description: '只列某一类' },
+          limit: { type: 'number', description: '最多返回多少条（1-200，默认 50）' },
+        },
+      },
+      LIST_OUTPUT_SCHEMA,
+      args => listMedia(host, args),
+    ),
+  ]
+
+  const names: string[] = []
+  ctx.effect(() => {
+    const disposers: Array<() => void> = []
+    for (const definition of definitions) {
+      try {
+        disposers.push(registerTool(definition))
+        names.push(definition.name)
+      } catch (error) {
+        // 单把工具注册失败（重名、schema 不合规）不该连累其余工具，
+        // 更不能让整个插件 apply 抛错导致面板不可用。
+        console.warn(`[dsh-agnes-studio] 工具 ${definition.name} 注册失败：`, error)
+      }
+    }
+    return () => { for (const dispose of disposers) dispose() }
+  }, 'dsh-agnes-studio: agent tools')
+
+  return { names }
+}

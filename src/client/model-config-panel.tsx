@@ -13,6 +13,11 @@
 import { createElement, useCallback, useEffect, useState } from './react-shim.ts'
 import { iconSvg } from './icons.ts'
 import { clearModelCatalog, loadModelCatalog, type ModelCatalog, type ModelOption } from './models-catalog.ts'
+// 「有更新」徽标：模块加载即装标题栏那枚（自愈式 DOM 插入，见 update-badge.tsx），
+// 页面里那枚由下方 <UpdateBadgeMount/> 挂载。
+import { installTitlebarBadge, UpdateBadgeMount } from './update-badge.tsx'
+
+installTitlebarBadge()
 
 /** 厂商视图（与宿主 VendorView 对齐）。 */
 interface VendorView {
@@ -59,9 +64,10 @@ interface ConfigView {
   videoModels?: Record<string, string>
 }
 
-/** 来源标签。 */
+/** 来源标签。`card` = DSH 官方「插件配置」卡片（T3 新增的一处来源）。 */
 const SOURCE_LABEL: Record<string, string> = {
   file: '本页配置',
+  card: '插件配置卡片',
   credentials: 'DSH 凭据',
   env: '.env 环境变量',
   'built-in': '无需配置',
@@ -570,7 +576,7 @@ export function ModelConfigPanel(): unknown {
           style: { ...inputStyle, flex: '0 0 200px' },
           type: 'password',
           value: d.apiKey,
-          placeholder: vendor.configured ? '留空 = 不修改' : '填入密钥',
+          placeholder: vendor.configured ? '留空 = 不修改' : '建议用官方卡片填写（此处仍可用）',
           onChange: (e: Event) => {
             const value = (e.target as HTMLInputElement).value
             setDraft(prev => ({ ...prev, [vendor.id]: { ...prev[vendor.id] ?? { baseUrl: '', apiKey: '' }, apiKey: value } }))
@@ -602,6 +608,8 @@ export function ModelConfigPanel(): unknown {
   }
 
   return createElement('div', { className: 'agnes-mcfg' },
+    // 有更新时这里会出现一枚「x.y.z 可用」（标题栏与插件详情页各还有一枚）
+    createElement('div', { className: 'agnes-mcfg-update' }, createElement(UpdateBadgeMount)),
     error !== '' ? createElement('div', { style: { ...HINT, color: '#ff9a9a', marginBottom: '10px' } }, `操作失败：${error}`) : null,
     notice !== '' ? createElement('div', { style: { ...HINT, color: '#7ee0a8', marginBottom: '10px' } }, notice) : null,
 
@@ -626,8 +634,17 @@ export function ModelConfigPanel(): unknown {
     // ── 厂商 ──
     createElement('div', { className: 'agnes-section' },
       createElement('div', { className: 'agnes-section-title' }, '厂商密钥与端点'),
+      // T3：填写入口指向 DSH 官方「插件配置」卡片。
+      // 措辞上只说「两种方式都有效、建议用官方卡片」——**不出现「迁移」字样**，
+      // 也绝不暗示旧配置会被清掉（双写策略见 src/index.ts 的 Config 段注释）。
+      createElement('div', {
+        className: 'agnes-mcfg-note',
+        style: { marginBottom: '8px' },
+      },
+        '填写建议用官方入口：插件 → 插件配置 → dsh-agnes-studio。' +
+        '本页输入框仍然有效（两种方式都有效，保存时会同步到同一处），老配置不会丢。'),
       createElement('div', { style: { ...HINT, marginBottom: '10px' } },
-        '填了就存在本机（', view.configPath, '），只由宿主进程调用时使用，网页里只会看到打码后的形态。优先级：本页配置 → DSH 凭据 → .env。'),
+        '旧存储位置：', view.configPath, '。密钥只存本机、只由宿主进程调用时使用，网页里只会看到打码后的形态。优先级：本页配置 → DSH 凭据 → .env。'),
       ...view.vendors.map(vendorRow),
     ),
 

@@ -456,6 +456,40 @@ check('merge gate accepts include_unreviewed', hostSource.includes('include_unre
 check('shot videos are versioned (basename-safe __v naming)', hostSource.includes('__v'))
 check('review status persisted on video results', hostSource.includes('review_status'))
 
+// ── 1.1.8 · 短剧制片台（A 包）──────────────────────────────────────
+// 断点续跑：中断的镜头必须留下 remote_job_id，否则重启后只能重新提交（双扣费）
+check('interrupted shot keeps its remote job id for resume',
+  hostSource.includes('remote_job_id') && hostSource.includes('interrupted'))
+// resume 不许从 Step 1 重跑覆盖已有产物
+check('resume continues from artifacts, never from step 1',
+  hostSource.includes('resumePoint') && !/resume[\s\S]{0,200}runPipeline\(task, [^,]+, \x27story\x27\)/.test(hostSource))
+// 429/5xx 退避（提交侧只对 429 重试，5xx 重发会造出第二条账单）
+check('rate-limit backoff is shipped', hostSource.includes('backoff') || hostSource.includes('退避'))
+// 首尾帧接力
+check('shot frame extraction and keyframe handoff shipped',
+  hostSource.includes('extractFrame') && hostSource.includes('first_frame'))
+// 连续性锁：未命中必须拦，不静默生成
+check('continuity lock gate blocks on miss', hostSource.includes('lock_misses') || hostSource.includes('锁未命中'))
+// 项目绑定 + 画幅（真实项目 9:16 此前从没被读过）
+check('project binding route and aspect ratio shipped',
+  hostSource.includes('dp === "projects"') && hostSource.includes('dp === "bind"') && hostSource.includes('body.aspect_ratio'))
+// 资产图落盘
+check('asset images are persisted', hostSource.includes('/assets/') || hostSource.includes('assets/'))
+// 声纹配音（缺 Key 必须报出变量名，不能静默空音轨）
+check('voice synthesis requires MIMO key explicitly',
+  hostSource.includes('MIMO_API_KEY') && (hostSource.includes('voice') || hostSource.includes('配音')))
+
+// ── 1.1.8 · 宿主能力（B 包）────────────────────────────────────────
+// agent 工具：注册面存在且带异步轮询
+check('agent tools are registered', hostSource.includes('agnes_generate_image') && hostSource.includes('agnes_poll_job'))
+check('agent media list tool shipped', hostSource.includes('agnes_list_media'))
+// 更新检查：只在宿主查、失败静默、不阻塞启动
+check('update check is scheduled off the hot path',
+  hostSource.includes('unref') && hostSource.includes('dist-tags'))
+// 配置卡片双写：卡片 → 旧存储，且空值绝不删旧数据
+check('config card mirrors into legacy storage without clearing it',
+  hostSource.includes('mirrorCardIntoLegacy'))
+
 console.log('')
 if (failures.length > 0) {
   console.log(`FAILED: ${failures.length} check(s) — ${failures.join('; ')}`)

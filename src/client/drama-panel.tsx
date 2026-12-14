@@ -15,9 +15,12 @@ import { injectStyles } from './styles.ts'
 import { renderNewTaskForm, renderTaskList, renderCenter, renderRight, type DramaViewVars } from './drama-views.tsx'
 import {
   type DramaTask, type DramaPreflightReport, type ReworkReason, type VideoResult, type VideoVersion,
+  type DramaProjectCandidate, type DramaShot, type DramaAsset,
   createDrama, getDramaStatus, stopDrama, resumeDrama, confirmDrama, regenerateDrama,
   generateAllShotVideos, mergeDrama, pollDramaStatus, saveDramaTask, listDramaTasks, deleteDramaTask,
   reviewShot, requestPreflight, loadCostPerSecond, saveCostPerSecond,
+  listDramaProjects, bindDramaProject, extractShotFrame, assetAction, voiceAction, updateShotSettings,
+  confirmVideoShot, matchedAssetNames,
 } from './drama.ts'
 
 // ─── Constants ────────────────────────────────────────────────────────────
@@ -79,6 +82,27 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
   const [costPerSecond, setCostPerSecondState] = useTypedState<number>(() => loadCostPerSecond())
   // 每镜预览哪一版：纯本地视图状态，不写回 Host
   const [previewVersions, setPreviewVersions] = useTypedState<Record<number, string>>({})
+
+  // ── P0-3 项目绑定 ──
+  const [projects, setProjects] = useTypedState<DramaProjectCandidate[]>([])
+  const [bindOpen, setBindOpen] = useTypedState(false)
+  const [bindBusy, setBindBusy] = useTypedState(false)
+  const [bindMessage, setBindMessage] = useTypedState('')
+
+  // ── P0-2 首尾帧 / 锁 ──
+  const [extracting, setExtracting] = useTypedState<number | null>(null)
+  const [forceReasons, setForceReasons] = useTypedState<Record<number, string>>({})
+
+  // ── P1-4 资产图 / 种子 ──
+  const [assetImages, setAssetImages] = useTypedState<Record<number, string>>({})
+  const [assetGenerating, setAssetGenerating] = useTypedState<number | null>(null)
+  const [globalSeed, setGlobalSeed] = useTypedState<number | undefined>(undefined)
+
+  // ── P1-5 配音 ──
+  const [voicing, setVoicing] = useTypedState<number | null>(null)
+  const [voiceBusy, setVoiceBusy] = useTypedState(false)
+  const [voiceMap, setVoiceMap] = useTypedState<Record<string, string>>({})
+  const [bgmVolume, setBgmVolume] = useTypedState(0.4)
 
   // Polling ref so we can clean up on unmount
   const stopPollRef = useRef<(() => void) | null>(null)
@@ -306,12 +330,17 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
       if (!currentTask) return
       try {
         setError('')
-        await confirmDrama(currentTask.drama_id, {
-          field: 'video',
+        // 用会带错误回来的版本：锁被拦下时必须当场看见红字，而不是等下一次轮询
+        const r = await confirmVideoShot(currentTask.drama_id, {
           shot_index: shotIndex,
-          action: 'start',
           cost_per_second: costPerSecond,
         })
+        if (!r.ok) {
+          setError(r.error || '生成视频失败')
+          const fresh = await getDramaStatus(currentTask.drama_id).catch(() => null)
+          if (fresh) { setCurrentTask(fresh); saveDramaTask(fresh) }
+          return
+        }
         // 乐观置为生成中，防连点；服务端还有 409 + 并发锁兜底
         patchShotLocal(shotIndex, { status: 'generating', error: undefined })
         startPolling(currentTask.drama_id)
@@ -320,6 +349,256 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
       }
     },
     [currentTask, costPerSecond, patchShotLocal, startPolling],
+  )
+
+  // ── P0-3 项目绑定 ──────────────────────────────────────────────────────
+  const handleToggleProjects = useCallback(async () => {
+    if (bindOpen) { setBindOpen(false); return }
+    setBindOpen(true)
+    setBindMessage('')
+    setBindBusy(true)
+    try {
+      const list = await listDramaProjects()
+      setProjects(list)
+      if (list.length === 0) setBindMessage('没找到可绑定的项目目录。')
+    } catch (e) {
+      setBindMessage(`❌ ${e instanceof Error ? e.message : String(e)}`)
+    } finally {
+      setBindBusy(false)
+    }
+  }, [bindOpen, setProjects, setBindMessage, setBindBusy])
+
+  const handleBindProject = useCallback(
+    async (root: string, dir: string) => {
+      if (!currentTask) return
+      setBindBusy(true)
+      setBindMessage('')
+      try {
+        const r = await bindDramaProject(currentTask.drama_id, root, dir)
+        if (!r.ok) { setBindMessage(`❌ ${r.error || '绑定失败'}`); return }
+        const warn = (r.warnings || []).map((w) => `⚠ ${w}`).join(' ')
+        setBindMessage(
+          `已绑定 ${dir}：${r.shots} 镜` +
+            (r.aspect_ratio ? ` · ${r.aspect_ratio}` : '') +
+            (r.locks ? ` · ${r.locks} 条连续性锁` : '') +
+            (warn ? ` ${warn}` : ''),
+        )
+        setBindOpen(false)
+        const fresh = await getDramaStatus(currentTask.drama_id)
+        setCurrentTask(fresh)
+        saveDramaTask(fresh)
+        void listDramaTasks().then(setTaskList)
+        startPolling(currentTask.drama_id)
+      } catch (e) {
+        setBindMessage(`❌ ${e instanceof Error ? e.message : String(e)}`)
+      } finally {
+        setBindBusy(false)
+      }
+    },
+    [currentTask, startPolling, setBindBusy, setBindMessage, setBindOpen, setTaskList],
+  )
+
+  // ── P0-2 首尾帧接力 ────────────────────────────────────────────────────
+  const handleExtractFrame = useCallback(
+    async (shotIndex: number, at: 'first' | 'last', fromShotIndex?: number) => {
+      if (!currentTask) return
+      setExtracting(shotIndex)
+      setError('')
+      setNotice('')
+      try {
+        const r = await extractShotFrame(currentTask.drama_id, {
+          shot_index: shotIndex,
+          at,
+          from_shot_index: fromShotIndex,
+        })
+        if (!r.ok) { setError(r.error || '抽帧失败'); return }
+        const fresh = await getDramaStatus(currentTask.drama_id)
+        setCurrentTask(fresh)
+        saveDramaTask(fresh)
+        setNotice(
+          `已取${r.from_version ? `镜头 ${r.from_version} 所在版本` : ''}的${at === 'last' ? '末帧' : '首帧'} → 镜头 ${shotIndex}`,
+        )
+      } catch (e) {
+        setError(e instanceof Error ? e.message : '抽帧失败')
+      } finally {
+        setExtracting(null)
+      }
+    },
+    [currentTask, setExtracting, setError, setNotice],
+  )
+
+  // ── 锁面：强制生成 ─────────────────────────────────────────────────────
+  const handleForceReasonChange = useCallback((shotIndex: number, value: string) => {
+    setForceReasons((prev) => ({ ...prev, [shotIndex]: value }))
+  }, [setForceReasons])
+
+  const handleForceGenerate = useCallback(
+    async (shotIndex: number, reason: string) => {
+      if (!currentTask) return
+      try {
+        setError('')
+        setNotice('')
+        const r = await confirmVideoShot(currentTask.drama_id, {
+          shot_index: shotIndex,
+          cost_per_second: costPerSecond,
+          force: true,
+          force_reason: reason,
+        })
+        if (!r.ok) { setError(r.error || '强制生成失败'); return }
+        setForceReasons((prev) => { const next = { ...prev }; delete next[shotIndex]; return next })
+        patchShotLocal(shotIndex, { status: 'generating', error: undefined })
+        setNotice(`镜头 ${shotIndex} 已强制生成，原因已记录：${reason}`)
+        startPolling(currentTask.drama_id)
+      } catch (e) {
+        setError(e instanceof Error ? e.message : '强制生成失败')
+      }
+    },
+    [currentTask, costPerSecond, patchShotLocal, startPolling, setForceReasons, setNotice],
+  )
+
+  // ── P1-4 资产图 ────────────────────────────────────────────────────────
+  const loadAssetImage = useCallback(
+    async (assetIndex: number) => {
+      if (!currentTask) return
+      try {
+        const r = await assetAction(currentTask.drama_id, { action: 'read', asset_index: assetIndex })
+        if (r.ok && r.data_url) setAssetImages((prev) => ({ ...prev, [assetIndex]: r.data_url as string }))
+      } catch { /* 单张读失败不影响其余图片 */ }
+    },
+    [currentTask, setAssetImages],
+  )
+
+  const handleGenerateAsset = useCallback(
+    async (assetIndex: number) => {
+      if (!currentTask) return
+      setAssetGenerating(assetIndex)
+      setError('')
+      try {
+        const r = await assetAction(currentTask.drama_id, { action: 'generate', asset_index: assetIndex })
+        if (!r.ok) { setError(r.error || '素材图生成失败'); return }
+        const fresh = await getDramaStatus(currentTask.drama_id)
+        setCurrentTask(fresh)
+        saveDramaTask(fresh)
+        await loadAssetImage(assetIndex)
+      } catch (e) {
+        setError(e instanceof Error ? e.message : '素材图生成失败')
+      } finally {
+        setAssetGenerating(null)
+      }
+    },
+    [currentTask, loadAssetImage, setAssetGenerating, setError],
+  )
+
+  const handleApproveAsset = useCallback(
+    async (assetIndex: number, approve: boolean) => {
+      if (!currentTask) return
+      setError('')
+      try {
+        const r = await assetAction(currentTask.drama_id, {
+          action: approve ? 'approve' : 'unapprove',
+          asset_index: assetIndex,
+        })
+        if (!r.ok) { setError(r.error || '操作失败'); return }
+        const fresh = await getDramaStatus(currentTask.drama_id)
+        setCurrentTask(fresh)
+        saveDramaTask(fresh)
+      } catch (e) {
+        setError(e instanceof Error ? e.message : '操作失败')
+      }
+    },
+    [currentTask, setError],
+  )
+
+  // ── P1-4 种子 ──────────────────────────────────────────────────────────
+  const handleGlobalSeedChange = useCallback(
+    (value: number | undefined) => {
+      setGlobalSeed(value)
+      if (!currentTask) return
+      void voiceAction(currentTask.drama_id, { action: 'settings', global_seed: value })
+        .then((r) => { if (!r.ok) setError(r.error || '种子保存失败') })
+        .catch(() => { /* 保存失败会在下一次状态轮询里被真实值覆盖 */ })
+    },
+    [currentTask, setGlobalSeed, setError],
+  )
+
+  const handleSeedChange = useCallback(
+    (shotIndex: number, seed: number | undefined) => {
+      if (!currentTask) return
+      // 乐观更新：种子是纯本地视图输入，先让输入框跟手，再让宿主确认
+      const shots = (currentTask.shots || []).map((s: DramaShot) => (s.shot_index === shotIndex ? { ...s, seed } : s))
+      const next: DramaTask = {
+        ...currentTask,
+        shots,
+        storyboard: currentTask.storyboard ? { shots } : currentTask.storyboard,
+      }
+      setCurrentTask(next)
+      saveDramaTask(next)
+      void updateShotSettings(currentTask.drama_id, { shot_index: shotIndex, seed: seed ?? null }).then((r) => {
+        if (!r.ok) setError(r.error || '种子保存失败')
+      })
+    },
+    [currentTask, setCurrentTask, setError],
+  )
+
+  // ── P1-5 配音 ──────────────────────────────────────────────────────────
+  const handleVoiceShot = useCallback(
+    async (shotIndex: number) => {
+      if (!currentTask) return
+      setVoicing(shotIndex)
+      setError('')
+      try {
+        const r = await voiceAction(currentTask.drama_id, { action: 'synthesize', shot_index: shotIndex })
+        if (!r.ok) { setError(r.error || '配音失败'); return }
+        const fresh = await getDramaStatus(currentTask.drama_id)
+        setCurrentTask(fresh)
+        saveDramaTask(fresh)
+        setNotice(`镜头 ${shotIndex} 配音完成`)
+      } catch (e) {
+        setError(e instanceof Error ? e.message : '配音失败')
+      } finally {
+        setVoicing(null)
+      }
+    },
+    [currentTask, setVoicing, setError, setNotice],
+  )
+
+  const handleVoiceAll = useCallback(async () => {
+    if (!currentTask) return
+    setVoiceBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const r = await voiceAction(currentTask.drama_id, { action: 'synthesize_all' })
+      if (!r.ok) { setError(r.error || '全片配音启动失败'); return }
+      setNotice(`已排队 ${r.queued} 镜配音，进度看任务状态条…`)
+      startPolling(currentTask.drama_id)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '全片配音启动失败')
+    } finally {
+      setVoiceBusy(false)
+    }
+  }, [currentTask, setVoiceBusy, setError, setNotice, startPolling])
+
+  const handleVoiceMapChange = useCallback(
+    (speaker: string, voice: string) => {
+      const next = { ...(voiceMap || {}), [speaker]: voice }
+      setVoiceMap(next)
+      if (!currentTask) return
+      void voiceAction(currentTask.drama_id, { action: 'settings', voice_map: next }).then((r) => {
+        if (!r.ok) setError(r.error || '音色映射保存失败')
+      })
+    },
+    [voiceMap, currentTask, setVoiceMap, setError],
+  )
+
+  const handleBgmVolumeChange = useCallback(
+    (value: number) => {
+      const v = isFinite(value) && value >= 0 ? Math.min(1, value) : 0.4
+      setBgmVolume(v)
+      if (!currentTask) return
+      void voiceAction(currentTask.drama_id, { action: 'settings', bgm_volume: v })
+    },
+    [currentTask, setBgmVolume],
   )
 
   /**
@@ -440,8 +719,45 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
     }
   }, [currentTask?.drama_id, currentTask?.updated_at, includeUnreviewed, costPerSecond])
 
-  /** 把「已通过」的镜头合成为成片；未通过时由门禁给出可读清单 */
-  const handleMerge = useCallback(
+  // ── 素材图按需读取 ─────────────────────────────────────────────────────
+  // 素材存在 `dramas/<id>/assets/` 子目录，而媒体路由只放行 basename，所以走
+  // `read` 转成 data URL。用「状态+文件名」当签名：只在真的变了时才取一次，
+  // 否则每 3 秒的轮询都会把所有素材重新 base64 一遍。
+  const assetSig = (currentTask?.assets || []).map((a: DramaAsset) => `${a.status}:${a.local_file || ''}`).join('|')
+  useEffect(() => {
+    if (!currentTask) return
+    const list = currentTask.assets || []
+    const dramaId = currentTask.drama_id
+    let alive = true
+    void (async () => {
+      for (let i = 0; i < list.length; i++) {
+        const a = list[i]
+        if (a.status !== 'done' || !a.local_file) continue
+        try {
+          const r = await assetAction(dramaId, { action: 'read', asset_index: i })
+          if (!alive) return
+          if (r.ok && r.data_url) {
+            const url = r.data_url
+            setAssetImages((prev) => (prev[i] ? prev : { ...prev, [i]: url }))
+          }
+        } catch { /* 单张读失败不影响其余图片 */ }
+      }
+    })()
+    return () => { alive = false }
+  }, [currentTask?.drama_id, assetSig])
+
+  // ── 项目设置回读 ──────────────────────────────────────────────────────
+  // 只在换任务时同步一次：放进 updated_at 的依赖里会让用户刚填的种子被
+  // 下一次轮询带回来的旧值冲掉。
+  useEffect(() => {
+    if (!currentTask) return
+    setGlobalSeed(currentTask.global_seed)
+    setVoiceMap(currentTask.voice_map || {})
+    setBgmVolume(typeof currentTask.bgm_volume === 'number' ? currentTask.bgm_volume : 0.4)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentTask?.drama_id])
+
+  /** 把「已通过」的镜头合成为成片；未通过时由门禁给出可读清单 */  const handleMerge = useCallback(
     async (withSubtitles: boolean) => {
       if (!currentTask || merging) return
       setMerging(true)
@@ -461,7 +777,10 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
         setFinalCut({ url: r.url || '', duration: r.duration || 0, shots: r.shots || 0 })
         setNotice(
           `成片已生成：${r.shots} 个镜头，${Number(r.duration || 0).toFixed(1)} 秒` +
-            (includeUnreviewed ? '（包含未审镜头）' : ''),
+            (r.voiced ? `，${r.voiced} 镜配音` : '') +
+            (includeUnreviewed ? '（包含未审镜头）' : '') +
+            // 配音没混进去不能藏着：画面交付了，但声音缺了必须当场说
+            (r.voice_warning ? ` ⚠ ${r.voice_warning}` : ''),
         )
         startPolling(currentTask.drama_id)
       } catch (e) {
@@ -474,16 +793,42 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
   )
 
   // ── New task panel ────────────────────────────────────────────────────
+  // ── 新增视图变量（P0/P1）──────────────────────────────────────────────
+  const shotsForTask = currentTask?.shots || currentTask?.storyboard?.shots || []
+  const shotRefs: Record<number, string[]> = {}
+  if (currentTask) {
+    for (const s of shotsForTask) {
+      const names = matchedAssetNames(currentTask, s)
+      if (names.length > 0) shotRefs[s.shot_index] = names
+    }
+  }
+
   // ── 视图变量汇总（传给 drama-views.tsx 的四个视图）────────────────────────
   const viewVars: DramaViewVars = {
     currentTask, taskList, prompt, textModel, imageModel, videoModel, shotDuration, loading, error,
     editContent, selectedTaskId, merging, ffStatus, notice, finalCut,
     preflight, costPerSecond, includeUnreviewed, previewVersions,
+    projects, bindOpen, bindBusy, bindMessage,
+    extracting, forceReasons, assetImages, assetGenerating, shotRefs,
+    globalSeed, voicing, voiceBusy, voiceMap, bgmVolume,
     setPrompt, setTextModel, setImageModel, setVideoModel, setShotDuration, setLoading, setError, setEditContent,
     setTaskList, setSelectedTaskId, setIncludeUnreviewed, setCostPerSecond: handleCostPerSecondChange,
     handleStart, handleSelectTask, handleStop, handleResume, handleDeleteTask, handleConfirmField,
     handleRegenerateStep, handleConfirmVideoShot, handleGenerateBatch, handleReviewShot,
     handlePreviewVersion, handleMerge,
+    onToggleProjects: handleToggleProjects,
+    onBindProject: handleBindProject,
+    onExtractFrame: handleExtractFrame,
+    onForceReasonChange: handleForceReasonChange,
+    onForceGenerate: handleForceGenerate,
+    onGenerateAsset: handleGenerateAsset,
+    onApproveAsset: handleApproveAsset,
+    onGlobalSeedChange: handleGlobalSeedChange,
+    onSeedChange: handleSeedChange,
+    onVoiceShot: handleVoiceShot,
+    onVoiceAll: handleVoiceAll,
+    onVoiceMapChange: handleVoiceMapChange,
+    onBgmVolumeChange: handleBgmVolumeChange,
     imgOpts, vidOpts,
   }
 

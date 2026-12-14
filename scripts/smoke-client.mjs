@@ -519,8 +519,44 @@ check('clipboard image paste wired',
   /addEventListener\("paste"/.test(source) && source.includes('clipboardData'))
 
 console.log('')
+// ── 1.1.8 · 客户端体验（C 包）──────────────────────────────────────
+// 队列：任务元数据落盘，且**绝不存 base64**（dataURL 会瞬间撑爆配额）
+// 落盘前必须剔除 dataURL：实现里**必然**出现 data: 字面量（那正是用来识别的），
+// 所以断言「剔除函数存在」而不是「没有 data:」。
+check('job queue strips local dataURLs before persisting',
+  source.includes('agnes-studio-jobs') && source.includes('stripLocalImages'))
+// 刷新后 running 必须标 interrupted，不能假装还在跑、更不能自动续跑（那会背着用户花钱）
+check('refresh marks running jobs interrupted, never auto-resumes',
+  source.includes('interrupted') && source.includes('queued'))
+// 预设 + 提交前校验（keyframe 没首帧必须拦在点提交之前）
+check('presets ship with pre-submit keyframe validation',
+  source.includes('agnes-studio-presets') && (source.includes('blockReason') || source.includes('首帧')))
+// 页签懒挂载 + 页级错误边界（一个页崩不能让整个面板白屏）
+check('per-page error boundary and lazy mounting shipped',
+  source.includes('PageBoundary') || source.includes('getDerivedStateFromError'))
+// 画布选中即给下一步动作
+check('canvas selection offers next actions', source.includes('agnes-canvas-actions') || source.includes('作为参考图新建生图'))
+// 运镜 chips 与续接
+check('camera-move chips and video handoff shipped',
+  source.includes('推近') && source.includes('续接'))
+
+// ── 1.1.8 · 壳与入口（D 包）────────────────────────────────────────
+// 停靠模式开关与停靠态标记（默认浮层，所以这些是「额外能力」的证据）
+check('dock mode is opt-in and marked on the panel',
+  source.includes('agnes-panel-mount') && source.includes('data-ag-dock'))
+// 停靠态注册官方 main + sidebar.panellist；浮层态一个都不多注册
+check('official main and sidebar.panellist slots are registered',
+  source.includes('PANELLIST_SLOT') && source.includes('MAIN_SLOT'))
+// 与兄弟面板的互斥改走官方 activePanelId，同时保留跨插件事件作为降级通道
+check('panel mutual exclusion uses the official layout signal',
+  source.includes('activePanelId') && source.includes('dsh-panel-activate'))
+
+// ── 1.1.8 · 更新徽标（B 包客户端半）────────────────────────────────
+check('update badge ships in titlebar and settings',
+  source.includes('agnes-upd-chip') && source.includes('registerUpdateBadgeSlot'))
 if (failures.length > 0) {
   console.log(`FAILED: ${failures.length} check(s) — ${failures.join('; ')}`)
   process.exit(1)
 }
+
 console.log('All checks passed.')

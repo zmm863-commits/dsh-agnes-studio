@@ -46,10 +46,34 @@ interface Props {
   textModels: Record<string, string>
   imageModels: Record<string, string>
   videoModels: Record<string, string>
+
+  // ── 跨节点动作（T4）─────────────────────────────────────────────────────
+  // 画布自己不持有「切到哪一页 / 提示词写什么 / 队列排不排」—— 这些都在
+  // panel.tsx 手里，所以下面全是回调；画布只负责问「要不要做这一步」。
+  /** 写到提示词页：切页签 + 填 prompt（不产生费用）。 */
+  onWritePrompt?: (text: string, target: 'image' | 'video') => void
+  /** 图片 → 图生视频：入队一个首帧任务（会产生费用，调用方已先确认）。 */
+  onImageToVideo?: (url: string, text: string) => void
+  /** 图片 → 作为参考图新建生图：只导航与预填（不产生费用）。 */
+  onImageToEdit?: (url: string, text: string) => void
+  /** 文本 → 生成配图：入队一个图片任务（会产生费用，调用方已先确认）。 */
+  onTextToImage?: (text: string) => void
+  /** 视频 → 抽帧再编辑：切到生视频页并把该视频地址设为首帧。 */
+  onVideoContinue?: (url: string, text: string) => void
 }
 
-export function CanvasPanel({ textModels, imageModels, videoModels }: Props) {
+/**
+ * 「本会话不再问」的记忆。
+ *
+ * 用模块级变量而不是 localStorage：会话 = 本次页面打开，刷新即重置；
+ * 存进 localStorage 会变成「永久不再问」，那就把确认的意义抹掉了。
+ */
+let costConfirmedThisSession = false
+
+export function CanvasPanel(props: Props) {
   injectStyles()
+
+  const { textModels, imageModels, videoModels } = props
 
   const [doc, setDoc] = useState<CanvasDoc>(() => loadCanvas() ?? createStarterDoc())
   const [selected, setSelected] = useState<string>('')
@@ -57,6 +81,12 @@ export function CanvasPanel({ textModels, imageModels, videoModels }: Props) {
   const [error, setError] = useState('')
   const [linkFrom, setLinkFrom] = useState<string>('')
   const [spaceDown, setSpaceDown] = useState(false)
+  /** 放大查看的图片地址（空串 = 不展示）。 */
+  const [zoomUrl, setZoomUrl] = useState<string>('')
+  /** 跨节点「会产生费用」的轻确认（空 = 没有待确认的动作）。 */
+  const [pendingCost, setPendingCost] = useState<{ label: string; run: () => void } | null>(null)
+  /** 勾选「本会话不再问」（只活到刷新为止）。 */
+  const [noAskAgain, setNoAskAgain] = useState(false)
 
   const wrapRef = useRef<any>(null)
   const dragRef = useRef<any>(null)
@@ -256,9 +286,83 @@ export function CanvasPanel({ textModels, imageModels, videoModels }: Props) {
     setSelected('')
   }, [])
 
+  // ── 选中节点 → 下一步（T4）──────────────────────────────────────────────
+
+  /**
+   * 会花钱的跨节点动作先过一道轻确认。
+   *
+   * 「首次触发 + 本会话不再问」是常见折中：第一次要说清楚这是付费动作，
+   * 之后重复点同一批动作不该每次都拦一道（见 costConfirmedThisSession）。
+   * @param label - 动作名，写进确认文案。
+   * @param run - 用户确认后真正执行的动作。
+   */
+  const askCost = useCallback((label: string, run: () => void) => {
+    if (costConfirmedThisSession) { run(); return }
+    setPendingCost({ label, run })
+  }, [])
+
+  /** 确认执行：顺手把「本会话不再问」记下来。 */
+  const confirmCost = useCallback(() => {
+    const pending = pendingCost
+    if (pending === null) return
+    if (noAskAgain) costConfirmedThisSession = true
+    setPendingCost(null)
+    pending.run()
+  }, [pendingCost, noAskAgain])
+
+  /** 一个操作条按钮（统一尺寸，避免操作条忽宽忽窄）。 */
+  const actionBtn = (label: string, title: string, onClick: () => void, primary = false): unknown =>
+    createElement('button', {
+      className: `agnes-btn agnes-btn-sm ${primary ? 'agnes-btn-primary' : 'agnes-btn-secondary'}`,
+      title,
+      onClick,
+    }, label)
+
+  /**
+   * 按节点类型给出「下一步」。
+   *
+   * 没有产物的节点（还没生成过）不给跨节点动作 —— 没有 URL 就没有下一步，
+   * 摆一排点不动的按钮只会让人以为功能坏了。
+   * @param node - 选中的节点。
+   * @returns 按钮列表。
+   */
+  const actionButtons = (node: CanvasNode): unknown[] => {
+    const text = node.text || ''
+    if (node.kind === 'text') {
+      if (!text.trim()) return []
+      return [
+        actionBtn('生成配图', '用这段文字生成一张图（会产生一次图片费用）',
+          () => askCost('生成配图', () => { props.onTextToImage?.(text) }), true),
+        actionBtn('写到提示词页', '把这段文字写进生图页的提示词框（不产生费用）',
+          () => { props.onWritePrompt?.(text, 'image') }),
+      ]
+    }
+    if (!node.url) return []
+    if (node.kind === 'image') {
+      return [
+        actionBtn('图生视频', '用这张图生成一段视频（会产生一次视频费用）',
+          () => askCost('图生视频', () => { props.onImageToVideo?.(node.url as string, text) }), true),
+        actionBtn('放大', '在画布里放大查看这张图（不产生费用）',
+          () => { setZoomUrl(node.url as string) }),
+        actionBtn('作为参考图新建生图', '切到生图页并把这张图放进参考图（不产生费用）',
+          () => { props.onImageToEdit?.(node.url as string, text) }),
+        actionBtn('写到提示词页', '把节点正文写进生图页的提示词框（不产生费用）',
+          () => { props.onWritePrompt?.(text, 'image') }),
+      ]
+    }
+    return [
+      actionBtn('抽帧再编辑', '把这一段设为首帧，切到生视频页继续编辑（真·抽帧需宿主 ffmpeg 配合）',
+        () => { props.onVideoContinue?.(node.url as string, text) }, true),
+      actionBtn('写到提示词页', '把节点正文写进生视频页的提示词框（不产生费用）',
+        () => { props.onWritePrompt?.(text, 'video') }),
+    ]
+  }
+
   // ── 渲染 ────────────────────────────────────────────────────────────────
   const { nodes, edges, viewport } = doc
-  const sel = nodes.find(n => n.id === selected)
+  // 显式标注：doc 来自 useState（react-shim 里是 any），不标注的话 sel 也是 any，
+  // 下面 KIND_META[sel.kind] 会连报两条「用 any 索引」的类型错
+  const sel: CanvasNode | undefined = nodes.find((n: CanvasNode) => n.id === selected)
 
   const renderNode = (node: CanvasNode) => {
     const size = NODE_SIZE[node.kind]
@@ -417,5 +521,55 @@ export function CanvasPanel({ textModels, imageModels, videoModels }: Props) {
       sel ? ` · 选中：${KIND_META[sel.kind].icon} ${sel.title || KIND_META[sel.kind].name}` : '',
       ' · 已自动保存',
     ),
+
+    // ── 选中节点的操作条（T4）：底部浮出，按类型给「下一步」 ──
+    sel ? createElement('div', { className: 'agc-actions' },
+      createElement('span', { className: 'agc-actions-title' },
+        `${KIND_META[sel.kind].icon} ${sel.title || KIND_META[sel.kind].name}`),
+      ...actionButtons(sel),
+      createElement('button', {
+        className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+        onClick: () => { setSelected('') },
+      }, '完成'),
+    ) : null,
+
+    // ── 费用轻确认（首次触发才弹，可勾「本会话不再问」）──
+    pendingCost ? createElement('div', {
+      className: 'agc-confirm-mask',
+      onClick: () => { setPendingCost(null) },
+    },
+      createElement('div', { className: 'agc-confirm', onClick: (e: any) => { e.stopPropagation() } },
+        createElement('div', { className: 'agc-confirm-title' }, '这一步会产生一次生成费用'),
+        createElement('div', { className: 'agc-confirm-msg' },
+          `「${pendingCost.label}」会立刻提交一个生成任务并开始计费；提交后可以在 dock 的 ⚡ 队列里取消。`),
+        createElement('label', { className: 'agc-confirm-check' },
+          createElement('input', {
+            type: 'checkbox',
+            checked: noAskAgain,
+            onChange: (e: any) => { setNoAskAgain(e.target.checked) },
+          }),
+          ' 本会话不再问',
+        ),
+        createElement('div', { className: 'agc-confirm-actions' },
+          createElement('button', {
+            className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+            onClick: () => { setPendingCost(null) },
+          }, '取消'),
+          createElement('button', {
+            className: 'agnes-btn agnes-btn-sm agnes-btn-primary',
+            onClick: confirmCost,
+          }, '继续执行'),
+        ),
+      ),
+    ) : null,
+
+    // ── 放大查看（纯本地，不产生费用）──
+    zoomUrl ? createElement('div', {
+      className: 'agc-zoom-mask',
+      onClick: () => { setZoomUrl('') },
+    },
+      createElement('img', { src: zoomUrl, alt: '放大查看' }),
+      createElement('div', { className: 'agc-zoom-hint' }, '点击任意处关闭'),
+    ) : null,
   )
 }
