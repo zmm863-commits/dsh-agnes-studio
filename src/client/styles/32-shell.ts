@@ -49,6 +49,24 @@ export const DOCK_MODE_CSS = `
   z-index: auto;
 }
 
+/* 停靠态主区比浮层窄（视口减去侧栏），而 dock 的导航与右侧按钮组都是 flex: 0 0 auto —— 内容一多就把「生成」推出面板外。2026-12-14 真机实测：
+   1280 视口下停靠面板 1000px 宽，dock 内容 1032px，「生成」被裁掉一半。
+   导航自己能横向滚动，所以让它吃掉剩余空间并可收缩；右侧按钮组保持不收缩、
+   靠右定位 —— 主操作永远不能是需要滚动才够得到的东西。 */
+[data-ag-dock="main"] .agnes-dock-wrap {
+  justify-content: stretch;
+  padding-right: 10px;
+}
+[data-ag-dock="main"] .agnes-rail {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: none;
+}
+[data-ag-dock="main"] .agnes-dock-primary {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
 /* 尺寸档位（紧凑/标准/全屏）只对浮层有意义：停靠态永远铺满主区。
    留着这个按钮会是个点了没反应的死控件，直接藏掉。 */
 [data-ag-dock="main"] .agnes-size-toggle {

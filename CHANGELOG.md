@@ -69,6 +69,25 @@
   （已查证官方 `PanelInfo` 只有 `activePanelId`，**没有**宽度）；互斥改订阅官方 `activePanelId`，
   同时**保留** `dsh-panel-activate` 事件——那是与骰子大作战等面板的跨插件约定，官方信号覆盖不到。
 
+### 修复 · 真机验证抓到的 3 个（2026-12-14 重启后）
+
+停靠模式在真机上一开始**完全不可用**，连着三个问题：
+
+1. **`ctx.layout` 拿不到**，恒报「layout service unavailable」并回滚浮层。
+   根因：它是 ui-layout 通过 `provide` 暴露的服务，**必须写进 `inject`**
+   —— 官方插件（open-in-app / sidebar / workspace）无一例外都声明了它，
+   只做属性访问取不到。已改为 `inject = ['slots', 'layout']`
+   （ui-layout 是 DSH 核心 UI 必装，不是可选插件，声明它不会让 apply 挂起）。
+2. **`selectPanel` 丢 `this`**，报「Cannot read properties of undefined (reading 'hasMainPanel')」。
+   根因：把方法解构出来单独调用（`const fn = face.selectPanel; fn(id)`），
+   而 ui-layout 的实现内部读 `this.hasMainPanel` / `this.navigation`。改为链式调用。
+3. **停靠态「生成」按钮被裁在面板外**：主区比浮层窄（视口减侧栏），
+   而 dock 的导航与右侧按钮组都是 `flex: 0 0 auto`，1280 视口下内容 1032px > 面板 1000px。
+   导航自己能横向滚动，所以让它吃掉剩余空间并可收缩，右侧按钮组保持不收缩、靠右
+   —— 主操作永远不能是需要滚动才够得到的东西。
+
+冒烟断言同步：`inject` 那条从「只声明 slots」改为「必须含 layout」，并注明理由。
+
 ### 分发
 - **`screenshots/` 加入 npm `files`**：npm 产品页的 README 截图此前全部是裂图。
   包 15.2MB → 23.5MB（+19 张图）。取舍是「npm 页能不能看」优先于「包小 8MB」。

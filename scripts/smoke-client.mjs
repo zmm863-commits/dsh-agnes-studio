@@ -300,8 +300,12 @@ check('inject declares slots',
 // 写错时 apply() 永不执行，插件表现为「装好了但没入口、点了没反应」。
 // 真正要防 Oh Story 残留的是下面那条：不得 require 已撤下的 vendored sibling。
 // 只硬依赖 slots；对话通道在运行时按需解析，避免服务名变动把 apply() 挂死。
-check('inject stays minimal (slots only)',
-  (exportsObj.inject ?? []).length === 1 && exportsObj.inject.includes('slots'),
+// 停靠模式要 `ctx.layout`，而它是 ui-layout 通过 provide 暴露的服务：官方插件
+// （open-in-app / sidebar / workspace）无一例外都在 inject 里声明了它。
+// 只做属性访问拿不到 —— 2026-12-14 真机实测，不声明时停靠模式恒报
+// 「layout service unavailable」并回滚浮层，功能等于没做。
+check('inject declares the layout service dock mode needs',
+  Array.isArray(exportsObj.inject) && exportsObj.inject.includes('layout'),
   (exportsObj.inject ?? []).join(','))
 // 回归：PanelSender 是函数，任何 setState(sender) 都会被 React 当 updater 调用，
 // 进而 sendIntoSession(undefined) → text.trim() 抛错，整个浮层崩掉（issue #8）。

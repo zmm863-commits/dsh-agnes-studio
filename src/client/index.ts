@@ -43,7 +43,13 @@ import {
 // sessions / uiConversation 改为**运行时按需获取**（ctx.sessions / ctx.get(...)），
 // 不写进 inject —— 服务名在 DSH 各版本间变过（conversation → uiConversation），
 // 写错或该版本没有时，apply() 会被无限期挂起：入口与浮层都不注册、控制台无报错。
-export const inject = ['slots']
+//
+// `layout` 必须写进 inject：它是 ui-layout 通过 provide 暴露的服务，官方插件
+// （open-in-app / sidebar / workspace）无一例外都在 inject 里声明了它，
+// 只做 `ctx.layout` 属性访问拿不到 —— 2026-12-14 真机实测，
+// 不声明时停靠模式恒报「layout service unavailable」并回滚浮层。
+// 风险可控：ui-layout 是 DSH 核心 UI（必装），不是可选插件。
+export const inject = ['slots', 'layout']
 
 /** The slice of the client slot service this plugin uses. */
 interface SlotService {
@@ -213,13 +219,16 @@ export function apply(ctx: ClientContext): void {
 
   /** 选中一个 main 面板（null = 回到对话）。失败只告警，绝不往上抛。 */
   function selectPanelSafely(id: string | null): boolean {
-    const selectPanel = layoutFace()?.selectPanel
-    if (typeof selectPanel !== 'function') {
+    const face = layoutFace()
+    if (typeof face?.selectPanel !== 'function') {
       console.warn('[dsh-agnes-studio] layout service unavailable; dock mode stays off')
       return false
     }
     try {
-      selectPanel(id)
+      // 必须**链式**调用：解构出来单独调会丢 this，而 ui-layout 的 selectPanel
+      // 内部读 this.hasMainPanel / this.navigation —— 2026-12-14 真机实测报
+      // 「Cannot read properties of undefined (reading 'hasMainPanel')」。
+      face.selectPanel(id)
       return true
     } catch (error) {
       console.warn('[dsh-agnes-studio] selectPanel failed:', error)
