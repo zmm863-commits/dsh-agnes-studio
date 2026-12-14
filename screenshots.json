@@ -2,9 +2,20 @@
   "screenshots": [
     "screenshots/01-image.png",
     "screenshots/02-video.png",
+    "screenshots/03-ohstory.png",
     "screenshots/04-drama.png",
+    "screenshots/05-bgvideo.png",
     "screenshots/06-mtv.png",
-    "screenshots/07-anchor.png",
-    "screenshots/08-settings.png"
+    "screenshots/07-novel.png",
+    "screenshots/08-toolbox.png",
+    "screenshots/09-videoparse.png",
+    "screenshots/10-wechat.png",
+    "screenshots/11-canvas.png",
+    "screenshots/12-anchor.png",
+    "screenshots/13-cover.png",
+    "screenshots/14-prompt.png",
+    "screenshots/15-settings.png",
+    "screenshots/16-history-actions.png",
+    "screenshots/17-compare.png"
   ]
 }
