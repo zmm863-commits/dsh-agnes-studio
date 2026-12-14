@@ -280,13 +280,15 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
           : compare !== null
             ? createElement('div', { className: 'agnes-compare' },
                 createElement('img', { src: compare[1], alt: 'B', className: 'agnes-compare-img' }),
-                createElement('div', {
-                  className: 'agnes-compare-clip',
-                  style: { width: `${compareSplit}%` },
-                },
-                  // 裁剪容器里的图要按「原尺寸」定位，否则会跟着容器一起缩
-                  createElement('img', { src: compare[0], alt: 'A', className: 'agnes-compare-img agnes-compare-img-fixed' }),
-                ),
+                // A 叠在 B 上方，用 clip-path 裁掉右侧。不能用「外层定宽 + overflow:hidden」：
+                // 裁剪层一旦定宽，里面的图 max-width:100% 会跟着缩，两张图就变成并排而不是叠放
+                // （2026-12-14 真机截图时发现）。clip-path 裁的是显示区域，不影响图的渲染尺寸。
+                createElement('img', {
+                  src: compare[0],
+                  alt: 'A',
+                  className: 'agnes-compare-img agnes-compare-top',
+                  style: { clipPath: `inset(0 ${100 - compareSplit}% 0 0)` },
+                }),
                 createElement('div', { className: 'agnes-compare-bar' },
                   createElement('span', { className: 'agnes-compare-tag' }, 'A'),
                   createElement('input', {
@@ -334,7 +336,9 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
                   createElement('div', { className: 'agnes-batch-strip' },
                     ...batchResults.map((item, i) =>
                       createElement('button', {
-                        key: item.url,
+                        // 不能用 url 当 key：固定种子 + 同提示词会得到完全相同的 URL，
+                        // 两个同 key 的元素 React 只渲染一个（真机实测：2 张只显示 1 张）
+                        key: `${i}:${item.url}`,
                         className: `agnes-batch-thumb ${i === selectedBatchIndex ? 'active' : ''}`,
                         title: item.seed !== null ? `种子 ${item.seed}` : `第 ${i + 1} 张`,
                         onClick: () => onSelectBatchResult(i),
@@ -416,7 +420,10 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
       ),
 
       // 展示区底部：次要动作与状态（生成与参数开关在 dock 上）
-      (result || loading || (isMedia && project) || notice || error) ? createElement('div', { className: 'agnes-action-bar' },
+      // 只在生图/生视频页显示：短剧等页签有自己的工作台，底下再挂一条
+      // 生图的预览动作与历史会让人以为「这张图是这个页面生成的」。
+      isMedia && (result || loading || project || notice || error)
+        ? createElement('div', { className: 'agnes-action-bar' },
         (isMedia && project) ? createElement('button', {
           className: 'agnes-btn agnes-btn-secondary',
           disabled: loading,
@@ -448,7 +455,7 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
       ) : null,
 
       // ── 生成历史：缩略图条 + 点开后的动作菜单 ──
-      history.length > 0 ? createElement('div', { className: 'agnes-history' },
+      isMedia && history.length > 0 ? createElement('div', { className: 'agnes-history' },
         createElement('div', { className: 'agnes-history-strip' },
           ...history.map(h =>
             createElement('button', {
@@ -646,6 +653,7 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
           onSeedChange,
           lastSeed,
           batch: tab === 'image' ? batch : 1,
+          model: tab === 'video' ? selectedVideoModel : selectedImageModel,
         }) : null,
         tab === 'image' ? createElement(BatchSelector, {
           batch,

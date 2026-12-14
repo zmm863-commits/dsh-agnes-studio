@@ -9,7 +9,7 @@
  * 尺寸白名单联动」，因为那是这个控件自身的交互语义，不属于业务编排。
  */
 import { createElement } from './react-shim.ts'
-import { getImageSizeOptions, type SeedMode } from './studio.ts'
+import { getImageSizeOptions, randomSeed, seedRangeFor, type SeedMode } from './studio.ts'
 
 /** 图片宽高比候选。 */
 export const IMAGE_RATIOS = ['1:1', '3:4', '4:3', '16:9', '9:16', '2:3', '3:2', '21:9']
@@ -246,6 +246,8 @@ export interface SeedSelectorProps {
   lastSeed: number | null
   /** 本批张数；固定种子 + 多张会出一模一样的图，要提前说。 */
   batch: number
+  /** 当前模型 id —— 种子范围按厂商不同，控件据此限制可填值。 */
+  model: string
 }
 
 /**
@@ -257,8 +259,11 @@ export interface SeedSelectorProps {
  * @param props - 数据与回调。
  */
 export function SeedSelector(props: SeedSelectorProps): unknown {
-  const { mode, onModeChange, seed, onSeedChange, lastSeed, batch } = props
+  const { mode, onModeChange, seed, onSeedChange, lastSeed, batch, model } = props
   const identical = mode === 'fixed' && batch > 1
+  // 范围随模型走：Agnes 实测只收 -1~999，硬编码一个大数会换来 400
+  const range = seedRangeFor(model)
+  const overRange = seed !== null && (seed < range.min || seed > range.max)
 
   return createElement('div', { className: 'agnes-section' },
     createElement('div', { className: 'agnes-section-title' }, '种子'),
@@ -271,7 +276,7 @@ export function SeedSelector(props: SeedSelectorProps): unknown {
           onClick: () => {
             onModeChange(m.id)
             // 从 random 切到 fixed/increment 时必须落一个具体值，否则「固定」无从固定
-            if (m.id !== 'random' && seed === null) onSeedChange(lastSeed ?? Math.floor(Math.random() * 2147483646) + 1)
+            if (m.id !== 'random' && seed === null) onSeedChange(lastSeed ?? randomSeed(model))
           },
         }, m.label),
       ),
@@ -280,8 +285,8 @@ export function SeedSelector(props: SeedSelectorProps): unknown {
       createElement('input', {
         className: 'agnes-seed-input',
         type: 'number',
-        min: 1,
-        max: 2147483646,
+        min: range.min,
+        max: range.max,
         placeholder: mode === 'random' ? '随机' : '种子',
         value: seed === null ? '' : String(seed),
         disabled: mode === 'random',
@@ -290,13 +295,15 @@ export function SeedSelector(props: SeedSelectorProps): unknown {
           const value = Number(raw)
           onSeedChange(raw === '' || !Number.isFinite(value) ? null : Math.trunc(value))
         },
+        // 越界不让提交，但不静默改值：原样保留，靠下面的提示说明为什么不能用
+        'aria-invalid': overRange ? 'true' : undefined
       }),
       createElement('button', {
         className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
         title: '换一个随机种子（会切到「固定」，否则下一次又随机掉了）',
         onClick: () => {
           onModeChange('fixed')
-          onSeedChange(Math.floor(Math.random() * 2147483646) + 1)
+          onSeedChange(randomSeed(model))
         },
       }, '🎲'),
       lastSeed !== null ? createElement('button', {
@@ -315,8 +322,18 @@ export function SeedSelector(props: SeedSelectorProps): unknown {
         onClick: () => onModeChange('increment'),
       }, '改用递增'),
     ) : null,
+    overRange
+      ? createElement('div', { className: 'agnes-seed-warn' },
+          `种子需在 ${range.min} ~ ${range.max} 之间（${range.note}），当前值发出去会被厂商拒绝。`,
+          // 直接给一个合法值，比让用户自己算更快
+          createElement('button', {
+            className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+            onClick: () => onSeedChange(randomSeed(model)),
+          }, '换个合法种子'),
+        )
+      : null,
     createElement('div', { className: 'agnes-hint' },
-      '厂商未必回显种子，固定种子只保证我们发出去的是同一个值。'),
+      `厂商未必回显种子，固定种子只保证我们发出去的是同一个值。${` ${range.note}`}`),
   )
 }
 

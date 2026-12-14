@@ -64,7 +64,7 @@ dsh plugin --profile web add dsh-agnes-studio
 
 ## 界面
 
-15 个功能页，全部为真机实拍截图。**截图集对应 v0.7.0 的界面**；1.1.7 新增的「生成阅历」（历史参数回填、种子、批量、A/B 对比）与短剧逐镜审核不在其中，细节见 [CHANGELOG](CHANGELOG.md) 与 [docs/开发周期-1.1.7-20261213.md](docs/开发周期-1.1.7-20261213.md)。
+15 个功能页，全部为真机实拍截图。其中**生图**与**短剧**两张已按 v1.1.7 重拍（含生成阅历与逐镜审核），其余仍是 v0.7.0 界面。
 
 | 🎨 生图 | 🎬 生视频 |
 |---|---|
@@ -93,6 +93,14 @@ dsh plugin --profile web add dsh-agnes-studio
 | 📕 封面 | ✨ 提示词 |
 |---|---|
 | ![📕 封面](screenshots/13-cover.png) | ![✨ 提示词](screenshots/14-prompt.png) |
+
+### 1.1.7 新增：生成阅历
+
+历史不再只是缩略图 —— 每条都带着当时的参数，点开就能回到现场。
+
+| 历史动作条 | A/B 对比 |
+|---|---|
+| ![历史动作条](screenshots/16-history-actions.png) | ![A/B 对比](screenshots/17-compare.png) |
 
 | ⚙ 设置 |
 |---|

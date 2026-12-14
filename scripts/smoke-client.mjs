@@ -494,6 +494,26 @@ check('diagnostics carry the injected plugin version', /插件：dsh-agnes-studi
 check('Ctrl/Cmd+Enter shortcut wired in capture phase',
   /addEventListener\("keydown", [A-Za-z_$][\w$]*, true\)/.test(source))
 
+// 14) A/B 对比必须用 clip-path 叠放：外层定宽 + overflow:hidden 会让裁剪层里的图
+//     按裁剪宽度缩放，两张图变成并排（2026-12-14 真机截图时发现）。
+check('A/B compare stacks via clip-path, not a width-limited clip box',
+  /clipPath: `inset\(0 /.test(source) && !source.includes('agnes-compare-clip'))
+
+// 13) 批量缩略图的 key 不能是 url：固定种子 + 同提示词会产生相同 URL，
+//     同 key 会让 React 只渲染一张（真机实测 2 张只显示 1 张）。
+check('batch thumbnails key by index, not by url',
+  /key: `\${i}:\${item.url}`/.test(source))
+
+// 12) 历史条与预览动作只属于生图/生视频页。切到短剧等工作台时若仍挂着，
+//     会让人以为那些图是当前页面生成的（2026-12-14 真机截图时发现）。
+check('history and preview actions are gated to image/video tabs',
+  /isMedia && history\.length > 0/.test(source) && /isMedia && \(result \|\| loading \|\| project/.test(source))
+
+// 11) 种子必须按厂商限制范围：Agnes 实测只收 -1~999，用通用 32 位上限会直接 400。
+//     这条断言来自 2026-12-14 真机跑批量出图时厂商返回的错误原文。
+check(`seed range is vendor-scoped (Agnes -1..999)`,
+  source.includes(`Agnes 只接受 -1 ~ 999`) && /seedRangeFor/.test(source))
+
 // 10) 粘贴截图直接进参考图
 check('clipboard image paste wired',
   /addEventListener\("paste"/.test(source) && source.includes('clipboardData'))

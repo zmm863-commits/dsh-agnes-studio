@@ -154,41 +154,32 @@ export const BATCH_CSS = `
 
 /** A/B 对比：两张叠放 + 滑杆擦除。 */
 export const COMPARE_CSS = `
+/* 两张图都按「同一块区域」铺满并保持比例，才叠得严；
+   A 再用 clip-path 裁掉右侧 —— 不能靠外层定宽 + overflow:hidden，
+   那样里面的图 max-width:100% 会跟着缩，两张就变成并排（真机截图时发现）。 */
 [data-dsh-agnes-studio] .agnes-compare {
   position: relative;
   width: 100%;
   height: 100%;
   min-height: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
   overflow: hidden;
 }
 [data-dsh-agnes-studio] .agnes-compare-img {
-  max-width: 100%;
-  max-height: calc(100% - 44px);
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 8px;
+  box-sizing: border-box;
   object-fit: contain;
   display: block;
-  border-radius: 10px;
-}
-/* 裁剪层里的图必须按视口尺寸铺满，否则会跟着容器一起被压扁 */
-[data-dsh-agnes-studio] .agnes-compare-clip {
-  position: absolute;
-  inset: 0 0 44px 0;
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-[data-dsh-agnes-studio] .agnes-compare-img-fixed {
-  max-width: 100%;
-  max-height: 100%;
 }
 [data-dsh-agnes-studio] .agnes-compare-bar {
   position: absolute;
   left: 12px;
   right: 12px;
   bottom: 8px;
+  z-index: 2;
   display: flex;
   align-items: center;
   gap: 10px;

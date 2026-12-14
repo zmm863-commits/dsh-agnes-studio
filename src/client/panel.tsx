@@ -260,11 +260,11 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
    * @returns 种子或 undefined。
    */
   const seedFor = useCallback((index: number): number | undefined => {
-    if (seedMode === 'random') return randomSeed()
+    if (seedMode === 'random') return randomSeed(tab === 'video' ? selectedVideoModel : selectedImageModel)
     const base = seed ?? lastSeed
     if (base === null) return undefined
     return seedMode === 'increment' ? base + index : base
-  }, [seedMode, seed, lastSeed])
+  }, [seedMode, seed, lastSeed, tab, selectedImageModel, selectedVideoModel])
 
   /**
    * 生成图片（支持一次 N 张）。
@@ -1103,7 +1103,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
             setSeedMode(mode)
             writeSeedMode(mode)
             // 从「随机」切到固定/递增时必须落一个具体值，否则「固定」无从固定
-            if (mode !== 'random' && seed === null) setSeed(lastSeed ?? randomSeed())
+            if (mode !== 'random' && seed === null) setSeed(lastSeed ?? randomSeed(tab === 'video' ? selectedVideoModel : selectedImageModel))
           },
           seed,
           onSeedChange: setSeed,

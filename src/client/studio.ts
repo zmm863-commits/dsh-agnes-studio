@@ -7,6 +7,10 @@
  * Supported vendors: Agnes, MiniMax, DeepSeek, Qwen, Doubao (Seedream/Seaweed).
  */
 
+// 厂商端点表与「模型 id → 厂商」推导（纯函数，无 node 依赖，可安全进浏览器包）。
+// 种子范围按厂商区分，所以这里要复用同一套推导，避免两处各写一遍前缀规则。
+import { getVendorFromModel } from '../vendors.ts'
+
 // ─── Model Options ──────────────────────────────────────────────────────────
 
 /** Text model options grouped by vendor. */
@@ -746,15 +750,58 @@ export function writeLastSeed(seed: number): void {
   try { localStorage?.setItem(LAST_SEED_KEY, String(seed)) } catch { /* ignore */ }
 }
 
+/** 厂商的种子取值范围。 */
+export interface SeedRange {
+  min: number
+  max: number
+  /** 该范围的依据，界面照抄，避免用户以为是随手定的。 */
+  note: string
+}
+
 /**
- * 生成一个随机种子。
+ * 某个模型对应的种子取值范围。
  *
- * 用 2^31-1 取模：多数厂商的 seed 是 32 位有符号整数，超出范围会被上游截断，
- * 于是「同一个种子」在两家厂商那里变成不同的图。
+ * 范围**不是**统一的：Agnes 的 /images/generations 实测只接受 `-1`~`999`
+ * （超出直接 400 `seed 必须在 -1 到 999 之间`，2026-12-14 真机踩到），
+ * 而多数 OpenAI 兼容厂商用 32 位整数。按厂商给范围，既不拿一个数去撞
+ * 严格的那家，也不白白限制宽松的那家。
+ * @param model - 模型 id；无法识别厂商时按通用 32 位处理。
+ * @returns 范围。
+ */
+export function seedRangeFor(model: string): SeedRange {
+  if (getVendorFromModel(model) === 'agnes') {
+    return { min: -1, max: 999, note: 'Agnes 只接受 -1 ~ 999' }
+  }
+  return { min: 1, max: 2147483646, note: '按 32 位整数下发；厂商若另有上限会直接报错' }
+}
+
+/**
+ * 生成一个落在该厂商范围内的随机种子。
+ * @param model - 模型 id，用来决定范围。
  * @returns 种子。
  */
-export function randomSeed(): number {
-  return Math.floor(Math.random() * 2147483646) + 1
+export function randomSeed(model = ''): number {
+  const { min, max } = seedRangeFor(model)
+  // 负数区间（Agnes 允许 -1）单独处理：Math.random 只给 [0,1)
+  const span = max - min + 1
+  return min + Math.floor(Math.random() * span)
+}
+
+/**
+ * 把种子夹进该厂商的范围。
+ *
+ * 输入框允许手输，超出范围的值发出去只会换来一个 400，所以在这里拦下来，
+ * 并且**不静默改值**（静默改会让「我明明填的这个数」变成悬案）——
+ * 超范围时返回 null，由界面提示「已超出范围」。
+ * @param model - 模型 id。
+ * @param seed - 用户输入的种子。
+ * @returns 合法种子；越界返回 null。
+ */
+export function clampSeed(model: string, seed: number): number | null {
+  if (!Number.isFinite(seed)) return null
+  const { min, max } = seedRangeFor(model)
+  const value = Math.trunc(seed)
+  return value >= min && value <= max ? value : null
 }
 
 // ─── Version ───────────────────────────────────────────────────────────────
