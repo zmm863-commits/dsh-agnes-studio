@@ -247,14 +247,19 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
         onClick: () => { setZoom(item); setZoomBroken(false) },
         'aria-label': `打开 ${baseName(item.rel)}`,
       },
+        // 只有 image 才用 <img>：video 与 other（task.json / 字幕 / 发布文案）塞进
+        // <img> 会必然 onError，于是被 markBroken 藏掉 —— 2026-12-15 真机实测
+        // 61 项里 16 个 other 全部不可见（26%）。三类各给自己的占位。
         item.kind === 'video'
           ? createElement('span', { className: 'agnes-lib-video-mark' }, '🎬')
-          : createElement('img', {
-              src: item.url,
-              alt: '',
-              loading: 'lazy',
-              onError: () => { markBroken(item.rel) },
-            }),
+          : item.kind === 'other'
+            ? createElement('span', { className: 'agnes-lib-file-mark', title: item.rel }, '📄')
+            : createElement('img', {
+                src: item.url,
+                alt: '',
+                loading: 'lazy',
+                onError: () => { markBroken(item.rel) },
+              }),
       ),
       createElement('div', { className: 'agnes-lib-name', title: item.rel }, baseName(item.rel)),
       createElement('div', { className: 'agnes-lib-card-actions' },

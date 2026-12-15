@@ -1,5 +1,27 @@
 # 更新日志
 
+## v1.2.1 — 2026-12-15
+
+### 适配 DSH 0.3.0-rc.2
+- **`engines.dsh` 由 `>=0.2.0-rc.1 <0.3.0-0` 放宽为 `^0.3.0-rc.2`** ——
+  原声明会**直接拒绝** 0.3.0-rc.2，表现为「装了但提示不支持最新版 dsh」、插件行被跳过
+- 移除已下架的 `@deepseek-ai/dsh-client-runtime`（peer / devDependencies 清理）
+- 客户端 `apply` 的 `ClientContext` 类型改用 `@deepseek-ai/cordis` 的 `Context`
+- `dsh-host-webserver` / `dsh-skill` 对齐 `^0.3.0-rc.2`
+- README badge、兼容性表与 `dshWorkshop.compatibility.dshVersions` 同步
+
+### 修复 · 产物库里 26% 的产物不可见（真机验证发现）
+产物库的渲染分支只给 `video` 占位图标，**`other` 类与 image 一样走了 `<img>`** ——
+而 `other` 是 `task.json` / `final.srt` / `final.ass` / `publish-copy.txt` 这类文本与字幕文件，
+`<img>` 加载它们**必然失败**，于是被 `markBroken` 藏掉。
+
+实测：61 项产物里 **16 个 `other` 全部不可见**，页面还显示「16 张加载失败已隐藏」——
+计数是真的，但那 16 项本不该走图片通道。
+
+修法：三类各走各的占位 —— `video` → 🎬、`other` → 📄、只有 `image` 才用 `<img>`（保留
+`onError` 藏破图）。修后 **16 + 36 + 9 = 61 全部可见，隐藏计数归 0**。
+新增断言：产物库只有 image 走 img 通道。
+
 ## v1.2.0 — 2026-12-15
 
 主题：**第二轮调研 B 组**。与 `v1.1.9`（A 组，见下节）**合并发布** ——

@@ -589,6 +589,13 @@ check('canvas rejects cyclic links',
 check('canvas undo stack ships',
   source.includes('undoPast') && source.includes('undoFuture'))
 
+
+// 产物库只有 image 才走 <img>：video 与 other（task.json/字幕/文案）塞进 <img> 会必然
+// onError 被 markBroken 藏掉 —— 2026-12-15 真机实测 61 项里 16 个 other 全不可见。
+check('media library only renders images through img tags',
+  source.includes('agnes-lib-file-mark') && source.includes('agnes-lib-video-mark')
+    && /kind === ["']other["']/.test(source))
+
 if (failures.length > 0) {
   console.log(`FAILED: ${failures.length} check(s) — ${failures.join('; ')}`)
   process.exit(1)

@@ -290,4 +290,17 @@ export const HISTORY_BATCH_CSS = `
 [data-dsh-agnes-studio] .agnes-history-thumb.batch-member.active {
   opacity: 1;
 }
+
+/* other 类产物（task.json / 字幕 / 发布文案）的占位：与 🎬 视频占位同款观感 */
+[data-dsh-agnes-studio] .agnes-lib-file-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  font-size: 26px;
+  opacity: 0.75;
+  filter: grayscale(0.2);
+}
+
 `

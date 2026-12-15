@@ -64,7 +64,7 @@ dsh plugin --profile web add dsh-agnes-studio
 
 ## 界面
 
-15 个功能页 + 3 张功能特写，**全部为 v1.1.8 真机实拍**（1280×735、深色皮肤）。
+15 个功能页 + 5 张功能特写，**全部为真机实拍**（1280×735、深色皮肤）。
 
 | 🎨 生图 | 🎬 生视频 |
 |---|---|
@@ -93,6 +93,14 @@ dsh plugin --profile web add dsh-agnes-studio
 | 📕 封面 | ✨ 提示词 |
 |---|---|
 | ![📕 封面](screenshots/13-cover.png) | ![✨ 提示词](screenshots/14-prompt.png) |
+
+### 1.2 新增：产物库与批次归组
+
+生成的图、成片、字幕、文案以前散落在磁盘上没有入口 —— 现在有一个页签能看到全部产物，同一批生成也能折叠成一组。
+
+| 产物库（新页签） | 历史批次归组 |
+|---|---|
+| ![产物库](screenshots/19-library.png) | ![批次归组](screenshots/20-batch-group.png) |
 
 ### 1.1.8 新增：停靠模式
 
