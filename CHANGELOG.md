@@ -1,5 +1,38 @@
 # 更新日志
 
+## v1.2.2 — 2026-12-16
+
+### 修复 · 点了浮层「回不去」（三处自愈，同一条症状的三个入口）
+
+真机反馈：点了影视工具的浮层入口后面板出不来，刷新才能恢复。排查后是**三个互不相同
+但症状一致**的前置状态 —— 每一个都会让「打开」这个动作在半路被吃掉：
+
+1. **入口打开时被自己的互斥规则拍掉**（主因）
+   座位里的官方互斥 effect 只看 `activePanelId ≠ 本面板` 就 `hidePanel()`，而命令式入口
+   只翻 `visible`、**不改 `activePanelId`**。于是从骰子大作战这类 main 面板切回来点入口时，
+   选区还停在对方身上 —— 浮层刚渲染出来就被收起，表现就是「点了没反应」。
+   改法两条：① 入口点击时先 `selectPanelSafely(null)` 让出选区（只在要**打开**时让，
+   关闭路径不去动别人的选区）；② 互斥改为只认选中态**发生变化**，`prev === activePanelId`
+   时不动手 —— 真正该收起的时刻是用户在浮层开着时又去选了别的面板，那一下照旧收。
+
+2. **停靠态卡死：容器被永久 `display:none`**
+   关停靠页（Esc / ✕）只让出了选区，`agnes-panel-mount` 仍停在 `dock`；这时再从入口
+   打开面板，座位的几何 effect 判定「停靠页没落地」→ `display:none`，而命令式入口又被
+   `placeEntry` 的停靠闸门撤着 —— 两个入口同时失效。
+   改法：给切壳的过渡帧留 400ms，仍没落地就自动 `setMountMode('overlay')`
+   （`leaveDockMode` 会顺带 `showPanel` + 放回命令式入口）。入口点击处另有一条同判据的
+   快速通道，不必等那 400ms。
+
+3. **两条自愈互为兜底**：入口那条负责「立刻恢复」，座位那条负责「没人点入口也别卡着」。
+
+### 验证
+- `npm run typecheck`：537 条历史告警，与 v1.2.1 基线**逐条相同**（0 新增）
+- `npm run build`：host + client 冒烟 **All checks passed**
+- 新增 3 条断言，锁住上面三处：`entry click yields a foreign main-panel selection first`、
+  `mutual exclusion reacts to a change, not to a stale selection`、
+  `a dead dock page falls back to the overlay instead of hiding`
+  （断言只能盯代码特征 —— 打包会把 `PANEL_KEY` 内联成 `"agnes-studio"`、并剥掉注释）
+
 ## v1.2.1 — 2026-12-15
 
 ### 适配 DSH 0.3.0-rc.2

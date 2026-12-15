@@ -415,6 +415,24 @@ export function apply(ctx: ClientContext): void {
   const onEntryClick = (event: MouseEvent): void => {
     event.preventDefault()
     event.stopPropagation()
+    // 【1.2.2】自愈：点入口 = 用户明确要求看到面板，先把两个「点了等于没点」的
+    // 前置状态清掉，再交给 togglePanel。
+    // ① 卡在停靠态、停靠页却没展示（关停靠页只让出了选区，mode 仍是 dock）：
+    //    此时命令式入口被 placeEntry 的闸门撤着、座位又把容器 display:none，
+    //    怎么点都出不来 —— 先回浮层，leaveDockMode 会顺带 showPanel + 放回入口。
+    //    注意这条要抢在 togglePanel 之前 return：leaveDockMode 已经把面板打开了，
+    //    再 toggle 一次反而把它关掉。
+    // ② 别的 main 面板还占着选区：座位的互斥 effect 会在浮层刚打开的那一帧就
+    //    收起它，表现同样是「点了没反应」。要打开时才让出选区 —— 关闭路径不该
+    //    去动别人的选区。
+    if (!isPanelVisible()) {
+      if (getMountMode() === 'dock' && readActivePanelId() !== PANEL_KEY) {
+        setMountMode('overlay')
+        return
+      }
+      const active = readActivePanelId()
+      if (active !== null && active !== undefined && active !== PANEL_KEY) selectPanelSafely(null)
+    }
     togglePanel()
   }
   entry.addEventListener('click', onEntryClick)

@@ -571,6 +571,20 @@ check('official main and sidebar.panellist slots are registered',
 check('panel mutual exclusion uses the official layout signal',
   source.includes('activePanelId') && source.includes('dsh-panel-activate'))
 
+// ── 1.2.2 · 浮层「点了回不去」三处自愈 ────────────────────────────────
+// ① 入口点击先让出别的 main 面板的选区 —— 不让的话浮层刚打开就被下面那条
+//    互斥规则拍掉，用户看到的就是「点了浮层没反应」。
+//    断言只能盯代码特征：打包会把 PANEL_KEY 内联成 "agnes-studio"、并剥掉注释。
+check('entry click yields a foreign main-panel selection first',
+  source.includes('const active = readActivePanelId()') && source.includes('selectPanelSafely(null)'))
+// ② 互斥只认选中态「变化」，不认「打开时就带着别人的选区」。
+check('mutual exclusion reacts to a change, not to a stale selection',
+  source.includes('prevActiveRef') && source.includes('prev === activePanelId'))
+// ③ 停靠页没落地（关掉停靠页后 mode 仍停在 dock）时自动回浮层，
+//    否则几何 effect 会把容器永久 display:none。
+check('a dead dock page falls back to the overlay instead of hiding',
+  source.includes('dockActiveRef') && source.includes('setMountMode("overlay")'))
+
 // ── 1.1.8 · 更新徽标（B 包客户端半）────────────────────────────────
 check('update badge ships in titlebar and settings',
   source.includes('agnes-upd-chip') && source.includes('registerUpdateBadgeSlot'))

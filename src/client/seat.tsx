@@ -34,7 +34,7 @@ import { React, useState, useEffect, useRef, createElement } from './react-shim.
 import { StudioPanel } from './panel.tsx'
 import { hidePanel, isPanelVisible, subscribePanel } from './panel-state.ts'
 import { type PanelSender, getPanelSender, setPanelSender, subscribePanelSender } from './panel-bridge.ts'
-import { PANEL_KEY, getMountMode, subscribeMountMode, sidebarIconAt } from './panel-chrome.tsx'
+import { PANEL_KEY, getMountMode, setMountMode, subscribeMountMode, sidebarIconAt } from './panel-chrome.tsx'
 
 /** Props the slot runtime hands to an occupant of `shell.overlay`. */
 export interface SeatProps {
@@ -250,10 +250,38 @@ export function AgnesSeat(props: SeatProps): unknown {
   // 官方互斥：别的 DSH main 面板被选中时收起浮层。
   // 改造前只有自定义 document 事件这一条路（那条路只覆盖同样走事件约定的兄弟
   // 插件），现在以官方选中态为准；事件那条保留为降级/兼容通道（见下）。
+  //
+  // 【1.2.2】只认「选中态发生变化」，不认「打开时就带着别人的选区」：
+  // 命令式入口只翻 visible、不改 activePanelId，所以从骰子大作战这类 main 面板
+  // 切回来点入口时，activePanelId 仍然停在对方身上 —— 旧逻辑在浮层刚打开的那一帧
+  // 就 hidePanel()，用户看到的就是「点了浮层没反应、回不去」。真正该收起的时刻是
+  // 用户在浮层开着时**又去选了别的面板**（选中态变了），那一下照旧收。
+  // 不写 useRef<unknown>(...)：react-shim 的 useRef 是 any，带类型实参会多出
+  // 一条 TS2347（与本文件 containerRef 同一个理由）。
+  const prevActiveRef = useRef(activePanelId)
   useEffect(() => {
+    const prev = prevActiveRef.current
+    prevActiveRef.current = activePanelId
     if (!visible || mode !== 'overlay') return
-    if (activePanelId !== null && activePanelId !== undefined && activePanelId !== PANEL_KEY) hidePanel()
+    if (activePanelId === null || activePanelId === undefined || activePanelId === PANEL_KEY) return
+    if (prev === activePanelId) return
+    hidePanel()
   }, [visible, mode, activePanelId])
+
+  // 【1.2.2】停靠态卡死自愈：停靠页并没展示、浮层开关却开着（典型于关停靠页后
+  // mode 仍停在 dock，再从入口把面板打开）—— 几何 effect 此时会把容器
+  // `display:none`，用户看到的同样是「点了没反应」。给切壳的过渡帧留 400ms，
+  // 仍没落地就自动回浮层（leaveDockMode 会 showPanel + 放回命令式入口）。
+  const dockActiveRef = useRef(dockActive)
+  dockActiveRef.current = dockActive
+  useEffect(() => {
+    if (mode !== 'dock' || !visible || dockActive) return undefined
+    const timer = setTimeout(() => {
+      if (getMountMode() !== 'dock' || dockActiveRef.current || !isPanelVisible()) return
+      setMountMode('overlay')
+    }, 400)
+    return () => { clearTimeout(timer) }
+  }, [mode, visible, dockActive])
 
   // 停靠页确认在展示后，把浮层开关复位（不复位会在下次切壳时算错）。
   // 必须等 dockActive 为真再复位：先复位会让过渡帧返回 null → 面板被卸载。
