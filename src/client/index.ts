@@ -17,7 +17,7 @@
  * Static imports below are inlined into this single bundle at build time —
  * a dynamic import() would resolve relative to the PAGE url, not this file.
  */
-import type { ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
+import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import { injectStyles } from './styles.ts'
 import { registerUpdateBadgeSlot } from './update-badge.tsx'
 import { AgnesDockPage, AgnesPanelIcon, AgnesSeat, SessionBridge, setDockCloser } from './seat.tsx'

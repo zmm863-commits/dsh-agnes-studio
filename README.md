@@ -1,12 +1,12 @@
 # 🎬 dsh-agnes-studio — 泡泡猫的影视工具
 
 [![npm version](https://img.shields.io/npm/v/dsh-agnes-studio)](https://www.npmjs.com/package/dsh-agnes-studio)
-[![DSH](https://img.shields.io/badge/DSH-0.2.2--rc.5%20tested-2ea44f)](#兼容性)
+[![DSH](https://img.shields.io/badge/DSH-0.3.0--rc.2%20tested-2ea44f)](#兼容性)
 [![License](https://img.shields.io/badge/license-MIT-3b82f6)](LICENSE)
 
 一个 DSH 侧边栏插件：把**生图 → 生视频 → 短剧 / 口播 / 封面 / 提示词**这条创作流水线放进同一个浮层面板，并全量并入 Oh Story 的短剧、网文、视频解说、小说改游戏技能集（原 `@oh-story/dsh` 不再是独立插件行）。
 
-需要 DSH `>=0.2.0-rc.1 <0.3.0`（本机实测 `0.2.2-rc.5`）。**插件包里不含任何 API Key**，Key 由你在各厂商申请后配置，宿主进程读取，浏览器不接触。
+需要 DSH `^0.3.0-rc.2`（本机实测 `0.3.0-rc.2`）。**插件包里不含任何 API Key**，Key 由你在各厂商申请后配置，宿主进程读取，浏览器不接触。
 
 ## 3 步上手
 
@@ -177,10 +177,10 @@ vendor/oh-story/    ← 上游 ~23MB 原样存放（index.js/client.js/四套技
 
 | 项目 | 要求 |
 |---|---|
-| **DSH 版本** | **0.2.2-rc.5（本机实测）**；设计范围 `>=0.2.0-rc.1 <0.3.0` |
-| 官方包范围 | `dsh-host-webserver` / `dsh-client-runtime`：`^0.1.0-rc.6 \|\| ^0.2.0-rc.1` |
+| **DSH 版本** | **0.3.0-rc.2（本机实测）**；声明范围 `^0.3.0-rc.2`（`engines.dsh`） |
+| 官方包范围 | `dsh-host-webserver`：`^0.3.0-rc.2`（`dsh-client-runtime` 已从 DSH 移除，客户端上下文类型改用 `@deepseek-ai/cordis` 的 `Context`） |
 | Cordis | `^4.0.1` |
-| 客户端注入 | runtime / store / ui-conversation / ui-layout / ui-tool（缺一不可） |
+| 客户端注入 | ui-conversation / ui-layout / ui-tool（缺一不可） |
 | 平台 | web（桌面版与 `dsh web` 均可） |
 | 本机依赖 | ffmpeg + ffprobe、任一 CJK 字体；口播另需 `MIMO_API_KEY` |
 
@@ -275,5 +275,4 @@ npm install dsh-agnes-studio
 
 > ⚠️ 改动了插件**宿主半**（`lib/index.js`）后需**重启 DSH** 才生效；只改客户端刷新页面即可。
 > 画布状态保存在浏览器 localStorage，无需后端。
-
 
