@@ -236,33 +236,81 @@ export async function probeMedia(file: string): Promise<{
   audioCodec: string
   pixFmt: string
   fps: number
+  /**
+   * 以下字段是 1.2.0 T2「出厂预检 2.0」补的（纯增量，老调用方不受影响）：
+   * ffprobe 一次请求全取回来，比为规格检查再起一次进程便宜。
+   */
+  /** 按 avg_frame_rate 算的帧率（VFR 文件比 r_frame_rate 准），取不到时回落 fps。 */
+  avgFps: number
+  /** 视频码率（bps）；容器未标注时为 0。 */
+  videoBitrate: number
+  /** 音频码率（bps）；无音轨或未标注时为 0。 */
+  audioBitrate: number
+  /** 色彩矩阵，如 `bt709` / `smpte170m`；未标注（ffprobe 给 unknown 或缺字段）为 ''。 */
+  colorSpace: string
+  colorPrimaries: string
+  colorTransfer: string
+  /** 色彩范围：`tv`(limited) / `jpeg`(full) / ''（未标注）。 */
+  colorRange: string
+  sampleRate: number
+  channels: number
   error?: string
 }> {
   const probe = await resolveFfprobe()
   const empty = {
     ok: false, duration: 0, width: 0, height: 0, hasAudio: false,
     videoCodec: '', audioCodec: '', pixFmt: '', fps: 0,
+    avgFps: 0, videoBitrate: 0, audioBitrate: 0,
+    colorSpace: '', colorPrimaries: '', colorTransfer: '', colorRange: '',
+    sampleRate: 0, channels: 0,
   }
   if (!probe) return { ...empty, error: 'ffprobe 不可用' }
   const r = await exec(probe, [
     '-v', 'error', '-show_entries',
-    'format=duration:stream=codec_type,codec_name,width,height,pix_fmt,r_frame_rate',
+    'format=duration,bit_rate:' +
+    'stream=codec_type,codec_name,width,height,pix_fmt,r_frame_rate,avg_frame_rate,' +
+    'bit_rate,color_space,color_primaries,color_transfer,color_range,sample_rate,channels',
     '-of', 'json', file,
   ], 60_000)
   if (r.code !== 0) return { ...empty, error: r.stderr.slice(0, 300) }
   try {
     const d = JSON.parse(r.stdout) as {
-      format?: { duration?: string }
-      streams?: Array<{ codec_type?: string; codec_name?: string; width?: number; height?: number; pix_fmt?: string; r_frame_rate?: string }>
+      format?: { duration?: string; bit_rate?: string }
+      streams?: Array<{
+        codec_type?: string; codec_name?: string; width?: number; height?: number
+        pix_fmt?: string; r_frame_rate?: string; avg_frame_rate?: string; bit_rate?: string
+        color_space?: string; color_primaries?: string; color_transfer?: string; color_range?: string
+        sample_rate?: string; channels?: number
+      }>
     }
     const streams = d.streams ?? []
     const v = streams.find(s => s.codec_type === 'video')
     const a = streams.find(s => s.codec_type === 'audio')
+    const fpsOf = (rate: string | undefined): number => {
+      if (!rate || !rate.includes('/')) return 0
+      const [n, den] = rate.split('/').map(Number)
+      return den ? n / den : 0
+    }
+    const avgFps = fpsOf(v?.avg_frame_rate)
+    // `fps` 仍按老口径取 r_frame_rate：concatVideos 的「参数一致才可 -c copy」
+    // 判定吃这个值，换口径会悄悄改变既有合成的 copy/reencode 选择（硬约束：
+    // 不传新参数时行为与 1.1.9 一致）。规格检查要更准的帧率用 avgFps。
     let fps = 0
     const rate = v?.r_frame_rate ?? ''
     if (rate.includes('/')) {
       const [n, den] = rate.split('/').map(Number)
       if (den) fps = n / den
+    }
+    // ffprobe 对未标注的色彩字段给 `unknown` / `unspecified` 或直接省略，
+    // 三种情况统一归一成 '' —— 规格检查要区分「标了 bt709」和「根本没标」。
+    const color = (raw: string | undefined): string => {
+      const s = String(raw ?? '').trim().toLowerCase()
+      if (s === '' || s === 'unknown' || s === 'unspecified' || s === 'reserved') return ''
+      return s
+    }
+    const num = (raw: string | undefined): number => {
+      const n = Number(raw)
+      return Number.isFinite(n) && n > 0 ? Math.round(n) : 0
     }
     return {
       ok: true,
@@ -274,6 +322,15 @@ export async function probeMedia(file: string): Promise<{
       audioCodec: a?.codec_name ?? '',
       pixFmt: v?.pix_fmt ?? '',
       fps: Number.isFinite(fps) ? Math.round(fps * 100) / 100 : 0,
+      avgFps: Number.isFinite(avgFps) ? Math.round(avgFps * 100) / 100 : 0,
+      videoBitrate: num(v?.bit_rate) || num(d.format?.bit_rate),
+      audioBitrate: num(a?.bit_rate),
+      colorSpace: color(v?.color_space),
+      colorPrimaries: color(v?.color_primaries),
+      colorTransfer: color(v?.color_transfer),
+      colorRange: color(v?.color_range),
+      sampleRate: num(a?.sample_rate),
+      channels: a?.channels ?? 0,
     }
   } catch (e) {
     return { ...empty, error: String(e) }
@@ -503,6 +560,103 @@ export async function burnSubtitles(
     '-c:a', 'copy',
     output,
   ])
+}
+
+// ─── 封面标题叠字（1.2.0 T3）───────────────────────────────────────────────
+
+/**
+ * 把标题文字叠到图片上（1.2.0 T3：封面标题**后期叠**）。
+ *
+ * 【为什么不用 AI 生图直接画字】生图模型写中文几乎必错（缺笔、错字、乱码），
+ * 所以封面提示词里明确要求「No text」，标题一律由 ffmpeg 事后叠上去。
+ *
+ * 【为什么用 textfile 而不是 text=】标题里会出现冒号、引号、`%`、中文标点，
+ * 全都要按 drawtext 的转义规则处理，漏一个就整条命令失败且报错难懂。写进
+ * 临时文件再引用，需要转义的只剩路径本身。
+ *
+ * 【expansion=none】默认模式会展开 `%{...}` 插值，标题里带 `%` 或 `{` 会炸。
+ *
+ * 缺 drawtext 滤镜 / 缺字体时**返回可读错误**，由调用方决定「跳过叠字并
+ * 说明」——绝不生成一屏豆腐块或半截乱码。
+ */
+export async function drawTextOnImage(
+  input: string,
+  output: string,
+  opts: {
+    text: string
+    fontFile: string
+    /** 像素字号；不传按图高 7.5% 估算。 */
+    fontSize?: number
+    /** 文字块顶边的竖直位置（占图高比例），默认 0.06（顶部留白处）。 */
+    yRatio?: number
+    fontColor?: string
+    borderW?: number
+  },
+): Promise<FfmpegResult> {
+  const text = String(opts.text ?? '').trim()
+  if (text === '') return { ok: false, error: '没有可叠加的标题文字', output: '', stderr: '' }
+  if (!opts.fontFile) return { ok: false, error: '缺少中文字体，无法叠标题', output: '', stderr: '' }
+  if (!(await hasFilter('drawtext'))) {
+    return { ok: false, error: '本机 ffmpeg 没有 drawtext 滤镜，无法叠标题', output: '', stderr: '' }
+  }
+  const probe = await probeMedia(input)
+  const width = probe.width || 1920
+  const height = probe.height || 1080
+  const fontSize0 = opts.fontSize ?? Math.max(18, Math.round(height * 0.075))
+  const yRatio = opts.yRatio ?? 0.06
+
+  // ── 溢出处理（实测：11 个汉字 @96px 在 720 宽上两侧都被切掉）──────────
+  // 画幅只有 92% 可用宽度，按 em 宽度（复用 ASS 折行的 charWidth：汉字 1em、
+  // 拉丁 0.55em）先判断单行放不放得下；放不下就**对半切两行**再按更宽的那行
+  // 收缩字号 —— 宁可字号小一点也不切字，封面标题被削半截是最难看的失败。
+  const emOf = (s: string): number => Array.from(s).reduce((sum, ch) => sum + charWidth(ch), 0)
+  const maxEm = width * 0.92
+  const chars = Array.from(text)
+  let fontSize = fontSize0
+  let content = text
+  if (emOf(text) * fontSize > maxEm) {
+    const half = emOf(text) / 2
+    let acc = 0
+    let split = chars.length
+    for (let i = 0; i < chars.length; i++) {
+      acc += charWidth(chars[i]!)
+      if (acc >= half) { split = i + 1; break }
+    }
+    // 拉丁文从单词中间断开很难看：切点附近（前半段内）有空格就挪到空格处
+    for (let j = split - 1; j >= Math.floor(split / 2); j--) {
+      if (/\s/.test(chars[j]!)) { split = j; break }
+    }
+    const line1 = chars.slice(0, split).join('')
+    const line2 = chars.slice(split).join('')
+    const lineEm = Math.max(emOf(line1), emOf(line2), 0.001)
+    fontSize = Math.max(20, Math.min(fontSize0, Math.floor(maxEm / lineEm)))
+    content = line2 === '' ? line1 : `${line1}\n${line2}`
+  }
+
+  const textFile = `${output}.title.txt`
+  try {
+    writeFileSync(textFile, content, 'utf8')
+  } catch (e) {
+    return { ok: false, error: `无法写入标题临时文件：${String(e)}`, output: '', stderr: '' }
+  }
+  try {
+    const args = [
+      `fontfile=${escapeFilterPath(opts.fontFile)}`,
+      `textfile=${escapeFilterPath(textFile)}`,
+      'expansion=none',
+      `fontsize=${fontSize}`,
+      `fontcolor=${opts.fontColor ?? 'white'}`,
+      `borderw=${opts.borderW ?? Math.max(2, Math.round(fontSize / 16))}`,
+      'bordercolor=black@0.75',
+      'x=(w-text_w)/2',
+      `y=${Math.round(height * yRatio)}`,
+    ].join(':')
+    // -frames:v 1：输入是静帧时也只写一张，避免 image2 报「序列文件名」警告
+    return await ffmpeg(['-i', input, '-vf', `drawtext=${args}`, '-frames:v', '1', '-q:v', '2', output])
+  } finally {
+    // 临时标题文件只在命令执行期间存在，交付目录里不留过程产物
+    try { rmSync(textFile, { force: true }) } catch { /* ignore */ }
+  }
 }
 
 // ─── 拼接 ───────────────────────────────────────────────────────────────────

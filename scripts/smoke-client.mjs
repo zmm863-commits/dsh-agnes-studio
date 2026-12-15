@@ -574,6 +574,21 @@ check('panel mutual exclusion uses the official layout signal',
 // ── 1.1.8 · 更新徽标（B 包客户端半）────────────────────────────────
 check('update badge ships in titlebar and settings',
   source.includes('agnes-upd-chip') && source.includes('registerUpdateBadgeSlot'))
+
+// ── 1.2.0 · B 组客户端侧 ────────────────────────────────────────────
+// T1 产物总览页：新页签 + 网格 + 来源筛选（mediaRoots 扫 12 个目录终于有页面消费）
+check('media library page ships',
+  source.includes('media-library') && source.includes('agnes-lib-'))
+// T2 同批归组：组头 ×N 角标 + 展开，单张与存量条目保持平铺
+check('batch grouping renders group header with count',
+  source.includes('expandedBatch') && source.includes('agnes-batch-badge'))
+// T3 画布：A→B→A 成环必须被挡（原先只挡自连与重复边）
+check('canvas rejects cyclic links',
+  source.includes('wouldCreateCycle'))
+// T3 撤销/重做：快照栈 + 30 步上限，且不落盘
+check('canvas undo stack ships',
+  source.includes('undoPast') && source.includes('undoFuture'))
+
 if (failures.length > 0) {
   console.log(`FAILED: ${failures.length} check(s) — ${failures.join('; ')}`)
   process.exit(1)

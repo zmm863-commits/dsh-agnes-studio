@@ -16,11 +16,13 @@ import { renderNewTaskForm, renderTaskList, renderCenter, renderRight, type Dram
 import {
   type DramaTask, type DramaPreflightReport, type ReworkReason, type VideoResult, type VideoVersion,
   type DramaProjectCandidate, type DramaShot, type DramaAsset,
+  type SpecItem, type NormalizeResult, type DeliveryResult,
   createDrama, getDramaStatus, stopDrama, resumeDrama, confirmDrama, regenerateDrama,
   generateAllShotVideos, mergeDrama, pollDramaStatus, saveDramaTask, listDramaTasks, deleteDramaTask,
   reviewShot, requestPreflight, loadCostPerSecond, saveCostPerSecond,
   listDramaProjects, bindDramaProject, extractShotFrame, assetAction, voiceAction, updateShotSettings,
   confirmVideoShot, matchedAssetNames,
+  requestSpecCheck, normalizeDramaCut, generateDelivery,
 } from './drama.ts'
 
 // ─── Constants ────────────────────────────────────────────────────────────
@@ -103,6 +105,20 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
   const [voiceBusy, setVoiceBusy] = useTypedState(false)
   const [voiceMap, setVoiceMap] = useTypedState<Record<string, string>>({})
   const [bgmVolume, setBgmVolume] = useTypedState(0.4)
+
+  // ── T2 出厂预检 2.0 / 一键归一化 ──
+  const [specReport, setSpecReport] = useTypedState<SpecItem[] | null>(null)
+  const [specFile, setSpecFile] = useTypedState<string | null>(null)
+  const [specBusy, setSpecBusy] = useTypedState(false)
+  const [specNote, setSpecNote] = useTypedState('')
+  const [normalizing, setNormalizing] = useTypedState(false)
+  /** 归一化按钮的「已武装」态：第一次点只提示，第二次点才真正转码。 */
+  const [normalizeArmed, setNormalizeArmed] = useTypedState(false)
+  const [normalizeResult, setNormalizeResult] = useTypedState<NormalizeResult | null>(null)
+
+  // ── T3 投稿包（封面 + 发布文案）──
+  const [delivery, setDelivery] = useTypedState<DeliveryResult | null>(null)
+  const [deliveryBusy, setDeliveryBusy] = useTypedState(false)
 
   // Polling ref so we can clean up on unmount
   const stopPollRef = useRef<(() => void) | null>(null)
@@ -783,6 +799,14 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
             (r.voice_warning ? ` ⚠ ${r.voice_warning}` : ''),
         )
         startPolling(currentTask.drama_id)
+        // 合成完顺手做出厂预检：主角刚出炉时这份报告最有用。**不 await** ——
+        // 检测要解码整条片，不能把「合成完成」的提示拖到几十秒之后。
+        void requestSpecCheck(currentTask.drama_id).then((spec) => {
+          if (spec.ok && spec.specReport) {
+            setSpecReport(spec.specReport)
+            setSpecFile(spec.file || null)
+          }
+        })
       } catch (e) {
         setError(e instanceof Error ? e.message : '合成失败')
       } finally {
@@ -791,6 +815,118 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
     },
     [currentTask, merging, includeUnreviewed, startPolling],
   )
+
+  // ── T2 出厂预检 2.0 ──────────────────────────────────────────────────────
+  /**
+   * 检测要解码整条成片（黑场 / 冻结 / 响度都得读一遍），所以**只在点按钮 /
+   * 合成完成后**调，绝不挂进轮询 —— 每 3 秒解码一遍成片会把宿主拖死。
+   */
+  const handleRunSpec = useCallback(async () => {
+    if (!currentTask || specBusy) return
+    setSpecBusy(true)
+    setError('')
+    setSpecNote('')
+    try {
+      const r = await requestSpecCheck(currentTask.drama_id)
+      if (!r.ok || !r.specReport) {
+        setError(r.error || '出厂预检失败')
+        return
+      }
+      setSpecReport(r.specReport)
+      setSpecFile(r.file || null)
+      const bad = r.specReport.filter((i) => !i.skipped && !i.ok)
+      const skipped = r.specReport.filter((i) => i.skipped)
+      setSpecNote(
+        bad.length === 0
+          ? `出厂预检：全部达标${skipped.length > 0 ? `（另有 ${skipped.length} 项跳过，见表内说明）` : ''}`
+          : `出厂预检：${bad.length} 项不达标 —— ${bad.map((b) => b.name).join('、')}`,
+      )
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '出厂预检失败')
+    } finally {
+      setSpecBusy(false)
+    }
+  }, [currentTask, specBusy, setSpecReport, setSpecFile, setSpecNote, setSpecBusy, setError])
+
+  /**
+   * 一键归一化：第一次点只「武装」并说明后果，第二次点才调接口 —— 二次转码
+   * 会重编码画质，不能一击即发。宿主侧另有 confirm:true 的第二道闸。
+   */
+  const handleNormalize = useCallback(async () => {
+    if (!currentTask || normalizing) return
+    if (!normalizeArmed) {
+      setNormalizeArmed(true)
+      setNotice('归一化会把成片重新编码一遍（画质有损）：再点一次「确认归一化」执行，或点「取消」')
+      return
+    }
+    setNormalizeArmed(false)
+    setNormalizing(true)
+    setError('')
+    setNotice('')
+    try {
+      const r = await normalizeDramaCut(currentTask.drama_id, { confirm: true })
+      if (!r.ok) {
+        setError(r.error || '归一化失败')
+        return
+      }
+      setNormalizeResult(r)
+      // 归一化响应里带着对新文件的实测报告：直接覆盖旧报告，省一次检测
+      if (r.specReport && r.specReport.length > 0) {
+        setSpecReport(r.specReport)
+        setSpecFile(r.file || 'final-normalized.mp4')
+      }
+      setNotice(
+        `已归一化 → ${r.file || 'final-normalized.mp4'}` +
+          ((r.warnings || []).length > 0 ? ` ⚠ ${(r.warnings || []).join('；')}` : ''),
+      )
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '归一化失败')
+    } finally {
+      setNormalizing(false)
+    }
+  }, [currentTask, normalizing, normalizeArmed, setNormalizeArmed, setNormalizing, setNormalizeResult, setSpecReport, setSpecFile, setNotice, setError])
+
+  const handleCancelNormalize = useCallback(() => {
+    setNormalizeArmed(false)
+    setNotice('')
+  }, [setNormalizeArmed, setNotice])
+
+  // ── T3 投稿包 ────────────────────────────────────────────────────────────
+  const handleGenerateDelivery = useCallback(async () => {
+    if (!currentTask || deliveryBusy) return
+    setDeliveryBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const r = await generateDelivery(currentTask.drama_id)
+      // 成功与失败都存下来：失败时 warnings 里有可读原因，界面上不能只剩红条
+      setDelivery(r)
+      if (!r.ok) {
+        setError(r.error || '投稿包生成失败')
+        return
+      }
+      setNotice(
+        `投稿包已生成：封面 ${(r.covers || []).length} 张${r.copy ? ' + 发布文案' : ''}` +
+          ` → dramas/${currentTask.drama_id}/delivery/`,
+      )
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '投稿包生成失败')
+    } finally {
+      setDeliveryBusy(false)
+    }
+  }, [currentTask, deliveryBusy, setDelivery, setDeliveryBusy, setNotice, setError])
+
+  // 换任务时清空 T2/T3 状态：把上一个任务的规格报告 / 投稿包挂在当前任务
+  // 下面，比「没有报告」更误导。
+  useEffect(() => {
+    setSpecReport(null)
+    setSpecFile(null)
+    setSpecNote('')
+    setNormalizeArmed(false)
+    setNormalizeResult(null)
+    setDelivery(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentTask?.drama_id])
 
   // ── New task panel ────────────────────────────────────────────────────
   // ── 新增视图变量（P0/P1）──────────────────────────────────────────────
@@ -829,6 +965,13 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
     onVoiceAll: handleVoiceAll,
     onVoiceMapChange: handleVoiceMapChange,
     onBgmVolumeChange: handleBgmVolumeChange,
+    // T2 出厂预检 2.0 / 一键归一化，T3 投稿包
+    specReport, specFile, specBusy, specNote,
+    normalizing, normalizeArmed, normalizeResult,
+    onRunSpec: handleRunSpec,
+    onNormalize: handleNormalize,
+    onCancelNormalize: handleCancelNormalize,
+    delivery, deliveryBusy, onGenerateDelivery: handleGenerateDelivery,
     imgOpts, vidOpts,
   }
 

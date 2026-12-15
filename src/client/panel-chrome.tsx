@@ -143,6 +143,10 @@ export const MODULE_GROUPS: Array<{ id: string; label: string; items: NavModule[
       { id: 'cover', icon: 'cover', name: '封面' },
       { id: 'expert', icon: 'expert', name: '提示词' },
       { id: 'vpt', icon: 'vpt', name: '转提示词' },
+      // 1.2.0 · T1：跨页产物总览。放创作组末尾 —— 它是「回头找东西」的出口，
+      // 不是每天要走的动线，排在常用页签前面只会挤占它们的位置。
+      // icon 复用图层字形（堆叠的产物）：icons.ts 不在本包写作用域内，不新增图标。
+      { id: 'library', icon: 'bgvideo', name: '产物库' },
     ],
   },
 ]

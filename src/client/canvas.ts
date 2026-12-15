@@ -115,3 +115,32 @@ export function inputsOf(doc: CanvasDoc, id: string): CanvasNode[] {
     .map(e => doc.nodes.find(n => n.id === e.from))
     .filter((n): n is CanvasNode => n !== undefined)
 }
+
+/**
+ * 新增 `from → to` 这条边会不会让画布成环（1.2.0 · T3）。
+ *
+ * 为什么必须挡：本画布的边语义是「上游产物作为下游的参考输入」，而生成时会
+ * 沿边**回溯收集**参考图（见 inputsOf）。一旦允许 A→B→A，回溯就是死循环 ——
+ * 即便实现里用 visited 兜住，环也让「谁是源头」失去意义：两个节点互为上游，
+ * 提示词该以谁为准说不清。所以宁可挡在连线上，也不做「允许成环但运行时兜底」。
+ *
+ * 判定用可达性而不是数入度：`from → to` 成环 ⟺ 既有图里 `to` 已经能走到 `from`，
+ * 一次 DFS 即可（画布最多几十个节点，没必要上 Tarjan）。
+ * @param edges - 当前全部连线。
+ * @param from - 新边的源节点 id。
+ * @param to - 新边的目标节点 id。
+ * @returns true 表示会成环，调用方应拒绝这条边。
+ */
+export function wouldCreateCycle(edges: CanvasEdge[], from: string, to: string): boolean {
+  if (from === to) return true // 自连是最短的环，顺手挡掉
+  const seen = new Set<string>()
+  const stack: string[] = [to]
+  while (stack.length > 0) {
+    const cur = stack.pop() as string
+    if (cur === from) return true
+    if (seen.has(cur)) continue
+    seen.add(cur)
+    for (const e of edges) if (e.from === cur) stack.push(e.to)
+  }
+  return false
+}

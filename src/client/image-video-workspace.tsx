@@ -11,7 +11,7 @@
  */
 import { iconSvg } from './icons.ts'
 import { createElement, useState } from './react-shim.ts'
-import { TEXT_MODEL_OPTIONS, type GenHistoryItem, type KeyStatus, type PromptHistoryItem, type SeedMode, type StudioPreset, type StudioProject } from './studio.ts'
+import { TEXT_MODEL_OPTIONS, medianDuration, type GenHistoryItem, type KeyStatus, type PromptHistoryItem, type SeedMode, type StudioPreset, type StudioProject } from './studio.ts'
 import { DramaPanel } from './drama-panel.tsx'
 import { BatchSelector, ModelSelector, SeedSelector, SizeSelector, VideoModeSelector, type VideoMode } from './selector-sections.tsx'
 
@@ -338,6 +338,15 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
   const [historyQuery, setHistoryQuery] = useState('')
   const [historyType, setHistoryType] = useState('all')
   const [historyStarredOnly, setHistoryStarredOnly] = useState(false)
+  /**
+   * T2：已展开的批次 id（null = 全部收起）。
+   *
+   * 与上面三个筛选态同理：纯 UI 态留在组件内，不进 localStorage ——
+   * 归组是视图问题，数据（batchId）1.1.9 就已经存好了。
+   * 不写 `useState<string | null>`：shim 的 useState 是 any，带类型参数会多吃
+   * 一条 TS2347（见同文件 historyQuery 的注释）。
+   */
+  const [expandedBatch, setExpandedBatch] = useState(null)
   /** 对比滑杆位置：0 表示全是左边那张，100 表示全是右边。 */
   const [compareSplit, setCompareSplit] = useState(50)
   /** 「存为预设」的内联输入态（面板是浮层，能不弹模态就不弹）。 */
@@ -380,6 +389,73 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
       className: `agnes-history-filter ${active ? 'active' : ''}`,
       onClick,
     }, label)
+
+  /**
+   * T2：一枚历史缩略图（单张与批次组头 / 组内成员共用）。
+   *
+   * 组头带 `×N` 角标，点一下展开（或收起）组内其余张并把动作条切到组头；
+   * 展开后的成员再点只切换动作条，不收起 —— 连点几张比较时反复展开太吵。
+   * @param h - 要展示的条目。
+   * @param batchTotal - >1 表示这是批次组头，值为组内可见条数（渲染角标）。
+   * @param member - 是否为展开后的组内成员（加个视觉标记，与组头区分）。
+   */
+  const historyThumb = (h: GenHistoryItem, batchTotal = 0, member = false): unknown => {
+    const isHead = batchTotal > 1
+    const bid = h.batchId
+    return createElement('button', {
+      // 组头按 batchId 取 key：成员会随筛选增减，按条目 id 取会让组头反复重挂
+      key: isHead && bid ? `b:${bid}` : h.id,
+      className: `agnes-history-thumb${openHistoryId === h.id ? ' active' : ''}`
+        + `${isHead ? ' batch-head' : ''}${member ? ' batch-member' : ''}`,
+      title: `${h.prompt.length > 80 ? h.prompt.slice(0, 80) + '…' : h.prompt}\n${historySummary(h)}`
+        + (isHead ? `\n同批 ${batchTotal} 张 — 点击展开 / 收起` : ''),
+      onClick: () => {
+        if (isHead && bid) {
+          setExpandedBatch(expandedBatch === bid ? null : bid)
+          setOpenHistoryId(h.id)
+          return
+        }
+        setOpenHistoryId(openHistoryId === h.id ? null : h.id)
+      },
+    },
+      h.type === 'image'
+        // T1：优先本地副本，厂商 URL 24h 过期；副本挂了 onError 回落
+        ? createElement('img', {
+            src: h.mediaUrl || h.url,
+            alt: '',
+            style: { width: '100%', height: '100%', objectFit: 'cover' },
+            onError: imgFallback(h.mediaUrl ? h.url : undefined),
+          })
+        : createElement('span', { style: { fontSize: '18px' } }, '🎬'),
+      h.starred === true ? createElement('span', { className: 'agnes-history-star' }, '★') : null,
+      // ×N 角标压在左下角：右上角已经被收藏星占了
+      isHead ? createElement('span', { className: 'agnes-batch-badge' }, `×${batchTotal}`) : null,
+    )
+  }
+
+  /**
+   * T2：把筛选后的历史排成「缩略图行」。
+   *
+   * 归组规则：**有 batchId 的才归组，没有的（单张生成、1.1.9 之前的存量）原样平铺**
+   * —— 给老数据硬安一个批次，会让「第 1/1 张」这种没有信息量的标注到处都是。
+   * 组的位置取组内最新一条的位置（列表是最新在前），组内其余条目不再单独出现。
+   */
+  const renderHistoryThumbs = (): unknown[] => {
+    const out: unknown[] = []
+    const seen = new Set<string>()
+    for (const h of visibleHistory) {
+      const bid = h.batchId
+      if (!bid) { out.push(historyThumb(h)); continue }
+      if (seen.has(bid)) continue
+      seen.add(bid)
+      const members = visibleHistory.filter((x: GenHistoryItem) => x.batchId === bid)
+      out.push(historyThumb(members[0], members.length))
+      if (expandedBatch === bid) {
+        for (const m of members.slice(1)) out.push(historyThumb(m, 0, true))
+      }
+    }
+    return out
+  }
 
   return createElement('div', {
     className: 'agnes-body',
@@ -621,25 +697,8 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
           ),
         ),
         createElement('div', { className: 'agnes-history-strip' },
-          ...visibleHistory.map(h =>
-            createElement('button', {
-              key: h.id,
-              className: `agnes-history-thumb ${openHistoryId === h.id ? 'active' : ''}`,
-              title: `${h.prompt.length > 80 ? h.prompt.slice(0, 80) + '…' : h.prompt}\n${historySummary(h)}`,
-              onClick: () => setOpenHistoryId(openHistoryId === h.id ? null : h.id),
-            },
-              h.type === 'image'
-                // T1：优先本地副本，厂商 URL 24h 过期；副本挂了 onError 回落
-                ? createElement('img', {
-                    src: h.mediaUrl || h.url,
-                    alt: '',
-                    style: { width: '100%', height: '100%', objectFit: 'cover' },
-                    onError: imgFallback(h.mediaUrl ? h.url : undefined),
-                  })
-                : createElement('span', { style: { fontSize: '18px' } }, '🎬'),
-              h.starred === true ? createElement('span', { className: 'agnes-history-star' }, '★') : null,
-            ),
-          ),
+          // T2：同 batchId 归成一组（组头 + ×N 角标），无 batchId 的照旧平铺
+          ...renderHistoryThumbs(),
         ),
         // 筛选后一条不剩时给一句人话：留白会让用户以为历史被清空了
         visibleHistory.length === 0
@@ -658,13 +717,72 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
             ? visibleHistory.find(h => h.id !== active.id && h.type === 'image')
             : undefined
           const summary = historySummary(active)
+          /*
+           * T2：组级信息与组级动作。
+           *
+           * 组用**筛选后**的 visibleHistory 算，和缩略图行保持一致 —— 被筛选藏起来
+           * 的成员不该被算进「第 i/N 张」，否则角标 4、meta 却写 1/6，两处对不上。
+           * 没有 batchId（单张 / 1.1.9 之前的存量）时 grp 为空，下面全部走平铺原样。
+           */
+          const grp: GenHistoryItem[] = active.batchId
+            ? visibleHistory.filter((x: GenHistoryItem) => x.batchId === active.batchId)
+            : []
+          const grouped = grp.length > 1
+          const grpIdx = grouped ? grp.findIndex((x: GenHistoryItem) => x.id === active.id) + 1 : 0
+          const allStarred = grouped && grp.every((m: GenHistoryItem) => m.starred === true)
+          /** 组里能当参考图的（视频不算）；去重交给 refImages.includes 判断。 */
+          const refTargets = grouped
+            ? grp.filter((m: GenHistoryItem) => m.type === 'image').map((m: GenHistoryItem) => m.url)
+            : []
+          const refMissing = refTargets.filter((u: string) => !refImages.includes(u)).length
+          /**
+           * 本组耗时（粗略）：中位单次耗时 × 组内累计跑次。
+           *
+           * 样本不足时 medianDuration 返回 null —— 退回各条实测 durationMs 之和；
+           * 两者都没有就不显示（**绝不编费用**：没有单价就没有「多少钱」这一说）。
+           */
+          const groupTime = (() => {
+            if (!grouped) return ''
+            const runs = grp.reduce((s: number, m: GenHistoryItem) => s + (m.runs ?? 1), 0)
+            const median = medianDuration(active.type, active.model)
+            const ms = median !== null
+              ? median * runs
+              : grp.reduce((s: number, m: GenHistoryItem) => s + (m.durationMs ?? 0), 0)
+            return ms > 0 ? ` · 累计约 ${formatMs(ms)}` : ''
+          })()
           return createElement('div', { className: 'agnes-history-actions' },
             createElement('span', { className: 'agnes-history-meta' },
               active.type === 'image' ? '图片' : '视频',
               summary ? ` · ${summary}` : '',
-              // T2：同参数重复跑过才提示，单跑一次不啰嗦
-              (active.runs ?? 1) > 1 ? ` · 重复参数 · 已跑 ${active.runs} 次` : '',
+              // T2：组头 meta —— 第几张 / 共几张 / 这组参数跑过几次
+              grouped ? ` · 第 ${grpIdx}/${grp.length} 张` : '',
+              grouped ? ` · 已跑 ${active.runs ?? 1} 次` : '',
+              // T2：平铺条目保留 1.1.9 的「已跑 N 次」；组内已由上一行说明，不重复
+              !grouped && (active.runs ?? 1) > 1 ? ` · 重复参数 · 已跑 ${active.runs} 次` : '',
+              groupTime,
             ),
+            // ── 组级动作：一组一次，省掉逐张点 ──
+            refTargets.length > 0 ? createElement('button', {
+              className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+              title: `把这一批 ${refTargets.length} 张图一起加进参考图`,
+              onClick: () => {
+                if (refMissing === 0) return
+                onRefImagesChange([
+                  ...refImages,
+                  ...refTargets.filter((u: string) => !refImages.includes(u)),
+                ])
+              },
+            }, refMissing === 0 ? '整组已在参考图' : `整组作参考图（+${refMissing}）`) : null,
+            grouped ? createElement('button', {
+              className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+              title: allStarred ? '把这一批全部取消收藏' : '把这一批全部收藏',
+              onClick: () => {
+                // 逐条走 onStarHistory：它内部重读 localStorage，连续调用不会互相覆盖
+                for (const m of grp) {
+                  if (allStarred ? m.starred === true : m.starred !== true) onStarHistory(m.id)
+                }
+              },
+            }, allStarred ? '★ 整组取消收藏' : '★ 整组收藏') : null,
             createElement('button', {
               className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
               title: '把这条的提示词、模型、尺寸、种子全部回填',

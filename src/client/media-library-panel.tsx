@@ -1,0 +1,425 @@
+/**
+ * 跨页「生成产物」总览页（1.2.0 · T1）。
+ *
+ * 【为什么有这一页】1.1.9 起每次生成都会把结果落盘到宿主 dataRoot（`agent/save`
+ * 拿回 rel/mediaUrl），历史条里也留了本地副本 —— 但那只覆盖「本页签刚生成的」。
+ * 短剧、口播、封面、画布……各页签各自产出的文件散在十几个目录里，用户换个页签
+ * 就找不回上一张满意的图。宿主侧 `mediaRoots()` 扫目录的能力已经实现，
+ * 这一页就是它唯一的消费者：一个网格把所有产物摊开，再按来源 / 关键词收窄。
+ *
+ * 【三条硬约定】
+ *  1. **只用宿主返回的 `url` 展示**，绝不用 `rel` 自己拼 —— `rel` 已含 `agent/`
+ *     前缀，拼出来必然 404（1.1.9 踩过）；
+ *  2. **接口不存在也能看**（旧宿主 404）：降级成一行说明 + 重试，而不是白屏；
+ *  3. **缩略图挂了就藏掉那一项**：索引里可能有已被清理的文件，`onError` 换破图
+ *     占位只会让人以为整页坏了。
+ *
+ * 样式见 `styles/34-media-library.ts`（需 lead 在 styles.ts 注册，见交付说明）。
+ */
+import { createElement, useEffect, useRef, useState } from './react-shim.ts'
+import { injectStyles } from './styles.ts'
+
+/** 契约：`GET /agnes-studio/api/media/index` 返回的 items 元素。 */
+export interface MediaLibraryItem {
+  /** 相对 dataRoot 的落盘路径。只用于「复制 rel」，**不许拿它拼 URL**。 */
+  rel: string
+  /** 宿主派生的可访问地址，展示一律用它。 */
+  url: string
+  /** 文件种类（image / video …，宿主说了算，客户端只做弱判断）。 */
+  kind: string
+  /** 来源目录名（agent-images / dramas / anchors …）。 */
+  source: string
+  /** 字节数；宿主没给就是 0。 */
+  bytes: number
+  /** 修改时间；单位按秒或毫秒都能容错（见 fmtTime）。 */
+  mtime: number
+}
+
+/** 本页 props。 */
+export interface MediaLibraryProps {
+  /** 生图页当前的参考图清单：用来把动作标成「已在参考」。 */
+  refImages: string[]
+  /** 插入参考图（回调直通 panel 的 setRefImages，本页不自己存一份）。 */
+  onInsertRefImages: (urls: string[]) => void
+  /** 插完之后跳去生图页（不插也能跳，作为动线出口）。 */
+  onGoImage?: () => void
+}
+
+/** 索引接口地址（与宿主契约逐字一致）。 */
+const INDEX_API = '/agnes-studio/api/media/index'
+/** 单次请求的条数上限：契约里宿主默认 500、封顶 1000，这里取默认档。 */
+const PAGE_LIMIT = 500
+/** 关键词输入 → 服务端 q 的防抖（毫秒）。 */
+const SEARCH_DEBOUNCE_MS = 400
+
+/** 一次读取的结果（三态之外再细分失败原因）。 */
+type LoadOutcome =
+  | { state: 'ok'; items: MediaLibraryItem[] }
+  /** 旧宿主没有这条路由（404）：不是「没产物」，是「宿主还不会扫」。 */
+  | { state: 'unsupported' }
+  | { state: 'failed'; detail: string }
+
+/** 只认形状合法的条目：宿主返回的数组里混进脏数据时，坏一条不能坏一页。 */
+function isMediaLibraryItem(v: unknown): v is MediaLibraryItem {
+  if (v === null || typeof v !== 'object') return false
+  const o = v as Record<string, unknown>
+  return typeof o.rel === 'string' && o.rel !== ''
+    && typeof o.url === 'string' && o.url !== ''
+}
+
+/**
+ * 读一次产物索引。
+ * @param source - 来源目录名；`all` 表示不筛。
+ * @param q - 关键词（服务端过滤，见契约 q 参数）。
+ * @returns 三态结果；网络/契约问题一律落成 failed，不向渲染层抛异常。
+ */
+async function loadIndex(source: string, q: string): Promise<LoadOutcome> {
+  try {
+    const params = new URLSearchParams()
+    if (source !== 'all') params.set('source', source)
+    if (q) params.set('q', q)
+    params.set('limit', String(PAGE_LIMIT))
+    const resp = await fetch(`${INDEX_API}?${params.toString()}`, { credentials: 'same-origin' })
+    if (resp.status === 404) return { state: 'unsupported' }
+    if (!resp.ok) return { state: 'failed', detail: `HTTP ${resp.status}` }
+    const data = await resp.json().catch(() => null) as { ok?: boolean; items?: unknown } | null
+    // 宿主的「扫描失败」按契约返回 { ok: true, items: [] } —— 那是空态不是错误；
+    // ok 不为 true 或 items 不是数组才是响应不合规。
+    if (data === null || data.ok !== true || !Array.isArray(data.items)) {
+      return { state: 'failed', detail: '响应不符合索引契约' }
+    }
+    return { state: 'ok', items: (data.items as unknown[]).filter(isMediaLibraryItem) }
+  } catch (e) {
+    return { state: 'failed', detail: e instanceof Error ? e.message : String(e) }
+  }
+}
+
+/** 字节数 → 人类可读（没给就返回空串，不编 0KB）。 */
+function fmtSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return ''
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
+
+/** 修改时间 → 本地时间串（宿主给秒或毫秒都能容错）。 */
+function fmtTime(mtime: number): string {
+  if (!Number.isFinite(mtime) || mtime <= 0) return ''
+  // 2001 年之前的毫秒时间戳不会出现在产物目录里，故 <1e12 判为秒
+  const ms = mtime < 1e12 ? mtime * 1000 : mtime
+  try { return new Date(ms).toLocaleString() } catch { return '' }
+}
+
+/** rel → 文件名（网格卡片的标签；完整 rel 放在 title 里）。 */
+function baseName(rel: string): string {
+  const cut = Math.max(rel.lastIndexOf('/'), rel.lastIndexOf('\\'))
+  return cut >= 0 ? rel.slice(cut + 1) : rel
+}
+
+/**
+ * 产物总览页。
+ * @param props - 数据与回调。
+ */
+export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
+  injectStyles()
+  const { refImages, onInsertRefImages, onGoImage } = props
+
+  /** 读取状态：loading 首屏 / ready 有结果（可能 0 条）/ failed 读取失败。 */
+  const [status, setStatus] = useState('loading')
+  /** 最近一次失败的细节（unsupported 时写「宿主暂不支持」）。 */
+  const [failDetail, setFailDetail] = useState('')
+  const [items, setItems] = useState([] as MediaLibraryItem[])
+  /** 已见到的来源目录并集 —— 下拉选项只增不减：按 source 筛过之后列表只剩一列，
+   *  若据此重建选项，下拉会自己塌掉，用户就没法再切回去。 */
+  const [sources, setSources] = useState([] as string[])
+  const [source, setSource] = useState('all')
+  const [query, setQuery] = useState('')
+  /** 已生效的关键词（防抖后的值）；回车会连同强制刷新一起推进它。 */
+  const [appliedQuery, setAppliedQuery] = useState('')
+  /** 手动刷新/重试的计数，只用来触发重读。 */
+  const [reloadToken, setReloadToken] = useState(0)
+  /** 加载失败的条目（rel → true）：网格里直接跳过，不留破图。 */
+  const [broken, setBroken] = useState({} as Record<string, boolean>)
+  /** 打开的大图；null = 关闭。 */
+  const [zoom, setZoom] = useState(null as MediaLibraryItem | null)
+  /** 大图本身也挂了时的占位开关（跟着 zoom 一起复位）。 */
+  const [zoomBroken, setZoomBroken] = useState(false)
+  /** 一次性提示（复制成功 / 已插入参考图）。 */
+  const [notice, setNotice] = useState('')
+  const noticeTimer = useRef(null)
+  /** 请求序号：防抖连续触发时，只认最后一次的响应。 */
+  const seqRef = useRef(0)
+
+  /** 弹一条 2.4s 后自动消失的提示。 */
+  const flash = (msg: string): void => {
+    setNotice(msg)
+    if (noticeTimer.current !== null) clearTimeout(noticeTimer.current)
+    noticeTimer.current = setTimeout(() => { setNotice('') }, 2400)
+  }
+
+  // 卸载时清掉定时器，避免对已卸载组件 setState
+  useEffect(() => () => {
+    if (noticeTimer.current !== null) clearTimeout(noticeTimer.current)
+  }, [])
+
+  // 关键词防抖：每敲一个字都打一次宿主接口没有意义（扫描是同步 IO）。
+  // Enter 在 onKeyDown 里直接推进 appliedQuery，不等这 400ms。
+  useEffect(() => {
+    const t = setTimeout(() => { setAppliedQuery(query.trim()) }, SEARCH_DEBOUNCE_MS)
+    return () => clearTimeout(t)
+  }, [query])
+
+  // 真正的读取：来源 / 关键词 / 手动刷新 任一变化都重读一次。
+  useEffect(() => {
+    let alive = true
+    const seq = ++seqRef.current
+    setStatus('loading')
+    void loadIndex(source, appliedQuery).then((outcome) => {
+      // 已经被后来的请求取代，或组件已卸载：丢弃，避免旧响应盖掉新响应
+      if (!alive || seq !== seqRef.current) return
+      if (outcome.state === 'ok') {
+        setItems(outcome.items)
+        setBroken({})
+        setSources((prev: string[]) => {
+          const seen = new Set(prev)
+          for (const it of outcome.items) if (it.source) seen.add(it.source)
+          return [...seen].sort()
+        })
+        setStatus('ready')
+      } else if (outcome.state === 'unsupported') {
+        setFailDetail('当前宿主还没有产物索引接口（升级/重启 DSH 后可用）')
+        setStatus('error')
+      } else {
+        setFailDetail(outcome.detail)
+        setStatus('error')
+      }
+    })
+    return () => { alive = false }
+  }, [source, appliedQuery, reloadToken])
+
+  /** 立即搜索（回车 / 搜索按钮）：推进关键词并强制重读一次。 */
+  const applyNow = (): void => {
+    setAppliedQuery(query.trim())
+    setReloadToken((t: number) => t + 1)
+  }
+
+  /** 手动刷新：清掉已知的坏图标记再重读（文件可能又回来了）。 */
+  const reload = (): void => {
+    setBroken({})
+    setReloadToken((t: number) => t + 1)
+  }
+
+  /** 插入参考图（幂等：已在里面的不再重复插）。 */
+  const insertRef = (item: MediaLibraryItem): void => {
+    if (refImages.includes(item.url)) { flash('这张已经在参考图里了'); return }
+    onInsertRefImages([item.url])
+    flash(`已加入参考图（共 ${refImages.length + 1} 张）`)
+  }
+
+  /** 复制 rel：粘给 Agent / 写脚本时用得上，比截图可靠。 */
+  const copyRel = (item: MediaLibraryItem): void => {
+    // clipboard 在非安全上下文里根本不存在：先问一句再报成功，别骗人
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+      flash('复制失败（当前环境不支持剪贴板）')
+      return
+    }
+    try {
+      void navigator.clipboard.writeText(item.rel)
+        .then(() => { flash('已复制 rel 路径') })
+        .catch(() => { flash('复制失败（浏览器限制）') })
+    } catch { flash('复制失败（浏览器限制）') }
+  }
+
+  /** 缩略图加载失败：藏掉这一项而不是显示破图。 */
+  const markBroken = (rel: string): void => {
+    setBroken((prev: Record<string, boolean>) => (prev[rel] === true ? prev : { ...prev, [rel]: true }))
+  }
+
+  /** 一张产物卡片。 */
+  const card = (item: MediaLibraryItem): unknown => {
+    const inRef = refImages.includes(item.url)
+    const tip = [item.rel, [fmtSize(item.bytes), fmtTime(item.mtime)].filter(Boolean).join(' · ')]
+      .filter(Boolean).join('\n')
+    return createElement('div', { key: item.rel, className: 'agnes-lib-card' },
+      createElement('button', {
+        className: 'agnes-lib-thumb',
+        title: `${tip}\n点击打开大图`,
+        onClick: () => { setZoom(item); setZoomBroken(false) },
+        'aria-label': `打开 ${baseName(item.rel)}`,
+      },
+        item.kind === 'video'
+          ? createElement('span', { className: 'agnes-lib-video-mark' }, '🎬')
+          : createElement('img', {
+              src: item.url,
+              alt: '',
+              loading: 'lazy',
+              onError: () => { markBroken(item.rel) },
+            }),
+      ),
+      createElement('div', { className: 'agnes-lib-name', title: item.rel }, baseName(item.rel)),
+      createElement('div', { className: 'agnes-lib-card-actions' },
+        createElement('button', {
+          className: 'agnes-lib-act',
+          disabled: inRef,
+          title: inRef ? '已经在参考图里' : '把这张图加进生图页的参考图',
+          onClick: () => { insertRef(item) },
+        }, inRef ? '已在参考' : '参考'),
+        createElement('button', {
+          className: 'agnes-lib-act',
+          title: '复制相对路径 rel（不要用它拼 URL）',
+          onClick: () => { copyRel(item) },
+        }, '复制'),
+        createElement('button', {
+          className: 'agnes-lib-act',
+          title: '放大查看',
+          onClick: () => { setZoom(item); setZoomBroken(false) },
+        }, '大图'),
+      ),
+    )
+  }
+
+  /** 主体三态：加载中 / 读取失败 / 有无产物。 */
+  const body = (): unknown => {
+    if (status === 'loading') {
+      return createElement('div', { className: 'agnes-lib-state' },
+        createElement('span', { className: 'agnes-lib-spin' }, ''),
+        '正在读取产物索引…')
+    }
+    if (status === 'error') {
+      // 失败必须给出可执行的下一步：一句「读取产物失败」之外还要有重试
+      return createElement('div', { className: 'agnes-lib-state agnes-lib-state-error' },
+        createElement('div', { className: 'agnes-lib-state-title' }, '读取产物失败'),
+        createElement('div', { className: 'agnes-lib-state-detail' }, failDetail),
+        createElement('button', {
+          className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
+          onClick: reload,
+        }, '重试'))
+    }
+    const visible = items.filter((it: MediaLibraryItem) => broken[it.rel] !== true)
+    if (items.length === 0) {
+      // 空 ≠ 失败：宿主扫描失败按契约返回空数组，这里给一句人话 + 刷新出口
+      return createElement('div', { className: 'agnes-lib-state' },
+        createElement('div', { className: 'agnes-lib-state-title' }, '暂无产物'),
+        createElement('div', { className: 'agnes-lib-state-detail' },
+          appliedQuery || source !== 'all'
+            ? '当前筛选下没有匹配的文件，换个来源或关键词试试'
+            : '生成过的图片 / 视频会落在宿主产物目录里，这里还没有扫到'),
+        createElement('button', {
+          className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
+          onClick: reload,
+        }, '重新扫描'))
+    }
+    if (visible.length === 0) {
+      return createElement('div', { className: 'agnes-lib-state' },
+        createElement('div', { className: 'agnes-lib-state-title' }, '缩略图全部加载失败'),
+        createElement('div', { className: 'agnes-lib-state-detail' },
+          '文件可能已被清理，或宿主返回的地址失效'),
+        createElement('button', {
+          className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
+          onClick: reload,
+        }, '重试'))
+    }
+    return createElement('div', { className: 'agnes-lib-grid' }, ...visible.map(card))
+  }
+
+  const hiddenCount = items.length - items.filter((it: MediaLibraryItem) => broken[it.rel] !== true).length
+
+  return createElement('div', {
+    className: 'agnes-lib',
+    // 面板是浮层、空间有限：本页自己吃掉滚动条（外层 data-ag-page 不再滚），
+    // 否则「工具条 + 网格」会一起被推出视窗，大图遮罩也会跟着滚走
+    style: { flex: '1', minHeight: 0, display: 'flex', flexDirection: 'column', position: 'relative', overflow: 'hidden' },
+  },
+    // ── 标题行 ──
+    createElement('div', { className: 'agnes-lib-head' },
+      createElement('span', { className: 'agnes-lib-title' }, '生成产物'),
+      createElement('span', { className: 'agnes-lib-count' },
+        status === 'ready' ? `${items.length} 项` : ''),
+      hiddenCount > 0 ? createElement('span', { className: 'agnes-lib-hidden' },
+        `${hiddenCount} 张加载失败已隐藏`) : null,
+      notice ? createElement('span', { className: 'agnes-lib-notice' }, notice) : null,
+      createElement('div', { className: 'agnes-lib-head-spacer' }),
+      onGoImage ? createElement('button', {
+        className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+        title: '切到生图页（参考图已在里面）',
+        onClick: onGoImage,
+      }, '去生图页') : null,
+      createElement('button', {
+        className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
+        title: '重新扫描产物目录',
+        onClick: reload,
+      }, '刷新'),
+    ),
+
+    // ── 筛选行：来源下拉 + 关键词（服务端 q）──
+    createElement('div', { className: 'agnes-lib-bar' },
+      createElement('select', {
+        className: 'agnes-lib-select',
+        value: source,
+        title: '按来源目录筛选',
+        onChange: (e: Event) => { setSource((e.target as HTMLSelectElement).value || 'all') },
+      },
+        createElement('option', { value: 'all' }, '全部来源'),
+        ...sources.map((s: string) => createElement('option', { key: s, value: s }, s)),
+      ),
+      createElement('input', {
+        className: 'agnes-lib-search',
+        type: 'search',
+        placeholder: '搜索文件名 / 路径（回车立即搜）',
+        value: query,
+        onChange: (e: Event) => { setQuery((e.target as HTMLInputElement).value) },
+        onKeyDown: (e: KeyboardEvent) => {
+          if (e.key === 'Enter') { e.preventDefault(); applyNow() }
+        },
+      }),
+      query.trim() !== appliedQuery
+        ? createElement('button', {
+            className: 'agnes-lib-act',
+            title: '立即搜索（不等防抖）',
+            onClick: applyNow,
+          }, '搜索')
+        : null,
+    ),
+
+    // ── 网格 / 状态 ──
+    createElement('div', { className: 'agnes-lib-body' }, body()),
+
+    // ── 大图遮罩（点空白关闭）──
+    zoom ? createElement('div', {
+      className: 'agnes-lib-zoom',
+      onClick: () => { setZoom(null) },
+    },
+      createElement('div', {
+        className: 'agnes-lib-zoom-box',
+        onClick: (e: Event) => { e.stopPropagation() },
+      },
+        zoomBroken
+          ? createElement('div', { className: 'agnes-lib-zoom-broken' },
+              '这张图加载失败', createElement('div', { className: 'agnes-lib-state-detail' }, zoom.rel))
+          : zoom.kind === 'video'
+            ? createElement('video', { src: zoom.url, controls: true, className: 'agnes-lib-zoom-media' })
+            : createElement('img', {
+                src: zoom.url,
+                alt: zoom.rel,
+                className: 'agnes-lib-zoom-media',
+                onError: () => { setZoomBroken(true); markBroken(zoom.rel) },
+              }),
+        createElement('div', { className: 'agnes-lib-zoom-bar' },
+          createElement('span', { className: 'agnes-lib-zoom-rel', title: zoom.rel }, zoom.rel),
+          createElement('button', {
+            className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
+            onClick: () => { insertRef(zoom) },
+          }, refImages.includes(zoom.url) ? '已在参考图' : '插入参考图'),
+          createElement('button', {
+            className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+            onClick: () => { copyRel(zoom) },
+          }, '复制 rel'),
+          createElement('button', {
+            className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+            onClick: () => { setZoom(null) },
+          }, '关闭'),
+        ),
+      ),
+    ) : null,
+  )
+}

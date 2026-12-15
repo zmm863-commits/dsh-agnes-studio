@@ -53,7 +53,7 @@ import {
   extractFrames, materializeDataUrl, normalizeTarget, probeDuration,
 } from './vpt-engine.js'
 // agent 工具三件套与更新检查：都只依赖宿主已有的能力，见各自文件头的说明。
-import { agentDir, registerAgentTools, saveAgentMedia, type AgentCallOptions, type AgentToolHost } from './agent-tools.js'
+import { agentDir, listMediaIndex, registerAgentTools, saveAgentMedia, type AgentCallOptions, type AgentToolHost } from './agent-tools.js'
 import { describeUpdate, startUpdateCheck, stopUpdateCheck } from './update-check.js'
 // 官方「插件配置」卡片的 schema。schemastery 是 devDependency，tsdown 会把它打进
 // bundle（自带一份，不依赖宿主版本），因此这里必须是**静态** import。
@@ -581,6 +581,15 @@ function textResponse(res: ServerResponse, status: number, text: string): void {
 const AGENT_SAVE_TIMEOUT_MS = 8_000
 
 /**
+ * T1 产物总览索引的硬超时（毫秒）。
+ *
+ * 扫描本身是同步 IO，超时**掐不断**已经开跑的遍历（事件循环被占着，定时器
+ * 只能在扫描结束后才有机会跑）；这层 race 兜住的是「将来扫描一旦变慢/变成
+ * 异步」的场景。真正限制成本的是 limit 封顶 1000 与 collect 的预算上限。
+ */
+const MEDIA_INDEX_TIMEOUT_MS = 8_000
+
+/**
  * 给一个 promise 套硬超时：到点就按 `onTimeout` 的原因 reject。
  *
  * 【为什么连这个都要】T1 的归档路由要求「8 秒上限」，而底下的 `fetch` 自己也
@@ -632,6 +641,9 @@ function serveMediaFile(req: IncomingMessage, res: ServerResponse, file: string)
     : ext === '.vtt' ? 'text/vtt; charset=utf-8'
     : ext === '.srt' ? 'application/x-subrip; charset=utf-8'
     : ext === '.ass' || ext === '.ssa' ? 'text/x-ssa; charset=utf-8'
+    // 1.2.0 交付物：spec-report.json / publish-copy.txt 要能在浏览器里直接打开看
+    : ext === '.json' ? 'application/json; charset=utf-8'
+    : ext === '.txt' ? 'text/plain; charset=utf-8'
     : 'application/octet-stream'
 
   const range = req.headers?.range
@@ -1533,9 +1545,37 @@ export function apply(ctx: Context, config?: Config): void {
           return
         }
 
+        // ── T1：产物总览索引（跨包契约 GET /agnes-studio/api/media/index）──
+        //
+        // 与下面的媒体文件路由同前缀，所以必须**精确匹配**且排在通配之前：
+        // 否则 `media/index` 会被当成 `dramaId=index` 落进 404 分支。
+        // 契约（前端已按此实现，字段勿改）：{ ok:true, items:[{rel,url,kind,
+        // source,bytes,mtime}] }。扫描失败与超时一律回 `{ ok:true, items:[] }`：
+        // 这是只读展示，空列表顶多显示「暂无产物」，500 反而会弹错误条。
+        if (path === '/agnes-studio/api/media/index' && method === 'GET') {
+          try {
+            const params = reqUrl.searchParams
+            const limitRaw = Number(params.get('limit'))
+            const items = await settleWithin(
+              Promise.resolve().then(() => listMediaIndex({
+                source: params.get('source') ?? undefined,
+                q: params.get('q') ?? undefined,
+                limit: Number.isFinite(limitRaw) ? limitRaw : undefined,
+              })),
+              MEDIA_INDEX_TIMEOUT_MS,
+              () => new Error('产物索引扫描超时'),
+            )
+            jsonResponse(res, 200, { ok: true, items })
+          } catch {
+            jsonResponse(res, 200, { ok: true, items: [] })
+          }
+          return
+        }
+
         // ── Media files (generated videos / final cuts) ────────────────
         //   /agnes-studio/api/media/anchor/:anchorId/:filename
         //   /agnes-studio/api/media/:dramaId/:filename
+        //   /agnes-studio/api/media/:dramaId/<子目录>/:filename   （1.2.0 投稿包）
         if (path.startsWith('/agnes-studio/api/media/')) {
           const rest = path.slice('/agnes-studio/api/media/'.length)
           const parts = rest.split('/').map(decodeURIComponent)
@@ -1555,7 +1595,11 @@ export function apply(ctx: Context, config?: Config): void {
           } else if (parts.length >= 2) {
             const id = parts[0]
             const name = parts.slice(1).join('/')
-            file = isSafeId(id) && name === safeBasename(name) ? resolveDramaMedia(id, name) : null
+            // 1.2.0：短剧目录放行一层子目录（delivery/ 投稿包的封面与文案）。
+            // 穿越防护从「safeBasename 只放行单段」改为 resolveDramaMedia 内部的
+            // containedPath 逐段校验 —— 等价安全（.. / . / 空段 / 越界一律拒绝），
+            // 且既有单文件 URL 的解析结果不变。
+            file = isSafeId(id) ? resolveDramaMedia(id, name) : null
           }
 
           if (!file) {

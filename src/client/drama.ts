@@ -445,6 +445,176 @@ export async function mergeDrama(
   return data as MergeResult
 }
 
+// ─── T2 出厂预检 2.0 / 一键归一化 · T3 投稿包（1.2.0）───────────────────────
+
+/** 一项规格检查（与 Host 端 SpecItem 逐字段一致，勿改名）。 */
+export interface SpecItem {
+  name: string;
+  value: string;
+  expected: string;
+  ok: boolean;
+  /**
+   * 有值 = 该项**没跑成**（缺滤镜 / 无音轨 / 检测失败）。
+   * 渲染顺序：先看 skipped（灰色「已跳过」），再按 ok 画绿 / 红；
+   * 统计「不达标」时必须先剔除 skipped，否则环境问题会被误报成成片问题。
+   */
+  skipped?: string;
+}
+
+/** 目标规格的可覆盖项（不传就用宿主默认：1080p / 30fps / bt709 limited / AAC 128k）。 */
+export interface SpecProfilePatch {
+  shortSide?: number;
+  fps?: number;
+  matrix?: string;
+  primaries?: string;
+  transfer?: string;
+  range?: string;
+  minVideoKbps?: number;
+  maxVideoKbps?: number;
+  audioCodec?: string;
+  audioKbps?: number;
+  targetLufs?: number;
+  lufsTolerance?: number;
+  maxTp?: number;
+  blackMinSec?: number;
+  freezeMinSec?: number;
+}
+
+export interface SpecCheckResult {
+  ok: boolean;
+  file?: string;
+  url?: string;
+  specReport?: SpecItem[];
+  analysis_error?: string | null;
+  duration_ms?: number;
+  checked_at?: number;
+  error?: string;
+}
+
+/**
+ * 出厂预检（规格 / 色彩 / 响度 / 黑场 / 冻结）——只读检测，不改任何文件。
+ *
+ * 检测要解码整条成片，所以**只在人点按钮时调**，不放进轮询或审核回调。
+ */
+export async function requestSpecCheck(
+  dramaId: string,
+  opts: { file?: string; profile?: SpecProfilePatch } = {},
+): Promise<SpecCheckResult> {
+  try {
+    const resp = await fetch(`${API_BASE}/drama/${dramaId}/spec`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ file: opts.file, profile: opts.profile }),
+    });
+    const data = (await resp.json().catch(() => ({}))) as SpecCheckResult;
+    if (!resp.ok || data.error) {
+      return { ok: false, error: data.error || `出厂预检失败（HTTP ${resp.status}）` };
+    }
+    return data;
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : '出厂预检失败' };
+  }
+}
+
+export interface NormalizeResult {
+  ok: boolean;
+  file?: string;
+  url?: string;
+  report_file?: string;
+  report_url?: string;
+  specReport?: SpecItem[];
+  spec_error?: string | null;
+  applied?: string[];
+  skipped?: Array<{ item: string; reason: string }>;
+  warnings?: string[];
+  duration_ms?: number;
+  error?: string;
+}
+
+/**
+ * 一键归一化（二次转码 → final-normalized.mp4 + spec-report.json）。
+ *
+ * `confirm` 必须显式为 true —— 宿主侧同样有一道闸，两边一起保证
+ * 「没有用户确认就不会重编码」。界面负责二次点击 / 勾选这类确认动作。
+ */
+export async function normalizeDramaCut(
+  dramaId: string,
+  opts: { confirm: boolean; file?: string; profile?: SpecProfilePatch },
+): Promise<NormalizeResult> {
+  try {
+    const resp = await fetch(`${API_BASE}/drama/${dramaId}/normalize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        confirm: opts.confirm === true,
+        file: opts.file,
+        profile: opts.profile,
+      }),
+    });
+    const data = (await resp.json().catch(() => ({}))) as NormalizeResult;
+    if (!resp.ok || data.error) {
+      return { ...data, ok: false, error: data.error || `归一化失败（HTTP ${resp.status}）` };
+    }
+    return data;
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : '归一化失败' };
+  }
+}
+
+/** 投稿包里的一张封面。 */
+export interface DeliveryCover {
+  name: string;
+  url: string;
+  bytes: number;
+  /** 标题是否真的叠上去了（缺中文字体 / 叠字失败时为 false，图仍会交付）。 */
+  title_drawn: boolean;
+}
+
+/** 发布文案（结构化）+ 落盘文件。 */
+export interface DeliveryCopy {
+  file: string;
+  url: string;
+  /** model = 文本模型；template = 模型不可用时的模板降级（不阻塞）。 */
+  source: 'model' | 'template';
+  titles: string[];
+  summary: string;
+  hashtags: string[];
+}
+
+export interface DeliveryResult {
+  ok: boolean;
+  error?: string;
+  dir?: string;
+  covers?: DeliveryCover[];
+  copy?: DeliveryCopy | null;
+  /** 所有没成的事都有人话原因（封面缺字、文案降级…），绝不静默。 */
+  warnings?: string[];
+}
+
+/**
+ * 一键投稿包：封面 ×2（9:16 / 16:9，标题后期 drawtext 叠）+ publish-copy.txt。
+ * 会调用图像模型与文本模型（产生费用），因此按钮上要写清楚。
+ */
+export async function generateDelivery(
+  dramaId: string,
+  opts: { title?: string; style?: string; cover?: boolean; copy?: boolean } = {},
+): Promise<DeliveryResult> {
+  try {
+    const resp = await fetch(`${API_BASE}/drama/${dramaId}/delivery`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(opts),
+    });
+    const data = (await resp.json().catch(() => ({}))) as DeliveryResult;
+    if (!resp.ok || data.error) {
+      return { ...data, ok: false, error: data.error || `投稿包生成失败（HTTP ${resp.status}）` };
+    }
+    return data;
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : '投稿包生成失败' };
+  }
+}
+
 /** 重新生成某步 */
 export async function regenerateDrama(
   dramaId: string,

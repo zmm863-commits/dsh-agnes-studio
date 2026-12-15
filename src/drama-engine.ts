@@ -4,7 +4,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync, readdirSync, existsSync, statSync, createReadStream, rmSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync, readdirSync, existsSync, statSync, createReadStream, rmSync, renameSync } from 'node:fs'
 import { join, resolve, basename, extname } from 'node:path'
 import { modelFor } from './model-defaults.js'
 import {
@@ -12,7 +12,14 @@ import {
   dramaDir, dataRoot,
   // 1.1.9 T3 字幕交付包 / T4 画面修复链
   srtToVtt, applyPictureFixes, hasPictureFix, type PictureFixReport, type PictureFixOptions,
+  // 1.2.0 T3 封面标题叠字（AI 生图写不好中文，标题一律事后 drawtext）
+  drawTextOnImage, findCjkFont,
 } from './ffmpeg.js'
+import { containedPath } from './http-guard.js'
+// 1.2.0 T2 出厂预检 2.0 / 一键归一化（只依赖 ffmpeg 能力层，单独成模块）
+import { normalizeCut, normalizeSpecProfile, runSpecCheck, type SpecProfile } from './spec-engine.js'
+// 1.2.0 T3 封面链路复用：解析出的标题/摘要 → 生图提示词（cover-engine 零改动）
+import { COVER_STYLES, buildCoverPrompt, type NovelMeta } from './cover-engine.js'
 import { VENDOR_BASE_URLS as VENDOR_URLS, getVendorFromModel as getVendor } from './vendors.js'
 import { listDshWorkspaces, evaluateStoryRoot, safeJoin } from './ohstory-fs.js'
 
@@ -1934,13 +1941,25 @@ async function mergeDrama(task: DramaTask, opts: {
   }
 }
 
-/** Restrict a media request to files inside a drama's own directory. */
+/**
+ * Restrict a media request to files inside a drama's own directory.
+ *
+ * 1.2.0 起支持**一层或多层子目录**（`delivery/cover-9x16.jpg` 投稿包）：
+ * 穿越防护交给 `containedPath` 逐段校验（拒绝 `..` / `.` / 空段 / 越界），
+ * 与旧的 basename-only 写法等价安全 —— 单段文件名的解析结果完全不变。
+ */
 export function resolveDramaMedia(dramaId: string, filename: string): string | null {
   if (!dramaId || !filename) return null
   const dir = resolve(dramaDir(dramaId))
-  const candidate = resolve(dir, basename(filename))
-  if (!candidate.startsWith(dir + '/') && !candidate.startsWith(dir + '\\')) return null
-  return existsSync(candidate) && statSync(candidate).isFile() ? candidate : null
+  const segments = filename.split('/').filter(s => s !== '')
+  if (segments.length === 0) return null
+  const candidate = containedPath(dir, ...segments)
+  if (candidate === null) return null
+  try {
+    return existsSync(candidate) && statSync(candidate).isFile() ? candidate : null
+  } catch {
+    return null
+  }
 }
 
 // ─── 创作文档解析（P0-3：绑定项目）────────────────────────────────────────
@@ -2253,6 +2272,410 @@ function safeHomedir(): string {
 const SKIP_PROJECT_DIRS = new Set(['node_modules', '.git', '.next', 'dist', 'lib', '制作成果', '交付', '审查'])
 
 
+
+// ─── T2：成片来源选择（出厂预检 / 归一化的输入）────────────────────────────
+
+/**
+ * 选一个「当前成片」做规格检查或归一化的源。
+ *
+ * 【为什么按 mtime 而不是写死 final.mp4】合成带字幕时产出的是 final-subbed.mp4，
+ * 归一化之后又多出 final-normalized.mp4 —— 写死一个名字会检查到上一次的旧文件。
+ * 默认取候选中**最新**的那个；显式传 file 时只在白名单里找（任意文件名一律
+ * 不认，防止拿 spec-report.json 当视频去转码）。
+ *
+ * `skipNormalized`（归一化路由专用）：输出文件自己不能当源 —— 实测第二次点
+ * 「归一化」时 mtime 最新的正是 final-normalized.mp4，ffmpeg 会以
+ * 「Output same as Input」拒绝原地改写。归一化的源永远是**原始成片**。
+ */
+function resolveSpecSource(
+  task: DramaTask,
+  wanted?: unknown,
+  opts: { skipNormalized?: boolean } = {},
+): { name: string; abs: string } | null {
+  const dir = dramaDir(task.drama_id)
+  const all = ['final-normalized.mp4', 'final-subbed.mp4', 'final.mp4']
+  const name = typeof wanted === 'string' ? wanted.trim() : ''
+  // 显式指定永远按全量白名单找；只有「默认挑最新」时才排除输出文件
+  const names = name !== ''
+    ? all.filter(c => c === name)
+    : all.filter(c => !(opts.skipNormalized === true && c === 'final-normalized.mp4'))
+  let best: { name: string; abs: string; mtime: number } | null = null
+  for (const n of names) {
+    const abs = join(dir, n)
+    try {
+      if (!existsSync(abs)) continue
+      const st = statSync(abs)
+      if (!st.isFile() || st.size <= 0) continue
+      if (best === null || st.mtimeMs > best.mtime) best = { name: n, abs, mtime: st.mtimeMs }
+    } catch {
+      // 单个候选 stat 失败不影响其余候选
+    }
+  }
+  return best === null ? null : { name: best.name, abs: best.abs }
+}
+
+// ─── T3：投稿包（封面 + 发布文案，1.2.0）───────────────────────────────────
+
+/** 投稿包里的一张封面。 */
+interface DeliveryCover {
+  name: string
+  url: string
+  bytes: number
+  /** 标题是否真的叠上去了（缺字体 / 叠字失败时为 false，图仍会交付）。 */
+  title_drawn: boolean
+}
+
+/** 发布文案（结构化返回 + 落盘 publish-copy.txt）。 */
+interface DeliveryCopy {
+  file: string
+  url: string
+  /** model = 文本模型生成；template = 模型不可用时的模板降级（绝不阻塞）。 */
+  source: 'model' | 'template'
+  titles: string[]
+  summary: string
+  hashtags: string[]
+}
+
+interface DeliveryOutcome {
+  ok: boolean
+  error?: string
+  /** 相对 dataRoot 的目录，如 `dramas/abc/delivery`。 */
+  dir: string
+  covers: DeliveryCover[]
+  copy: DeliveryCopy | null
+  /** 所有没成的事都要在这里有人话原因 —— 不允许静默留空文件。 */
+  warnings: string[]
+}
+
+/** `project_dir` 最后一段：绑定项目时是分集名（如 EP001），否则是「短剧」。 */
+function episodeLabel(task: DramaTask): string {
+  const rel = String(task.project_dir || '').trim().replace(/[\\/]+$/, '')
+  if (rel === '') return '短剧'
+  const parts = rel.split(/[\\/]/).filter(Boolean)
+  return parts[parts.length - 1] || '短剧'
+}
+
+/** `project_dir` 第一段：通常就是项目/书名，用作标题与话题的底料。 */
+function seriesLabel(task: DramaTask): string {
+  const rel = String(task.project_dir || '').trim().replace(/[\\/]+$/, '')
+  if (rel === '') return ''
+  const parts = rel.split(/[\\/]/).filter(Boolean)
+  return parts.length >= 2 ? parts[0] : ''
+}
+
+/**
+ * 标题推导：显式传入 > 项目名 > 创作提示首行 > 兜底。
+ *
+ * 标题会同时用在封面叠字与文案里，所以它必须**稳定**（同一任务重跑投稿包
+ * 得到同一个标题），绝不能随机或带时间戳。超长时在标点处断句 —— 实测直接
+ * 按字数切会得到「…妹妹，每」这种断在半个词上的标题，并且它会被烧到封面上。
+ */
+function deriveTitle(task: DramaTask, override?: unknown): string {
+  const given = typeof override === 'string' ? override.trim() : ''
+  if (given !== '') return given.slice(0, 30)
+  const series = seriesLabel(task)
+  if (series !== '' && series !== '短剧') return series.slice(0, 30)
+  const first = String(task.prompt || '').split(/\r?\n/)[0]?.trim() ?? ''
+  if (first !== '') return cutAtBoundary(first, 20)
+  return '未命名短剧'
+}
+
+/** 按字数截断，但优先停在标点上（找不到标点才硬切）。 */
+function cutAtBoundary(s: string, max: number): string {
+  const chars = Array.from(s)
+  if (chars.length <= max) return s
+  const head = chars.slice(0, max)
+  for (let i = head.length - 1; i >= Math.floor(max / 2); i--) {
+    if (/[，。！？、；：,!?;:]/.test(head[i]!)) return head.slice(0, i).join('')
+  }
+  return head.join('')
+}
+
+/** 按题材关键词挑封面风格（cover-engine 的六个风格键）。 */
+function pickCoverStyleKey(task: DramaTask): string {
+  const text = `${task.prompt || ''} ${task.edited_story || task.story || ''}`.slice(0, 600)
+  const rules: Array<[RegExp, string]> = [
+    [/悬疑|惊悚|推理|刑侦|追凶|凶案/, 'xuanyi'],
+    [/仙侠|玄幻|修仙|古装|武侠|宫廷|宫斗|江湖/, 'xianxia'],
+    [/甜宠|言情|恋爱|婚恋|追妻|总裁|相亲/, 'yanqing'],
+    [/科幻|末世|机甲|赛博|星际/, 'kehuan'],
+    [/水墨|国风|历史|年代|民国/, 'guofeng'],
+  ]
+  for (const [re, key] of rules) if (re.test(text)) return key
+  return 'dushi'
+}
+
+/** 把任务内容装进 cover-engine 的 NovelMeta 形状（复用其提示词链路）。 */
+function coverMetaFor(task: DramaTask, title: string): NovelMeta {
+  const body = String(task.edited_story || task.story || task.edited_script || task.script || task.prompt || '').trim()
+  return { title, author: '', summary: body.slice(0, 400), charCount: body.length, source: task.drama_id }
+}
+
+/** 解析模型输出的【标题】【简介】【话题】三段；一段都认不出就返回 null。 */
+function parsePublishCopy(text: string): { titles: string[]; summary: string; hashtags: string[] } | null {
+  const block = (head: string): string => {
+    const m = new RegExp(`【${head}】([\\s\\S]*?)(?=【|$)`).exec(text)
+    return (m?.[1] ?? '').trim()
+  }
+  const titles: string[] = []
+  for (const line of block('标题').split(/\r?\n/)) {
+    const m = /^\s*\d+[.、)）]\s*(.+)$/.exec(line) ?? /^\s*[-•·]\s*(.+)$/.exec(line) ?? /^\s*(\S.*)$/.exec(line)
+    const v = m?.[1]?.trim() ?? ''
+    if (v !== '' && !titles.includes(v)) titles.push(v)
+  }
+  const summary = block('简介')
+  const hashtags = [...block('话题').matchAll(/#[^\s#，,、。]+/g)].map(m => m[0])
+  if (titles.length === 0 && summary === '' && hashtags.length === 0) return null
+  return { titles: titles.slice(0, 3), summary, hashtags }
+}
+
+/** 模板降级文案：分集名 + 剧本前 N 字（模型不可用时**不阻塞**投稿包）。 */
+function templatePublishCopy(task: DramaTask, title: string, episode: string): {
+  titles: string[]; summary: string; hashtags: string[]
+} {
+  const body = String(task.edited_script || task.script || task.edited_story || task.story || task.prompt || '').trim()
+  const flat = body.replace(/\s+/g, ' ')
+  // 标题钩子优先取故事梗概：剧本开头是「第一场 夜 外 …」这种场记格式，
+  // 直接当标题尾巴会带出 ▲ / vo： 之类的排版符号
+  const storyFlat = String(task.edited_story || task.story || '').replace(/\s+/g, ' ').trim()
+  const hook = (storyFlat !== '' ? storyFlat : flat).slice(0, 14)
+
+  const titles: string[] = []
+  const candidates = [
+    title,
+    `${title}｜${episode}`,
+    hook !== '' ? `${title}：${hook}` : '',
+    `${title}（${episode}）`,
+    `追剧｜${title}`,
+  ]
+  for (const c of candidates) {
+    const v = c.trim()
+    if (v !== '' && !titles.includes(v)) titles.push(v)
+    if (titles.length >= 3) break
+  }
+
+  const summary = flat !== ''
+    ? `${episode}：${flat.slice(0, 120)}${flat.length > 120 ? '…' : ''}`
+    : `${title}：本集成片已就绪，剧情以画面为准。`
+
+  const tags = ['#短剧', '#微短剧', '#好剧推荐']
+  const clean = (s: string): string => s.replace(/[^\w一-龥]+/g, '')
+  // 没绑项目时 seriesLabel 为空、episode 是「短剧」——不查重就会把 #短剧 加两遍
+  const pushTag = (raw: string): void => {
+    const tag = `#${raw}`
+    if (raw.length >= 2 && raw.length <= 16 && !tags.includes(tag)) tags.push(tag)
+  }
+  pushTag(clean(seriesLabel(task) || title))
+  pushTag(clean(episode))
+
+  return { titles, summary, hashtags: tags.slice(0, 6) }
+}
+
+/**
+ * 文本模型生成发布文案；**失败返回 null**，由调用方降级到模板。
+ *
+ * 文案是投稿包的一部分而不是主流程：模型没 Key、超时、返回格式看不懂时，
+ * 降级出一版能用的文案 + 一句 warning，比整包失败好得多。
+ */
+async function generatePublishCopy(
+  task: DramaTask,
+  host: DramaHost,
+  title: string,
+  episode: string,
+): Promise<{ copy: { titles: string[]; summary: string; hashtags: string[] }; source: 'model' | 'template'; warning?: string }> {
+  const story = String(task.edited_story || task.story || '').replace(/\s+/g, ' ').slice(0, 500)
+  const script = String(task.edited_script || task.script || '').replace(/\s+/g, ' ').slice(0, 600)
+  const shotLines = (task.shots || task.storyboard?.shots || []).slice(0, 8)
+    .map(s => `${s.shot_index}. ${s.scene_desc}：${s.action}${s.dialogue ? `（台词：${s.dialogue}）` : ''}`)
+    .join('\n')
+  const fallback = (): { copy: ReturnType<typeof templatePublishCopy>; source: 'template'; warning: string } => ({
+    copy: templatePublishCopy(task, title, episode),
+    source: 'template',
+    warning: '',
+  })
+
+  try {
+    const model = task.text_model
+    const res = await host.call(getVendor(model), '/v1/chat/completions', {
+      method: 'POST',
+      timeoutMs: 120_000,
+      body: {
+        model,
+        messages: [
+          {
+            role: 'system',
+            content: '你是短视频平台的投稿运营专家。根据材料写投稿文案，严格按给定格式输出，不要输出格式之外的任何内容。',
+          },
+          {
+            role: 'user',
+            content:
+              `短剧标题：${title}\n` +
+              `分集：${episode}\n` +
+              `故事梗概：${story}\n` +
+              `剧本节选：${script}\n` +
+              `分镜节选：\n${shotLines}\n\n` +
+              '输出格式（严格遵守）：\n' +
+              '【标题】\n1. 标题一\n2. 标题二\n3. 标题三\n' +
+              '【简介】\n80~160 字简介，必须包含分集剧情摘要，让人一眼看懂讲了什么。\n' +
+              '【话题】\n#话题1 #话题2 #话题3（5~8 个，覆盖题材与剧情关键词）',
+          },
+        ],
+        max_tokens: 1024,
+        temperature: 0.8,
+      },
+    })
+    const text = String(res?.choices?.[0]?.message?.content ?? '')
+    const parsed = text !== '' ? parsePublishCopy(text) : null
+    if (parsed !== null) return { copy: parsed, source: 'model' }
+    const f = fallback()
+    return { ...f, warning: '文案模型返回的格式无法解析，已用模板降级生成（分集名 + 剧本前 N 字）' }
+  } catch (e) {
+    const f = fallback()
+    const msg = e instanceof Error ? e.message : String(e)
+    return { ...f, warning: `文案模型不可用（${msg}），已用模板降级生成（不阻塞投稿包）` }
+  }
+}
+
+/** 把文案渲染成 publish-copy.txt 正文。 */
+function renderPublishCopyText(title: string, copy: { titles: string[]; summary: string; hashtags: string[] }, source: 'model' | 'template'): string {
+  const lines = [
+    `投稿包文案 · ${title}`,
+    `生成时间：${new Date().toLocaleString('zh-CN')}`,
+    `来源：${source === 'model' ? '文本模型' : '模板降级（模型不可用）'}`,
+    '',
+    '【标题候选】',
+    ...copy.titles.map((t, i) => `${i + 1}. ${t}`),
+    '',
+    '【简介】',
+    copy.summary || '（无）',
+    '',
+    '【话题标签】',
+    copy.hashtags.length > 0 ? copy.hashtags.join(' ') : '（无）',
+    '',
+  ]
+  return lines.join('\n')
+}
+
+/**
+ * 一键产出投稿包：封面 ×2（9:16 / 16:9）+ publish-copy.txt。
+ *
+ * 三条不可破的规则：
+ *  · **AI 生图不画字** —— 提示词明确要求 No text，标题用 ffmpeg drawtext
+ *    后期叠；缺中文字体就跳过叠字并写进 warnings，绝不生成乱码；
+ *  · **文案走文本模型**，不可用时模板降级（分集名 + 剧本前 N 字），不阻塞；
+ *  · **任何失败都给可读原因**，失败的封面直接删掉半截文件，不留空壳。
+ */
+async function runDelivery(task: DramaTask, host: DramaHost, body: any): Promise<DeliveryOutcome> {
+  const warnings: string[] = []
+  const dirRel = `dramas/${task.drama_id}/delivery`
+  const dir = join(dramaDir(task.drama_id), 'delivery')
+  mkdirSync(dir, { recursive: true })
+
+  const title = deriveTitle(task, body?.title)
+  const episode = episodeLabel(task)
+  const styleKey = typeof body?.style === 'string' && COVER_STYLES.some(s => s.key === String(body.style))
+    ? String(body.style)
+    : pickCoverStyleKey(task)
+
+  if (resolveSpecSource(task) === null) {
+    warnings.push('还没有成片（final*.mp4）：本次只出封面与文案，合成后建议再生成一次投稿包')
+  }
+
+  // ── 封面：cover-engine 的「解析 → 生图提示词」链路，生图走短剧同一条 host.call ──
+  const covers: DeliveryCover[] = []
+  if (body?.cover !== false) {
+    const meta = coverMetaFor(task, title)
+    const font = findCjkFont()
+    const targets = [
+      { name: 'cover-9x16.jpg', size: '720x1280', orientation: 'vertical' as const, yRatio: 0.06 },
+      { name: 'cover-16x9.jpg', size: '1280x720', orientation: 'horizontal' as const, yRatio: 0.10 },
+    ]
+    for (const t of targets) {
+      const abs = join(dir, t.name)
+      try {
+        const res = await host.call(getVendor(task.image_model), '/v1/images/generations', {
+          method: 'POST',
+          timeoutMs: 240_000,
+          body: {
+            model: task.image_model,
+            prompt: buildCoverPrompt(meta, styleKey, '', t.orientation),
+            size: t.size,
+            extra_body: { response_format: 'url' },
+          },
+        })
+        const url = String(res?.data?.[0]?.url || res?.url || '')
+        if (url === '') throw new Error('图片接口未返回地址')
+        await downloadWithRetry(url, abs, 3)
+        if (!existsSync(abs) || statSync(abs).size === 0) throw new Error('下载后的文件为空')
+
+        let titleDrawn = false
+        if (font !== '') {
+          const tmp = join(dir, `${t.name}.titled.jpg`)
+          const drawn = await drawTextOnImage(abs, tmp, { text: title, fontFile: font, yRatio: t.yRatio })
+          if (drawn.ok && existsSync(tmp) && statSync(tmp).size > 0) {
+            try {
+              rmSync(abs, { force: true })
+              renameSync(tmp, abs)
+              titleDrawn = true
+            } catch {
+              try { rmSync(tmp, { force: true }) } catch { /* ignore */ }
+              warnings.push(`封面 ${t.name} 覆盖原图失败，标题未上图（原因：写盘错误）`)
+            }
+          } else {
+            warnings.push(`封面 ${t.name} 叠标题失败：${drawn.error || '未知原因'}（图片已保留，标题未上图）`)
+            try { rmSync(tmp, { force: true }) } catch { /* ignore */ }
+          }
+        } else {
+          warnings.push(`未找到中文字体，${t.name} 未叠标题（AI 生图写不好中文；安装中文字体后重新生成即可）`)
+        }
+
+        covers.push({
+          name: t.name,
+          url: `/agnes-studio/api/media/${task.drama_id}/delivery/${t.name}`,
+          bytes: statSync(abs).size,
+          title_drawn: titleDrawn,
+        })
+      } catch (e) {
+        // 失败的封面不留半截文件：宁可少一张图，也不给一个 0 字节的壳
+        warnings.push(`封面 ${t.name} 生成失败：${e instanceof Error ? e.message : String(e)}`)
+        try { rmSync(abs, { force: true }) } catch { /* ignore */ }
+      }
+    }
+  }
+
+  // ── 发布文案 ──
+  let copy: DeliveryCopy | null = null
+  if (body?.copy !== false) {
+    const gen = await generatePublishCopy(task, host, title, episode)
+    if (gen.warning !== undefined && gen.warning !== '') warnings.push(gen.warning)
+    const file = 'publish-copy.txt'
+    try {
+      writeFileSync(join(dir, file), renderPublishCopyText(title, gen.copy, gen.source), 'utf8')
+      copy = {
+        file,
+        url: `/agnes-studio/api/media/${task.drama_id}/delivery/${file}`,
+        source: gen.source,
+        titles: gen.copy.titles,
+        summary: gen.copy.summary,
+        hashtags: gen.copy.hashtags,
+      }
+    } catch (e) {
+      warnings.push(`publish-copy.txt 写入失败：${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
+
+  if (covers.length === 0 && copy === null) {
+    return {
+      ok: false,
+      error: `投稿包生成失败：${warnings.join('；') || '封面与文案都被跳过，请检查请求参数'}`,
+      dir: dirRel,
+      covers,
+      copy,
+      warnings,
+    }
+  }
+  return { ok: true, dir: dirRel, covers, copy, warnings }
+}
 
 export async function handleDramaRoute(method: string, urlPath: string, body: any, host: DramaHost): Promise<{ status: number; data: any } | null> {
   const dp = urlPath.replace(/^\/agnes-studio\/api\/?/, '').replace(/^drama\/?/, '')
@@ -2626,6 +3049,138 @@ export async function handleDramaRoute(method: string, urlPath: string, body: an
     applyCostSetting(task, body?.cost_per_second)
     const report = await buildPreflight(task, { include_unreviewed: body?.include_unreviewed === true })
     return { status: 200, data: report }
+  }
+
+  // ── T2：成片出厂预检 2.0（规格 / 色彩 / 响度 / 画质缺陷）───────────────
+  //
+  // 与 preflight 分开：黑场 / 冻结 / 响度都要**解码整条片**，塞进 preflight
+  // 会让每次审核都多跑一遍完整解码。这条只在人点「出厂预检」时触发。
+  if ((method === 'GET' || method === 'POST') && parts[1] === 'spec') {
+    const source = resolveSpecSource(task, body?.file)
+    if (!source) {
+      const explicit = typeof body?.file === 'string' && body.file.trim() !== ''
+      return {
+        status: 400,
+        data: {
+          error: explicit
+            ? `指定的成片不存在或不是有效文件：${String(body.file)}`
+            : '还没有成片可检查：先在「成片区」点「合成成片」。',
+        },
+      }
+    }
+    const profile: SpecProfile = normalizeSpecProfile(body?.profile)
+    const r = await runSpecCheck(source.abs, profile)
+    if (!r.ok) return { status: 400, data: { error: r.error, specReport: [] } }
+    return {
+      status: 200,
+      data: {
+        ok: true,
+        file: source.name,
+        url: `/agnes-studio/api/media/${task.drama_id}/${source.name}`,
+        specReport: r.specReport,
+        profile,
+        analysis_error: r.analysisError ?? null,
+        duration_ms: r.durationMs,
+        checked_at: Date.now(),
+      },
+    }
+  }
+
+  // ── T2：一键归一化（二次转码 → final-normalized.mp4 + spec-report.json）──
+  //
+  // 归一化会**重新编码**（有画质损失），所以要求请求体显式带 confirm:true：
+  // 界面负责让用户确认（二次点击 / 勾选），接口这道闸保证「没确认就不会跑」。
+  if (method === 'POST' && parts[1] === 'normalize') {
+    if (body?.confirm !== true) {
+      return {
+        status: 400,
+        data: { error: '归一化会把成片重新编码一遍（二次转码，有画质损失），需要先在界面确认后再调用。' },
+      }
+    }
+    const source = resolveSpecSource(task, body?.file, { skipNormalized: true })
+    if (!source) {
+      return { status: 400, data: { error: '还没有可归一化的原始成片（final.mp4 / final-subbed.mp4）：先合成。' } }
+    }
+    const ff = await ffmpegStatus()
+    if (!ff.available) return { status: 400, data: { error: ff.hint || '未找到 ffmpeg，无法归一化。' } }
+
+    const profile: SpecProfile = normalizeSpecProfile(body?.profile)
+    const dir = dramaDir(task.drama_id)
+    const outAbs = join(dir, 'final-normalized.mp4')
+    // 先写临时文件、成功后再替换：① 源与输出相同 ffmpeg 会以「Output same as
+    // Input」拒绝原地改写（显式 file=final-normalized.mp4 就会撞上）；② 转码
+    // 中途失败时上一次的归一化成片仍然完好，绝不留半截文件。
+    const tmpAbs = join(dir, `final-normalized.tmp-${Date.now()}.mp4`)
+    const run = await normalizeCut(source.abs, tmpAbs, profile)
+    if (!run.ok) {
+      try { rmSync(tmpAbs, { force: true }) } catch { /* ignore */ }
+      return { status: 400, data: { error: run.error, skipped: run.skipped, warnings: run.warnings } }
+    }
+    try {
+      renameSync(tmpAbs, outAbs)
+    } catch (e) {
+      try { rmSync(tmpAbs, { force: true }) } catch { /* ignore */ }
+      return {
+        status: 400,
+        data: {
+          error: `归一化成品落盘失败：${e instanceof Error ? e.message : String(e)}`,
+          skipped: run.skipped,
+          warnings: run.warnings,
+        },
+      }
+    }
+
+    // 归一化后的实测规格写成 spec-report.json，和成片一起交付
+    const check = await runSpecCheck(outAbs, profile)
+    const warnings = [...run.warnings]
+    const reportDoc = {
+      drama_id: task.drama_id,
+      generated_at: Date.now(),
+      source: source.name,
+      output: 'final-normalized.mp4',
+      profile,
+      ok: check.ok,
+      error: check.error ?? null,
+      analysis_error: check.analysisError ?? null,
+      spec_report: check.specReport,
+      applied: run.applied,
+      skipped: run.skipped,
+      warnings,
+    }
+    try {
+      writeFileSync(join(dir, 'spec-report.json'), JSON.stringify(reportDoc, null, 2), 'utf8')
+    } catch (e) {
+      // 报告文件写不进去不影响成片交付，但必须说清楚（接口里的报告仍可用）
+      warnings.push(`spec-report.json 写入失败：${e instanceof Error ? e.message : String(e)}（接口返回的报告仍然可用）`)
+    }
+
+    return {
+      status: 200,
+      data: {
+        ok: true,
+        file: 'final-normalized.mp4',
+        url: `/agnes-studio/api/media/${task.drama_id}/final-normalized.mp4`,
+        report_file: 'spec-report.json',
+        report_url: `/agnes-studio/api/media/${task.drama_id}/spec-report.json`,
+        specReport: check.ok ? check.specReport : [],
+        spec_error: check.error ?? null,
+        profile,
+        applied: run.applied,
+        skipped: run.skipped,
+        warnings,
+        duration_ms: run.durationMs,
+      },
+    }
+  }
+
+  // ── T3：投稿包（封面 ×2 + 发布文案，一键触发）──────────────────────────
+  if (method === 'POST' && parts[1] === 'delivery') {
+    const outcome = await runDelivery(task, host, body)
+    if (!outcome.ok) {
+      return { status: 400, data: { ok: false, error: outcome.error, warnings: outcome.warnings, dir: outcome.dir } }
+    }
+    // outcome.ok 在上面的分支里已经确认为 true，直接展开（再写 ok:true 会被覆盖）
+    return { status: 200, data: { ...outcome } }
   }
 
   // POST /drama/:id/videos — generate shots by scope (background)

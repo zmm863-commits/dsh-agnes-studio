@@ -1080,8 +1080,22 @@ interface MediaItem {
   mtimeMs: number
 }
 
-/** 递归收集，带深度与条数上限，避免大目录把一次工具调用拖死。 */
-function collect(dir: string, source: string, depth: number, out: MediaItem[], budget: { left: number }): void {
+/**
+ * 递归收集，带深度与条数上限，避免大目录把一次工具调用拖死。
+ *
+ * `opts.includeOther`（1.2.0 T1）：产物总览要连 `spec-report.json`、
+ * `publish-copy.txt` 这类**非图非视频的交付物**一起列出来，否则「投稿包」
+ * 在总览页里只有封面、没有文案。默认 false —— `agnes_list_media` 这条老
+ * 路径的行为必须与 1.1.9 逐字一致（硬约束：不传新参数行为不变）。
+ */
+function collect(
+  dir: string,
+  source: string,
+  depth: number,
+  out: MediaItem[],
+  budget: { left: number },
+  opts: { includeOther?: boolean } = {},
+): void {
   if (budget.left <= 0 || depth < 0) return
   let entries: string[]
   try {
@@ -1099,7 +1113,7 @@ function collect(dir: string, source: string, depth: number, out: MediaItem[], b
       continue
     }
     if (stat.isDirectory()) {
-      collect(full, source, depth - 1, out, budget)
+      collect(full, source, depth - 1, out, budget, opts)
       continue
     }
     if (!stat.isFile()) continue
@@ -1107,13 +1121,14 @@ function collect(dir: string, source: string, depth: number, out: MediaItem[], b
     const ext = dot >= 0 ? name.slice(dot).toLowerCase() : ''
     const isImage = IMAGE_EXT.has(ext)
     const isVideo = VIDEO_EXT.has(ext) && !isImage
-    if (!isImage && !isVideo) continue
+    const kind: MediaItem['kind'] = isImage ? 'image' : isVideo ? 'video' : 'other'
+    if (kind === 'other' && opts.includeOther !== true) continue
     const rel = relative(dataRoot(), full)
     out.push({
       path: workspaceRelative(full),
       absolutePath: full,
       mediaUrl: mediaUrlOf(full),
-      kind: isImage ? 'image' : 'video',
+      kind,
       source,
       bytes: stat.size,
       mtimeMs: stat.mtimeMs,
@@ -1154,6 +1169,107 @@ async function listMedia(_host: AgentToolHost, raw: unknown): Promise<Record<str
       '产物按落盘目录归档：agent/* 是本工具与生成历史的产出，dramas/* 是短剧项目素材。' +
       '在面板「🎬 泡泡猫的影视工具」→「短剧」或「设置」页签里也能浏览同一批文件。',
   }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// T1：产物总览索引（跨包契约 GET /agnes-studio/api/media/index）
+// ═══════════════════════════════════════════════════════════════════════
+
+/**
+ * 索引条目 —— **字段名是跨包契约，前端已按此实现，改名即破坏另一包**。
+ *
+ * `url` 一律由 `mediaUrlOf()` 派生：1.1.9 的教训是 `rel` 带着 `agent/` 前缀，
+ * 客户端自己拼地址必然 404。没有对应媒体路由的目录（compose / covers / …）
+ * 这里是**空串** —— 宁可不给地址，也不给一个 404 的链接（前端按空串显示
+ * 「无法直接打开」）。
+ */
+export interface MediaIndexItem {
+  /** 相对 dataRoot 的路径，`/` 分隔，如 `agent/images/x.png`。 */
+  rel: string
+  /** 浏览器可直接打开的地址；没有路由时为空串。 */
+  url: string
+  kind: 'image' | 'video' | 'other'
+  /** `mediaRoots()` 的来源名（agent/images、dramas、anchors…）。 */
+  source: string
+  bytes: number
+  /** 最后修改时间（epoch 毫秒），来自 `collect()` 的 mtimeMs。 */
+  mtime: number
+}
+
+export interface MediaIndexOptions {
+  /** 来源名精确过滤（`?source=`）。 */
+  source?: string
+  /** 关键词，按**文件名**（basename）大小写不敏感包含匹配（`?q=`）。 */
+  q?: string
+  /** 返回条数上限；缺省 500，封顶 1000。 */
+  limit?: number
+}
+
+/** 索引默认上限：同步扫描是阻塞 IO，500 条足够一页总览，别把宿主卡住。 */
+const MEDIA_INDEX_DEFAULT_LIMIT = 500
+/** 索引硬上限：`?limit=` 再大也只扫这么多，防止一条请求拖死事件循环。 */
+const MEDIA_INDEX_MAX_LIMIT = 1000
+/**
+ * 单次索引扫描的文件预算（statSync 次数）。
+ *
+ * 固定值而不是 limit 的倍数：排序在收集之后，预算若跟着 limit 走，
+ * 「先扫到谁」就会决定结果。4000 次 statSync 是毫秒级同步 IO，
+ * 既不让宿主卡住，也与 limit 解耦（见 listMediaIndex 的注释）。
+ */
+const MEDIA_INDEX_SCAN_BUDGET = 4000
+
+/**
+ * 产物总览索引：复用 `mediaRoots()` + `collect()`（即 `agnes_list_media`
+ * 的同一套扫描），**不另写一份目录遍历**。
+ *
+ * 两条实测出来的设计约束：
+ *  1. `?source=` 时**只扫那一个根目录**。早先按「全扫再过滤」写，limit 一小
+ *     预算就被排在前面的 agent/images 耗光，`source=dramas` 会返回空列表 ——
+ *     过滤条件反而因为扫描顺序失效。
+ *  2. 扫描预算固定给 4000（而不是 limit×4）：排序发生在收集**之后**，预算按
+ *     limit 算会让「先扫到谁算谁」决定结果，与 limit 大小耦合。4000 次 statSync
+ *     是毫秒级，既兜住同步 IO 卡宿主，又与 limit 解耦。
+ *
+ * 这里**不抛错**：抛错是路由侧的事，路由会把任何失败转成 `{ ok:true, items:[] }`。
+ */
+export function listMediaIndex(opts: MediaIndexOptions = {}): MediaIndexItem[] {
+  const rawLimit = Number(opts.limit)
+  const limit = Number.isFinite(rawLimit) && rawLimit >= 1
+    ? Math.min(Math.trunc(rawLimit), MEDIA_INDEX_MAX_LIMIT)
+    : MEDIA_INDEX_DEFAULT_LIMIT
+
+  const source = typeof opts.source === 'string' ? opts.source.trim() : ''
+  const items: MediaItem[] = []
+  const budget = { left: MEDIA_INDEX_SCAN_BUDGET }
+  for (const root of mediaRoots()) {
+    if (budget.left <= 0) break
+    if (source !== '' && root.source !== source) continue
+    if (!existsSync(root.dir)) continue
+    // 产物总览要连交付物（json / txt）一起列，见 collect 的 includeOther 注释
+    collect(root.dir, root.source, root.depth, items, budget, { includeOther: true })
+  }
+
+  const q = typeof opts.q === 'string' ? opts.q.trim().toLowerCase() : ''
+  let out = items
+  if (source !== '') out = out.filter(item => item.source === source)
+  if (q !== '') {
+    // 按文件名匹配而不是整条 rel：关键词是给「找某张图/某个成片」用的，
+    // 目录维度的筛选已经有 ?source= 了，两件事各走各的参数。
+    out = out.filter(item => {
+      const name = item.absolutePath.split(/[\\/]/).pop() ?? ''
+      return name.toLowerCase().includes(q)
+    })
+  }
+
+  out.sort((a, b) => b.mtimeMs - a.mtimeMs)
+  return out.slice(0, limit).map(item => ({
+    rel: relative(dataRoot(), item.absolutePath).split('\\').join('/'),
+    url: item.mediaUrl,
+    kind: item.kind,
+    source: item.source,
+    bytes: item.bytes,
+    mtime: Math.round(item.mtimeMs),
+  }))
 }
 
 // ═══════════════════════════════════════════════════════════════════════

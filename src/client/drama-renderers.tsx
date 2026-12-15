@@ -11,6 +11,7 @@ import { createElement } from './react-shim.ts'
 import {
   type DramaTask, type DramaShot, type VideoResult, type VideoVersion, type ReviewStatus,
   type ReworkReason, type DramaPreflightReport,
+  type SpecItem, type NormalizeResult, type DeliveryResult,
   REWORK_REASONS, versionsOf, reviewStatusOf, previewVersion, versionMediaUrl,
   reviewCounts, ledgerTotals,
 } from './drama.ts'
@@ -1062,6 +1063,287 @@ export function renderPreflightReport(
   )
 }
 
+// ─── T2 出厂预检 2.0（规格 / 响度 / 画质缺陷）───────────────────────────────
+
+/**
+ * 规格检查表。
+ *
+ * **三态渲染**：`skipped` → 灰「跳过」（本机缺滤镜 / 成片没音轨，不是成片的
+ * 错）；`ok` → 绿「通过」；否则红「不达标」。压成两态会把「这台机器没装
+ * blackdetect」画成「你的片子有黑场」，那是最误导人的一种红。
+ */
+export function renderSpecTable(items: SpecItem[]) {
+  const passed = items.filter((i) => !i.skipped && i.ok).length;
+  const bad = items.filter((i) => !i.skipped && !i.ok).length;
+  const skipped = items.filter((i) => Boolean(i.skipped)).length;
+  // 行内样式是**结构兜底**（flex 排布与三态颜色）：样式层由 styles/35-delivery.ts
+  // 负责注册，在 lead 注册之前这几行也必须可读 —— 四个 span 裸排会挤成一团。
+  return createElement(
+    'div',
+    { className: 'agds-spec-table' },
+    ...items.map((it) => {
+      const state = it.skipped ? 'skip' : it.ok ? 'ok' : 'bad';
+      const color = state === 'ok' ? '#2ecc71' : state === 'bad' ? '#ff6b6b' : '#8a8a9e';
+      return createElement(
+        'div',
+        {
+          key: it.name,
+          className: `agds-spec-row ${state}`,
+          style: { display: 'flex', gap: '8px', alignItems: 'baseline', flexWrap: 'wrap', padding: '3px 0' },
+        },
+        createElement('span', { className: 'agds-spec-name', style: { minWidth: '76px', fontWeight: 600 } }, it.name),
+        createElement('span', { className: 'agds-spec-value' }, it.value),
+        createElement('span', { className: 'agds-spec-expected', style: { color: 'var(--ag-text-3, #6e80a3)' } }, `目标 ${it.expected}`),
+        createElement(
+          'span',
+          { className: 'agds-spec-badge', style: { marginLeft: 'auto', color, fontWeight: 600, whiteSpace: 'nowrap' } },
+          it.skipped ? '跳过' : it.ok ? '通过' : '不达标',
+        ),
+        it.skipped
+          ? createElement(
+              'span',
+              { className: 'agds-spec-why', style: { flexBasis: '100%', fontSize: '11px', color: '#8a8a9e' } },
+              it.skipped,
+            )
+          : null,
+      );
+    }),
+    createElement(
+      'div',
+      { className: 'agds-spec-summary', style: { marginTop: '6px', fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)' } },
+      `${passed} 项通过 · ${bad} 项不达标 · ${skipped} 项跳过` +
+        (skipped > 0 ? '（跳过 = 本机缺检测能力或成片无音轨，不算不达标）' : ''),
+    ),
+  );
+}
+
+/** 归一化结果：做了什么、跳了什么、警告了什么，逐条列出来。 */
+function renderNormalizeResult(r: NormalizeResult) {
+  return createElement(
+    'div',
+    { className: 'agds-norm', style: { display: 'flex', flexDirection: 'column', gap: '3px', marginTop: '4px' } },
+    createElement('div', { className: 'agds-norm-ok', style: { color: '#2ecc71', fontWeight: 600, fontSize: '12px' } }, `✅ 已生成 ${r.file || 'final-normalized.mp4'}`),
+    ...(r.applied || []).map((a, i) =>
+      createElement('div', { key: `a${i}`, className: 'agds-norm-item', style: { fontSize: '11px', color: 'var(--ag-text-2, #2a3c5e)' } }, `· ${a}`),
+    ),
+    ...(r.skipped || []).map((s, i) =>
+      createElement('div', { key: `s${i}`, className: 'agds-norm-item skip', style: { fontSize: '11px', color: '#8a8a9e' } }, `· 跳过 ${s.item}：${s.reason}`),
+    ),
+    ...(r.warnings || []).map((w, i) =>
+      createElement('div', { key: `w${i}`, className: 'agds-norm-item warn', style: { fontSize: '11px', color: '#e6a23c' } }, `⚠ ${w}`),
+    ),
+    createElement(
+      'div',
+      { className: 'agds-links', style: { display: 'flex', gap: '12px', marginTop: '6px', flexWrap: 'wrap' } },
+      r.url
+        ? createElement('a', { className: 'agds-link', href: r.url, download: r.file || 'final-normalized.mp4' }, '下载归一化成片')
+        : null,
+      r.report_url
+        ? createElement('a', { className: 'agds-link', href: r.report_url, download: 'spec-report.json' }, '下载 spec-report.json')
+        : null,
+    ),
+  );
+}
+
+/**
+ * 出厂预检 2.0 面板：检测按钮 + 规格表 + 一键归一化（二次点击确认）。
+ *
+ * 归一化是**二次转码**（重编码画质），所以按钮走两态：第一次点只是进入
+ * 「已武装」状态并提示，第二次点才真正调接口 —— 宿主侧还有 confirm:true
+ * 的第二道闸，两道一起保证「没人确认就不会重编码」。
+ */
+export function renderSpecSection(opts: {
+  report: SpecItem[] | null;
+  file: string | null;
+  busy: boolean;
+  note: string;
+  normalizing: boolean;
+  armed: boolean;
+  result: NormalizeResult | null;
+  onRun: () => void;
+  onNormalize: () => void;
+  onCancel: () => void;
+}) {
+  return createElement(
+    'div',
+    { className: 'agds-panel', style: { marginTop: '12px', display: 'flex', flexDirection: 'column', gap: '6px' } },
+    createElement(
+      'div',
+      { className: 'agds-head', style: { display: 'flex', alignItems: 'center', gap: '8px', justifyContent: 'space-between' } },
+      createElement('span', { className: 'agds-title', style: { fontSize: '13px', fontWeight: 600 } }, '出厂预检 2.0（规格 / 响度 / 画质）'),
+      createElement(
+        'button',
+        {
+          className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
+          disabled: opts.busy || opts.normalizing,
+          onClick: opts.onRun,
+        },
+        opts.busy ? '检测中…（需解码整条片）' : opts.report ? '重新检测' : '开始检测',
+      ),
+    ),
+    opts.file ? createElement('div', { className: 'agds-meta', style: { fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)' } }, `检测对象：${opts.file}`) : null,
+    opts.report
+      ? renderSpecTable(opts.report)
+      : createElement(
+          'div',
+          { className: 'agdr-hint' },
+          '检测会解码整条成片（分辨率 / 帧率 / 色彩 / 码率 / 响度 / 黑场 / 冻结），几秒到几十秒，只读不改文件。',
+        ),
+    opts.note
+      ? createElement('div', { className: 'agds-note', style: { fontSize: '11px', color: 'var(--ag-text-2, #2a3c5e)' } }, opts.note)
+      : null,
+    createElement(
+      'div',
+      { className: 'agds-actions', style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } },
+      createElement(
+        'button',
+        {
+          className: 'agnes-btn ' + (opts.armed ? 'agnes-btn-danger' : 'agnes-btn-secondary'),
+          disabled: opts.busy || opts.normalizing,
+          title: '把成片二次转码到 1080p / 30fps / bt709 limited / AAC 128k',
+          onClick: opts.onNormalize,
+        },
+        opts.normalizing
+          ? '归一化中…（重新编码，约 1-3 分钟）'
+          : opts.armed
+            ? '⚠️ 再点一次：确认重新编码'
+            : '一键归一化（1080p/30fps/bt709）',
+      ),
+      opts.armed && !opts.normalizing
+        ? createElement('button', { className: 'agnes-btn agnes-btn-ghost', onClick: opts.onCancel }, '取消')
+        : null,
+      createElement('span', { className: 'agdr-hint' }, '二次转码 → final-normalized.mp4 + spec-report.json'),
+    ),
+    opts.result ? renderNormalizeResult(opts.result) : null,
+  );
+}
+
+// ─── T3 投稿包（封面 + 发布文案）────────────────────────────────────────────
+
+/**
+ * 投稿包面板：一键生成 → 封面预览 + 文案 + 下载。
+ *
+ * 所有失败都以 warning 逐条呈现（封面缺字、文案降级…）—— 这一屏的规则是
+ * **不许静默**：宁可多一条黄字，也不留一张没字的封面让人以为标题丢了。
+ */
+export function renderDeliverySection(opts: {
+  delivery: DeliveryResult | null;
+  busy: boolean;
+  onGenerate: () => void;
+}) {
+  const d = opts.delivery;
+  return createElement(
+    'div',
+    { className: 'agds-panel', style: { marginTop: '12px', display: 'flex', flexDirection: 'column', gap: '6px' } },
+    createElement(
+      'div',
+      { className: 'agds-head', style: { display: 'flex', alignItems: 'center', gap: '8px', justifyContent: 'space-between' } },
+      createElement('span', { className: 'agds-title', style: { fontSize: '13px', fontWeight: 600 } }, '投稿包（封面 + 发布文案）'),
+      createElement(
+        'button',
+        {
+          className: 'agnes-btn agnes-btn-sm agnes-btn-primary',
+          disabled: opts.busy,
+          onClick: opts.onGenerate,
+          title: '会调用图像模型生成 2 张封面、文本模型写文案（产生费用）',
+        },
+        opts.busy ? '生成中…（约 1 分钟）' : '一键生成投稿包',
+      ),
+    ),
+    createElement(
+      'div',
+      { className: 'agdr-hint' },
+      '封面用 cover-engine 提示词链路生成 2 张（9:16 / 16:9），标题由 ffmpeg drawtext 后期叠字；' +
+        '文案走文本模型，模型不可用时自动降级为模板（分集名 + 剧本前 N 字），不阻塞。',
+    ),
+    ...(d?.warnings || []).map((w, i) =>
+      createElement(
+        'div',
+        { key: `w${i}`, className: 'agds-warn', style: { color: '#e6a23c', fontSize: '11px', lineHeight: '1.5' } },
+        `⚠ ${w}`,
+      ),
+    ),
+    d && d.covers && d.covers.length > 0
+      ? createElement(
+          'div',
+          { className: 'agds-covers', style: { display: 'flex', gap: '12px', flexWrap: 'wrap', marginTop: '8px' } },
+          ...d.covers.map((c) =>
+            createElement(
+              'div',
+              { key: c.name, className: 'agds-cover', style: { display: 'flex', flexDirection: 'column', gap: '4px', width: '168px' } },
+              createElement('img', {
+                src: c.url,
+                alt: c.name,
+                className: 'agds-cover-img',
+                style: { width: '100%', borderRadius: '8px', background: '#000', display: 'block' },
+              }),
+              createElement(
+                'div',
+                { className: 'agds-cover-meta', style: { display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)' } },
+                createElement('span', null, c.name),
+                createElement('a', { className: 'agds-link', href: c.url, download: c.name }, '下载'),
+              ),
+              createElement(
+                'div',
+                { className: c.title_drawn ? 'agds-cover-flag' : 'agds-cover-flag warn', style: { fontSize: '11px', color: c.title_drawn ? '#2ecc71' : '#e6a23c' } },
+                c.title_drawn ? '标题已叠字' : '标题未叠字（原因见上方 ⚠）',
+              ),
+            ),
+          ),
+        )
+      : null,
+    d?.copy
+      ? createElement(
+          'div',
+          { className: 'agds-copy', style: { marginTop: '10px', padding: '8px 10px', borderRadius: '8px', border: '1px solid var(--ag-line, rgba(32,74,150,0.15))', background: 'var(--ag-surface-2, rgba(255,255,255,0.55))' } },
+          createElement(
+            'div',
+            { className: 'agds-copy-head', style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', fontSize: '12px', fontWeight: 600 } },
+            createElement(
+              'span',
+              null,
+              `发布文案（${d.copy.source === 'model' ? '文本模型' : '模板降级'}）`,
+            ),
+            createElement('a', { className: 'agds-link', href: d.copy.url, download: d.copy.file }, '下载 publish-copy.txt'),
+          ),
+          createElement(
+            'div',
+            { className: 'agds-copy-label', style: { marginTop: '8px', fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)' } },
+            '标题候选',
+          ),
+          createElement(
+            'ol',
+            { className: 'agds-ol', style: { margin: '4px 0 0', paddingLeft: '18px', fontSize: '12px', lineHeight: '1.7' } },
+            ...d.copy.titles.map((t, i) => createElement('li', { key: i }, t)),
+          ),
+          createElement(
+            'div',
+            { className: 'agds-copy-label', style: { marginTop: '8px', fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)' } },
+            '简介',
+          ),
+          createElement(
+            'div',
+            { className: 'agds-copy-summary', style: { marginTop: '2px', fontSize: '12px', lineHeight: '1.6', whiteSpace: 'pre-wrap' } },
+            d.copy.summary || '（空）',
+          ),
+          createElement(
+            'div',
+            { className: 'agds-copy-label', style: { marginTop: '8px', fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)' } },
+            '话题标签',
+          ),
+          createElement(
+            'div',
+            { className: 'agds-copy-tags', style: { marginTop: '2px', fontSize: '12px', color: '#2f6fed', lineHeight: '1.6' } },
+            d.copy.hashtags.join(' ') || '（空）',
+          ),
+        )
+      : null,
+    d && (d.covers || []).length === 0 && !d.copy && d.ok === false
+      ? createElement('div', { className: 'agds-warn' }, d.error || '投稿包生成失败')
+      : null,
+  );
+}
+
 /**
  * 成片区：按范围生成 → 合成前检查 → 合成成片（可烧字幕）→ 预览/下载。
  * 只在已经有分镜、且不在早期步骤时出现。
@@ -1081,6 +1363,21 @@ export function renderFinalCut(
     onGenerateFailed: () => void
     onGenerateRework: () => void
     onMerge: (withSubtitles: boolean) => void
+    // ── T2 出厂预检 2.0 / 一键归一化 ──
+    specReport: SpecItem[] | null
+    specFile: string | null
+    specBusy: boolean
+    specNote: string
+    normalizing: boolean
+    normalizeArmed: boolean
+    normalizeResult: NormalizeResult | null
+    onRunSpec: () => void
+    onNormalize: () => void
+    onCancelNormalize: () => void
+    // ── T3 投稿包 ──
+    delivery: DeliveryResult | null
+    deliveryBusy: boolean
+    onGenerateDelivery: () => void
   },
 ) {
   const results = task.video_results || []
@@ -1208,6 +1505,19 @@ export function renderFinalCut(
           onToggleIncludeUnreviewed: opts.onToggleIncludeUnreviewed,
         })
       : null,
+    // T2：出厂预检 2.0 紧跟合成前检查 —— 门禁看「镜头齐不齐」，它看「成片合不合格」
+    renderSpecSection({
+      report: opts.specReport,
+      file: opts.specFile,
+      busy: opts.specBusy,
+      note: opts.specNote,
+      normalizing: opts.normalizing,
+      armed: opts.normalizeArmed,
+      result: opts.normalizeResult,
+      onRun: opts.onRunSpec,
+      onNormalize: opts.onNormalize,
+      onCancel: opts.onCancelNormalize,
+    }),
     opts.notice
       ? createElement(
           'div',
@@ -1245,6 +1555,12 @@ export function renderFinalCut(
           ),
         )
       : null,
+    // T3：投稿包放在最后 —— 它是「合成之后」的动作，顺序本身就是使用说明
+    renderDeliverySection({
+      delivery: opts.delivery,
+      busy: opts.deliveryBusy,
+      onGenerate: opts.onGenerateDelivery,
+    }),
   )
 }
 

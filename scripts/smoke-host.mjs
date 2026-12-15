@@ -505,6 +505,21 @@ check('video fix chain ships deflicker and vidstab',
   hostSource.includes('deflicker') && hostSource.includes('vidstab'))
 
 console.log('')
+
+// ── 1.2.0 · B 组宿主侧 ──────────────────────────────────────────────
+// T1 产物索引：复用 mediaRoots+collect 的同一套扫描，客户端不许自己拼 url
+check('media index route ships with derived urls',
+  hostSource.includes('/media/index') && hostSource.includes('mediaUrlOf'))
+// T2 出厂预检 2.0：规格维度（黑场/冻结/响度），且检测与归一化共用同一目标尺寸
+check('spec check ships black/loss and loudness probes',
+  hostSource.includes('specReport') && hostSource.includes('blackdetect') && hostSource.includes('loudnorm'))
+// 归一化是二次转码，必须显式确认（防误触把成片转坏）
+check('normalization requires explicit confirmation',
+  hostSource.includes('normalize') && hostSource.includes('confirm'))
+// T3 投稿包：封面 + 文案；标题用 drawtext 后期叠（AI 不画字）
+check('delivery ships covers and publish copy',
+  hostSource.includes('delivery') && hostSource.includes('drawTextOnImage'))
+
 if (failures.length > 0) {
   console.log(`FAILED: ${failures.length} check(s) — ${failures.join('; ')}`)
   process.exit(1)

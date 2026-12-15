@@ -45,6 +45,8 @@ import { anchorCompactStyles, moduleAccentStyles } from './styles/30-module.ts'
 import { dramaReviewStyles } from './styles/31-drama-review.ts'
 import { DOCK_MODE_CSS, SIDEBAR_ENTRY_CSS } from './styles/32-shell.ts'
 import { HOST_CSS } from './styles/33-host.ts'
+import { MEDIA_LIBRARY_CSS, HISTORY_BATCH_CSS } from './styles/34-media-library.ts'
+import { deliveryStyles } from './styles/35-delivery.ts'
 import { BATCH_CSS, COMPARE_CSS, HISTORY_CSS, PROGRESS_CSS, PROMPT_HISTORY_CSS, SEED_CSS, VERSION_BADGE_CSS } from './styles/31-prod.ts'
 
 const TAB_FIX_CSS = tabFixStyles
@@ -94,6 +96,11 @@ const CSS = [
   dramaReviewStyles,
   SHELL_CSS_32,
   HOST_CSS,
+  // 1.2.0 · B2：产物总览页 + 历史批次归组角标（新增界面，放最后不吃老覆盖）
+  MEDIA_LIBRARY_CSS,
+  HISTORY_BATCH_CSS,
+  // 1.2.0 · B1：短剧出厂预检与投稿包（新增界面，放最后不吃老覆盖）
+  deliveryStyles,
 ].join('')
 
 

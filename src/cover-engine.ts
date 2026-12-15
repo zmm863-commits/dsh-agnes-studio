@@ -209,15 +209,32 @@ export const COVER_STYLES: CoverStyle[] = [
   { key: 'kehuan', name: '科幻未来', prompt: 'science-fiction concept art, neon and chrome, futuristic skyline, volumetric light' },
 ]
 
-/** Build the image prompt for a cover. */
-export function buildCoverPrompt(meta: NovelMeta, styleKey: string, extra: string): string {
+/**
+ * Build the image prompt for a cover.
+ *
+ * `orientation`（1.2.0 T3）：竖版小说封面默认写死「Vertical portrait」，但短剧
+ * 投稿包还要一张 16:9 横版封面 —— 同一句「vertical composition」塞给横版图，
+ * 模型会在画面里留出上下黑边。缺省仍为 `vertical`，老调用（novel-cover 面板）
+ * 的提示词逐字不变。
+ */
+export function buildCoverPrompt(
+  meta: NovelMeta,
+  styleKey: string,
+  extra: string,
+  orientation: 'vertical' | 'horizontal' | 'square' = 'vertical',
+): string {
   const style = COVER_STYLES.find(s => s.key === styleKey) ?? COVER_STYLES[0]
   const theme = meta.summary.slice(0, 160)
+  const composition = orientation === 'vertical'
+    ? 'Vertical portrait composition with clear space at the top for the title and at the bottom for the author name.'
+    : orientation === 'horizontal'
+      ? 'Wide landscape composition with clear space on the left for the title.'
+      : 'Square composition with clear space at the top for the title.'
   const bits = [
     `Book cover artwork for a Chinese web novel titled "${meta.title}".`,
     theme ? `Story theme: ${theme}` : '',
     style.prompt,
-    'Vertical portrait composition with clear space at the top for the title and at the bottom for the author name.',
+    composition,
     'No text, no letters, no watermark in the image.',
     extra ? String(extra).slice(0, 200) : '',
   ]

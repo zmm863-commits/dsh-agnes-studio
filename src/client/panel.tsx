@@ -31,6 +31,7 @@ import { ToolboxPanel } from './toolbox-panel.tsx'
 import { VideoparsePanel } from './videoparse-panel.tsx'
 import { WechatPanel } from './wechat-panel.tsx'
 import { VptPanel } from './vpt-panel.tsx'
+import { MediaLibraryPanel } from './media-library-panel.tsx'
 
 /**
  * Mount a component into a container with React 18's createRoot.
@@ -70,6 +71,8 @@ type TabType =
   | 'expert' | 'models' | 'settings'
   | 'ohstory' | 'bgvideo' | 'mv' | 'novel-split' | 'toolbox' | 'videoparse' | 'wechat'
   | 'vpt'
+  // 1.2.0 · T1：跨页产物总览（产物库）
+  | 'library'
 
 
 
@@ -1740,6 +1743,26 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
         return createElement(VptPanel, { textModels: TEXT_MODEL_OPTIONS })
       case 'cover':
         return createElement(CoverPanel, { imageModels })
+      case 'library':
+        /*
+         * 1.2.0 · T1：跨页产物总览。
+         *
+         * 走的是与其它全宽页完全相同的分发 —— 懒挂载（挂过就不再卸载）由
+         * renderPage 的 pages 机制天然覆盖，本页的筛选词、大图状态因此在
+         * 切走再切回来之后原样保留。
+         */
+        return createElement(MediaLibraryPanel, {
+          refImages,
+          // 复用 panel 的 setRefImages：参考图只有一份真相，页里不另存一份
+          onInsertRefImages: (urls: string[]) => {
+            setRefImages((prev: string[]) => {
+              const next = [...prev]
+              for (const u of urls) if (!next.includes(u)) next.push(u)
+              return next
+            })
+          },
+          onGoImage: () => { setTab('image') },
+        })
       case 'settings':
         // 设置页主体是 ModelConfigPanel（不在本模块作用域内，改不了它），
         // 打开耗时埋点作为它上面的一张卡由本模块拼装。
@@ -1896,6 +1919,8 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
             textModels: TEXT_MODEL_OPTIONS,
             imageModels,
             videoModels,
+            // 1.2.0 · T3：画布的撤销快捷键挂在 document 上，必须知道本页是否隐藏
+            inactive: !active,
             // T4：跨节点动作 —— setTab / setPrompt / 队列都在 panel 手里
             onWritePrompt: handleCanvasWritePrompt,
             onImageToVideo: handleCanvasToVideo,

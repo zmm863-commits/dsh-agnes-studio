@@ -14,6 +14,7 @@ import { createElement } from './react-shim.ts'
 import { iconSvg } from './icons.ts'
 import {
   type DramaTask, type DramaPreflightReport, type ReworkReason, type DramaProjectCandidate,
+  type SpecItem, type NormalizeResult, type DeliveryResult,
   createDrama, importScript, getDramaStatus, stopDrama, resumeDrama, confirmDrama,
   regenerateDrama, generateAllShotVideos, mergeDrama, pollDramaStatus, saveDramaTask, listDramaTasks,
   deleteDramaTask,
@@ -92,6 +93,26 @@ export interface DramaViewVars {
   onVoiceAll: () => void
   bgmVolume: number
   onBgmVolumeChange: (value: number) => void
+
+  // ── T2 出厂预检 2.0 / 一键归一化 ──
+  /** 规格检查结果（分辨率 / 帧率 / 色彩 / 响度 / 黑场 / 冻结）。 */
+  specReport: SpecItem[] | null
+  /** 本次检测的对象文件名（final.mp4 / final-subbed.mp4 / final-normalized.mp4）。 */
+  specFile: string | null
+  specBusy: boolean
+  specNote: string
+  normalizing: boolean
+  /** 归一化按钮的「已武装」态：第一次点只提示，第二次点才真正转码。 */
+  normalizeArmed: boolean
+  normalizeResult: NormalizeResult | null
+  onRunSpec: () => void | Promise<void>
+  onNormalize: () => void | Promise<void>
+  onCancelNormalize: () => void
+
+  // ── T3 投稿包（封面 + 发布文案）──
+  delivery: DeliveryResult | null
+  deliveryBusy: boolean
+  onGenerateDelivery: () => void | Promise<void>
 
   // ── 状态写入 ──
   setPrompt: (value: string) => void
@@ -625,6 +646,10 @@ export function renderCenter(v: DramaViewVars): unknown {
     handleGenerateBatch, handleMerge, handleRegenerateStep, handleResume, handleStop, merging, notice, error,
     setEditContent, preflight, includeUnreviewed, costPerSecond, previewVersions,
     setIncludeUnreviewed, setCostPerSecond, handlePreviewVersion, handleReviewShot,
+    // T2 出厂预检 / 归一化，T3 投稿包
+    specReport, specFile, specBusy, specNote, normalizing, normalizeArmed, normalizeResult,
+    onRunSpec, onNormalize, onCancelNormalize,
+    delivery, deliveryBusy, onGenerateDelivery,
   } = v
 
     if (!currentTask) {
@@ -712,7 +737,7 @@ export function renderCenter(v: DramaViewVars): unknown {
         stepIdx >= 3 && task.status !== 'paused_story' && task.status !== 'paused_script'
           ? renderVoiceSection(v)
           : null,
-        // Final cut (合成门禁 + 合成前检查报告)
+        // Final cut (合成门禁 + 合成前检查报告 + 出厂预检 2.0 + 投稿包)
         renderFinalCut(task, {
           merging, finalCut, notice, preflight, includeUnreviewed,
           ffmpegMissing: ffStatus ? !ffStatus.available : false,
@@ -722,6 +747,10 @@ export function renderCenter(v: DramaViewVars): unknown {
           onGenerateFailed: () => handleGenerateBatch('failed'),
           onGenerateRework: () => handleGenerateBatch('rework'),
           onMerge: handleMerge,
+          specReport, specFile, specBusy, specNote,
+          normalizing, normalizeArmed, normalizeResult,
+          onRunSpec, onNormalize, onCancelNormalize,
+          delivery, deliveryBusy, onGenerateDelivery,
         }),
       ),
       // Action bar
