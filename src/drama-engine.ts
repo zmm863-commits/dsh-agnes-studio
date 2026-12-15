@@ -10,6 +10,8 @@ import { modelFor } from './model-defaults.js'
 import {
   concatVideos, buildSrt, burnSubtitles, probeMedia, ffmpegStatus, ffmpeg,
   dramaDir, dataRoot,
+  // 1.1.9 T3 字幕交付包 / T4 画面修复链
+  srtToVtt, applyPictureFixes, hasPictureFix, type PictureFixReport, type PictureFixOptions,
 } from './ffmpeg.js'
 import { VENDOR_BASE_URLS as VENDOR_URLS, getVendorFromModel as getVendor } from './vendors.js'
 import { listDshWorkspaces, evaluateStoryRoot, safeJoin } from './ohstory-fs.js'
@@ -1785,12 +1787,20 @@ function mergeItemsFromReport(task: DramaTask, report: DramaPreflightReport): Me
  */
 async function mergeDrama(task: DramaTask, opts: {
   subtitles?: boolean; reencode?: boolean; include_unreviewed?: boolean
+  /** T4 画面修复链：默认全 off，不传就完全走 1.1.8 的老路。 */
+  fix?: PictureFixOptions
 }): Promise<{
   ok: boolean; file?: string; duration?: number; mode?: string; shots?: number; error?: string
   /** 实际混进成片的配音镜数。 */
   voiced?: number
   /** 配音混入失败时的说明（画面仍会正常交付）。 */
   voice_warning?: string
+  /** T4 修复链报告（请求了 fix 才带）。 */
+  fix?: PictureFixReport
+  /** T4 修复没跑成/全被跳过时的说明（成片仍按原样交付）。 */
+  fix_warning?: string
+  /** T3 字幕交付包（有字幕时才有）。 */
+  subtitles?: { srt: string; ass: string; vtt: string }
   report: DramaPreflightReport
 }> {
   const report = await buildPreflight(task, { include_unreviewed: opts.include_unreviewed })
@@ -1824,10 +1834,28 @@ async function mergeDrama(task: DramaTask, opts: {
     return { ok: false, error: res.error, report }
   }
 
+  // ── 画面修复链（T4）──
+  // 默认全关：不传 fix 就一个多余的编码都不多跑，行为与 1.1.8 逐字一致。
+  // 修复是**增强项**，任何一步没跑成都不拦成片 —— 只把原因带回去给人看。
+  let currentFile = outFile
+  let fixReport: PictureFixReport | undefined
+  let fixWarning: string | undefined
+  if (hasPictureFix(opts.fix)) {
+    const fixedFile = join(dir, 'final-fixed.mp4')
+    fixReport = await applyPictureFixes(outFile, fixedFile, opts.fix)
+    if (fixReport.ok && fixReport.file !== undefined) {
+      currentFile = fixReport.file
+    } else if (!fixReport.ok) {
+      fixWarning = `画面修复未生效：${fixReport.error || '未知原因'}（成片已按原样交付）`
+    } else {
+      // 全部被跳过（缺滤镜 / detect 失败）：如实告知，绝不静默
+      fixWarning = `画面修复全部跳过：${fixReport.skipped.map(s => `${s.item}（${s.reason}）`).join('；')}`
+    }
+  }
+
   // ── 配音 ──
   // 有配音就先铺轨混进去；混不进去**不卡成片**，但必须把原因带回去给人看，
   // 静默交付一条没有声音的成片才是最坏的结果。
-  let currentFile = outFile
   let voiced = 0
   let voiceWarning: string | undefined
   if (items.some(i => Boolean(i.shot?.audio_file))) {
@@ -1861,23 +1889,49 @@ async function mergeDrama(task: DramaTask, opts: {
     if (cues.length > 0) {
       // Keep an SRT next to the output for download/inspection; the burn itself
       // goes through ASS so font size and margins are true pixels.
+      //
+      // T3 字幕交付包：SRT / ASS / VTT 三份一起落盘，只在**真有字幕**时生成
+      // （没有 cue 就一个空文件都不留）。
+      const srtText = buildSrt(cues)
       const srtPath = join(dir, 'final.srt')
-      writeFileSync(srtPath, buildSrt(cues), 'utf8')
+      writeFileSync(srtPath, srtText, 'utf8')
+      // VTT 由刚写好的这份 SRT 转换：三份同源，不会出现「SRT 改了 VTT 忘了改」。
+      writeFileSync(join(dir, 'final.vtt'), srtToVtt(srtText), 'utf8')
       const subOut = join(dir, 'final-subbed.mp4')
-      const burned = await burnSubtitles(currentFile, cues, subOut)
+      // final.ass 直接由 burnSubtitles 写出 —— 那正是 libass 烧进画面的同一份
+      // 样式，另起一套参数重造迟早与画面上的字幕对不上。
+      const burned = await burnSubtitles(currentFile, cues, subOut, { assOut: join(dir, 'final.ass') })
       if (!burned.ok) {
         updateTask(task, { status: 'paused_video', message: '字幕烧录失败' })
         return { ok: false, error: `字幕烧录失败：${burned.error}`, report }
       }
       const probe = await probeMedia(subOut)
       updateTask(task, { status: 'completed', message: `成片已生成（含字幕，${items.length} 镜${voiced > 0 ? `，${voiced} 镜配音` : ''}）` })
-      return { ok: true, file: subOut, duration: probe.duration, mode: res.mode, shots: items.length, voiced, voice_warning: voiceWarning, report }
+      return {
+        ok: true, file: subOut, duration: probe.duration, mode: res.mode, shots: items.length,
+        voiced, voice_warning: voiceWarning,
+        subtitles: { srt: 'final.srt', ass: 'final.ass', vtt: 'final.vtt' },
+        fix: fixReport, fix_warning: fixWarning,
+        report,
+      }
+    } else {
+      // 要了字幕却一句台词都没有：**一个文件都不留**，顺手清掉上一次合成留下的
+      // 交付物 —— 目录里躺着一份旧 final.srt 而本次响应说「没有字幕」，迟早有人
+      // 按文件名去下载，拿到的是过期内容。
+      for (const stale of ['final.srt', 'final.ass', 'final.vtt']) {
+        try { rmSync(join(dir, stale), { force: true }) } catch { /* ignore */ }
+      }
     }
   }
 
   const probe = await probeMedia(currentFile)
   updateTask(task, { status: 'completed', message: `成片已生成（${items.length} 镜${voiced > 0 ? `，${voiced} 镜配音` : ''}）` })
-  return { ok: true, file: currentFile, duration: probe.duration, mode: res.mode, shots: items.length, voiced, voice_warning: voiceWarning, report }
+  return {
+    ok: true, file: currentFile, duration: probe.duration, mode: res.mode, shots: items.length,
+    voiced, voice_warning: voiceWarning,
+    fix: fixReport, fix_warning: fixWarning,
+    report,
+  }
 }
 
 /** Restrict a media request to files inside a drama's own directory. */
@@ -2616,9 +2670,13 @@ export async function handleDramaRoute(method: string, urlPath: string, body: an
       subtitles: body?.subtitles === true,
       reencode: body?.reencode === true,
       include_unreviewed: body?.include_unreviewed === true,
+      // T4 画面修复链：形状不对 / 字段缺失都由 applyPictureFixes 内部按「关」处理，
+      // 不传就完全走 1.1.8 的老路，绝不因为一个脏字段让合成报错。
+      fix: body?.fix,
     })
     if (!result.ok) return { status: 400, data: { error: result.error, report: result.report } }
     const file = basename(result.file || '')
+    const urls = (name: string): string => `/agnes-studio/api/media/${task.drama_id}/${name}`
     return {
       status: 200,
       data: {
@@ -2630,6 +2688,21 @@ export async function handleDramaRoute(method: string, urlPath: string, body: an
         voice_warning: result.voice_warning ?? null,
         file,
         url: `/agnes-studio/api/media/${task.drama_id}/${file}`,
+        // T3 字幕交付包：三个文件名 + 可直接打开的地址，前端据此展示「交付物」。
+        // 没有字幕时为 null（不给空文件、也不给 404 的链接）。
+        subtitles: result.subtitles
+          ? {
+              ...result.subtitles,
+              urls: {
+                srt: urls(result.subtitles.srt),
+                ass: urls(result.subtitles.ass),
+                vtt: urls(result.subtitles.vtt),
+              },
+            }
+          : null,
+        // T4 修复链报告：applied / skipped / cropped 都在里面，缺滤镜时如实可见。
+        fix: result.fix ?? null,
+        fix_warning: result.fix_warning ?? null,
         report: result.report,
       },
     }

@@ -258,6 +258,65 @@ export const HISTORY_CSS = `
   color: var(--ag-text-3, #6e80a3);
   font-variant-numeric: tabular-nums;
 }
+/* ── T3：历史搜索行（输入框 + 类型/收藏筛选，压在一行里）──────────────────
+   面板是浮层、历史条常驻，多占一行就会把预览区和右栏参数区一起往上顶，
+   所以输入框 flex 让位、chip 不换行（放不下时由外层 overflow 裁掉尾部）。 */
+[data-dsh-agnes-studio] .agnes-history-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px 0;
+  /* 极窄面板下宁可裁掉尾部 chip，也不能让这一行把面板撑出横向滚动条 */
+  overflow: hidden;
+}
+[data-dsh-agnes-studio] .agnes-history-search-input {
+  flex: 1 1 auto;
+  min-width: 60px;
+  padding: 4px 8px;
+  font-size: 11px;
+  color: var(--ag-text-2, #c3cbe0);
+  background: var(--ag-surface-2, rgba(255, 255, 255, 0.04));
+  border: 1px solid var(--ag-line, rgba(255, 255, 255, 0.12));
+  border-radius: 8px;
+  outline: none;
+}
+[data-dsh-agnes-studio] .agnes-history-search-input:focus {
+  border-color: var(--ag-accent, #6aa3ff);
+}
+[data-dsh-agnes-studio] .agnes-history-search-input::placeholder {
+  color: var(--ag-text-3, #6e80a3);
+}
+[data-dsh-agnes-studio] .agnes-history-filters {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 4px;
+}
+[data-dsh-agnes-studio] .agnes-history-filter {
+  padding: 3px 8px;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+  color: var(--ag-text-3, #6e80a3);
+  background: transparent;
+  border: 1px solid var(--ag-line, rgba(255, 255, 255, 0.12));
+  border-radius: 999px;
+}
+[data-dsh-agnes-studio] .agnes-history-filter:hover {
+  color: var(--ag-text-2, #c3cbe0);
+}
+/* 选中态必须同时换文字色和底色：只靠描边在浅色主题下分辨不出来 */
+[data-dsh-agnes-studio] .agnes-history-filter.active {
+  color: #fff;
+  border-color: var(--ag-accent, #6aa3ff);
+  background: var(--ag-accent-soft, rgba(106, 163, 255, 0.16));
+}
+/* 筛选后一条不剩：给一行人话，别留空白（空白会被读成「历史没了」） */
+[data-dsh-agnes-studio] .agnes-history-empty {
+  padding: 10px 14px 12px;
+  font-size: 11.5px;
+  color: var(--ag-text-3, #6e80a3);
+}
 `
 
 /** 提示词历史：一排可点回填的小 chip。 */

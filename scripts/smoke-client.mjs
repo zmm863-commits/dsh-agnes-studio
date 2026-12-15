@@ -522,6 +522,22 @@ check(`seed range is vendor-scoped (Agnes -1..999)`,
 check('clipboard image paste wired',
   /addEventListener\("paste"/.test(source) && source.includes('clipboardData'))
 
+// 裸标识符会让点击批量小样时抛 ReferenceError（setResult({ type: image }) 曾在基线里
+// 存在很久，因为 tsc 把 TS2552 归为“历史噪音”而没人点过那条路径）。
+check('no bare identifier used where a string literal is required',
+  !/type:\s*image[,}]/.test(source) && !/type:\s*video[,}]/.test(source))
+
+// ── 1.1.9 · A 组客户端侧 ────────────────────────────────────────────
+// T1 落盘：调 save 接口拿 rel/mediaUrl，展示优先本地副本、失败静默回落厂商 URL
+check('history archives to host and prefers local copy',
+  source.includes('attachHistoryMedia') && source.includes('agent/save'))
+// T2 参数指纹去重：同参数重跑合并而非新增（按 URL 去重挡不住厂商换 URL）
+check('parameter fingerprint dedupes repeated runs',
+  source.includes('fpFor') && source.includes('runs'))
+// T3 历史搜索与筛选：80 条已无从查找
+check('history search and filters shipped',
+  source.includes('historyQuery') && source.includes('agnes-history'))
+
 console.log('')
 // ── 1.1.8 · 客户端体验（C 包）──────────────────────────────────────
 // 队列：任务元数据落盘，且**绝不存 base64**（dataURL 会瞬间撑爆配额）

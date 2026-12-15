@@ -53,7 +53,7 @@ import {
   extractFrames, materializeDataUrl, normalizeTarget, probeDuration,
 } from './vpt-engine.js'
 // agent 工具三件套与更新检查：都只依赖宿主已有的能力，见各自文件头的说明。
-import { agentDir, registerAgentTools, type AgentCallOptions, type AgentToolHost } from './agent-tools.js'
+import { agentDir, registerAgentTools, saveAgentMedia, type AgentCallOptions, type AgentToolHost } from './agent-tools.js'
 import { describeUpdate, startUpdateCheck, stopUpdateCheck } from './update-check.js'
 // 官方「插件配置」卡片的 schema。schemastery 是 devDependency，tsdown 会把它打进
 // bundle（自带一份，不依赖宿主版本），因此这里必须是**静态** import。
@@ -573,6 +573,39 @@ function textResponse(res: ServerResponse, status: number, text: string): void {
 }
 
 /**
+ * T1 归档路由的硬超时（毫秒）。
+ *
+ * 8 秒是跨包契约里定死的值：归档是「生成成功后」的补充动作，宁可放弃这次归档
+ * （前端回落到厂商 URL），也不能让面板的一次保存转圈 60 秒。
+ */
+const AGENT_SAVE_TIMEOUT_MS = 8_000
+
+/**
+ * 给一个 promise 套硬超时：到点就按 `onTimeout` 的原因 reject。
+ *
+ * 【为什么连这个都要】T1 的归档路由要求「8 秒上限」，而底下的 `fetch` 自己也
+ * 有超时；两层之间还隔着落盘写盘。只靠 fetch 的超时，一个卡在 writeFileSync
+ * 上的请求照样能把响应拖死。
+ *
+ * 【为什么不产生 unhandled rejection】无论先超时还是先 settle，都会给原 promise
+ * 挂上处理函数 —— 先超时后失败的那次 reject 落在已注册的 handler 上，被吞掉
+ * 而不是变成未处理拒绝。
+ */
+function settleWithin<T>(
+  promise: Promise<T>,
+  ms: number,
+  onTimeout: () => Error,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(onTimeout()), ms)
+    promise.then(
+      value => { clearTimeout(timer); resolve(value) },
+      error => { clearTimeout(timer); reject(error) },
+    )
+  })
+}
+
+/**
  * Stream a local media file with HTTP Range support.
  * Ranges matter: without them the browser cannot seek in the generated video.
  */
@@ -595,6 +628,10 @@ function serveMediaFile(req: IncomingMessage, res: ServerResponse, file: string)
     : ext === '.mp3' ? 'audio/mpeg'
     : ext === '.png' ? 'image/png'
     : ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg'
+    // T3 字幕交付物：给对 MIME，浏览器才肯当 `<track>` 读（WebVTT 尤其挑 text/vtt）
+    : ext === '.vtt' ? 'text/vtt; charset=utf-8'
+    : ext === '.srt' ? 'application/x-subrip; charset=utf-8'
+    : ext === '.ass' || ext === '.ssa' ? 'text/x-ssa; charset=utf-8'
     : 'application/octet-stream'
 
   const range = req.headers?.range
@@ -1458,6 +1495,42 @@ export function apply(ctx: Context, config?: Config): void {
             jsonResponse(res, 500, { error: e instanceof Error ? e.message : String(e) })
             return
           }
+        }
+
+        // ── T1：生成历史落盘（跨包契约 POST /agnes-studio/api/agent/save）────
+        //
+        // 语义：**生成成功之后的补充归档**。面板已经拿到厂商 URL（24 小时过期），
+        // 再请宿主把文件搬到本地并记账。因此：
+        //   · 任何失败都只回 `{ ok:false, error }` —— 不抛异常、不回 5xx，
+        //     前端拿到 false 就静默回落到厂商 URL，主流程一次都不会被它拖累；
+        //   · 超时 8s 封顶（下载自身也带 8s，外面再套一层 race）；
+        //   · 出口校验 / 下载 / history.json 全部复用 agent-tools 既有零件。
+        if (path === '/agnes-studio/api/agent/save' && method === 'POST') {
+          try {
+            const body = JSON.parse(await readBody(req)) as Record<string, unknown>
+            const url = typeof body?.url === 'string' ? body.url.trim() : ''
+            const type: unknown = body?.type
+            if (url === '') throw new Error('缺少 url')
+            if (type !== 'image' && type !== 'video') throw new Error('type 只能是 image 或 video')
+            const saved = await settleWithin(
+              saveAgentMedia({
+                url,
+                type,
+                prompt: typeof body.prompt === 'string' ? body.prompt : '',
+                model: typeof body.model === 'string' ? body.model : '',
+                batchId: typeof body.batchId === 'string' ? body.batchId : undefined,
+                timeoutMs: AGENT_SAVE_TIMEOUT_MS,
+              }),
+              AGENT_SAVE_TIMEOUT_MS,
+              () => new Error(`归档超时（${AGENT_SAVE_TIMEOUT_MS / 1000} 秒上限），已放弃本次归档`),
+            )
+            jsonResponse(res, 200, { ok: true, rel: saved.rel, mediaUrl: saved.mediaUrl })
+          } catch (e) {
+            // 关键：这个 catch 必须兜住一切 —— 路由一旦往外抛就是 500，
+            // 而「归档失败」本来就不该让调用方当成一次接口故障。
+            jsonResponse(res, 200, { ok: false, error: e instanceof Error ? e.message : String(e) })
+          }
+          return
         }
 
         // ── Media files (generated videos / final cuts) ────────────────

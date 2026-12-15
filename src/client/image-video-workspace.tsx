@@ -19,6 +19,33 @@ import { BatchSelector, ModelSelector, SeedSelector, SizeSelector, VideoModeSele
 export interface GenerationResult {
   type: 'image' | 'video'
   url: string
+  /**
+   * T1：`url` 是本地副本时的备用地址（厂商 URL）。
+   * 只有从历史「回看」才会带上 —— 生成刚出来的结果本来就直接是厂商 URL。
+   */
+  fallbackUrl?: string
+}
+
+/**
+ * T1：`<img>` 的 onError 兜底。
+ *
+ * 为什么需要它：历史优先展示宿主本地副本（mediaUrl），但副本可能已经不在
+ * （宿主清了 dataRoot、路径迁移）。直接破图比没有图更糟 —— 先回落到厂商 URL，
+ * 连厂商 URL 也挂了就藏掉这张 <img>，让按钮/容器的底色顶上，不留破图占位。
+ * @param fallback - 备用地址；不传表示「没有第二手」。
+ */
+function imgFallback(fallback?: string) {
+  return (e: Event) => {
+    const img = e.currentTarget as HTMLImageElement
+    const ds = img.dataset
+    // dataset.fb 防的是「厂商 URL 也 404」时无限重试：回落只做一次
+    if (fallback && ds && ds.fb !== '1') {
+      ds.fb = '1'
+      img.src = fallback
+      return
+    }
+    img.style.display = 'none'
+  }
 }
 
 /** 批量出图里的一张。 */
@@ -299,6 +326,18 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
    * panel 持有。
    */
   const [openHistoryId, setOpenHistoryId] = useState<string | null>(null)
+  /**
+   * T3：历史搜索词与筛选（纯 UI state，刻意留在组件内）。
+   *
+   * 不上提到 panel：它们只影响「这一行缩略图显示什么」，切页签卸载后丢失
+   * 没有任何副作用，反而省掉两个回调 props。存储侧（localStorage）完全不动 ——
+   * 筛选是视图问题，不是数据问题。
+   * 三态筛选：'all' 全部 / 'image' 仅图片 / 'video' 仅视频（不写类型标注是因为
+   * react-shim 的 useState 是 any，加类型参数会触发 TS2347 基线错误）。
+   */
+  const [historyQuery, setHistoryQuery] = useState('')
+  const [historyType, setHistoryType] = useState('all')
+  const [historyStarredOnly, setHistoryStarredOnly] = useState(false)
   /** 对比滑杆位置：0 表示全是左边那张，100 表示全是右边。 */
   const [compareSplit, setCompareSplit] = useState(50)
   /** 「存为预设」的内联输入态（面板是浮层，能不弹模态就不弹）。 */
@@ -319,6 +358,28 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
   const currentScene = project?.scenes[selectedScene]
   /** 只显示当前页签那一类预设：生图页不会想看到视频的时长参数。 */
   const visiblePresets = presets.filter((p: StudioPreset) => p.kind === (tab === 'video' ? 'video' : 'image'))
+
+  /**
+   * T3：历史的渲染层过滤（关键词 × 类型 × 收藏，三者是「与」的关系）。
+   *
+   * 关键词同时匹配提示词与模型名，大小写不敏感 —— 用户记得住的是「用哪个模型
+   * 出的那批」，不一定是提示词原文。只过滤**渲染**，listHistory / localStorage
+   * 一个字节都不改，否则筛选状态会被当成数据存下来。
+   */
+  const query = historyQuery.trim().toLowerCase()
+  const visibleHistory = history.filter(h =>
+    (historyType === 'all' || h.type === historyType) &&
+    (!historyStarredOnly || h.starred === true) &&
+    (query === '' ||
+      String(h.prompt ?? '').toLowerCase().includes(query) ||
+      String(h.model ?? '').toLowerCase().includes(query)),
+  )
+  /** 筛选 chip（四个共用一套观感，active 态由样式层给描边）。 */
+  const filterChip = (label: string, active: boolean, onClick: () => unknown): unknown =>
+    createElement('button', {
+      className: `agnes-history-filter ${active ? 'active' : ''}`,
+      onClick,
+    }, label)
 
   return createElement('div', {
     className: 'agnes-body',
@@ -342,7 +403,8 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
           // ── 对比模式：两张叠放，滑杆擦除左边那张 ──
           compare !== null
             ? createElement('div', { className: 'agnes-compare' },
-                createElement('img', { src: compare[1], alt: 'B', className: 'agnes-compare-img' }),
+                // T1：历史侧优先本地副本（厂商 URL 24h 过期，对比会变两张破图）
+                createElement('img', { src: compare[1], alt: 'B', className: 'agnes-compare-img', onError: imgFallback() }),
                 // A 叠在 B 上方，用 clip-path 裁掉右侧。不能用「外层定宽 + overflow:hidden」：
                 // 裁剪层一旦定宽，里面的图 max-width:100% 会跟着缩，两张图就变成并排而不是叠放
                 // （2026-12-14 真机截图时发现）。clip-path 裁的是显示区域，不影响图的渲染尺寸。
@@ -351,6 +413,7 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
                   alt: 'A',
                   className: 'agnes-compare-img agnes-compare-top',
                   style: { clipPath: `inset(0 ${100 - compareSplit}% 0 0)` },
+                  onError: imgFallback(),
                 }),
                 createElement('div', { className: 'agnes-compare-bar' },
                   createElement('span', { className: 'agnes-compare-tag' }, 'A'),
@@ -393,7 +456,14 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
               ? createElement('div', { className: 'agnes-batch-view' },
                   createElement('div', { className: 'agnes-batch-main' },
                     result
-                      ? createElement('img', { src: result.url, alt: '选中结果', className: 'agnes-preview-img', style: { maxWidth: '100%', maxHeight: '100%' } })
+                      ? createElement('img', {
+                          src: result.url,
+                          alt: '选中结果',
+                          className: 'agnes-preview-img',
+                          style: { maxWidth: '100%', maxHeight: '100%' },
+                          // T1：本地副本 404 时回落厂商 URL，两边都挂就藏掉（不留破图）
+                          onError: imgFallback(result.fallbackUrl),
+                        })
                       : null,
                   ),
                   createElement('div', { className: 'agnes-batch-strip' },
@@ -422,12 +492,15 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
                       alt: '生成结果',
                       className: 'agnes-preview-img',
                       style: { maxWidth: '100%', maxHeight: 'calc(100% - 40px)' },
+                      // T1：从历史回看时 url 是本地副本，404 就回落厂商 URL
+                      onError: imgFallback(result.fallbackUrl),
                     })
                   : createElement('video', {
                       src: result.url,
                       controls: true,
                       className: 'agnes-preview-video',
                       style: { maxWidth: '100%', maxHeight: 'calc(100% - 40px)' },
+                      onError: imgFallback(result.fallbackUrl),
                     }),
                 createElement('div', { style: { marginTop: '8px', display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'center' } },
                   createElement('button', {
@@ -459,7 +532,8 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
                         title: '和最近一张历史图叠起来对比',
                         onClick: () => {
                           const other = history.find(h => h.type === 'image' && h.url !== result.url)
-                          if (other) onCompareChange([result.url, other.url])
+                          // T1：历史侧优先本地副本，厂商 URL 24h 过期后对比就废了
+                          if (other) onCompareChange([result.url, other.mediaUrl || other.url])
                         },
                       }, '⇄ 对比最近一张') : null,
                 ),
@@ -524,10 +598,30 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
         ) : null,
       ) : null,
 
-      // ── 生成历史：缩略图条 + 点开后的动作菜单 ──
+      // ── 生成历史：搜索筛选行 + 缩略图条 + 点开后的动作菜单 ──
       isMedia && history.length > 0 ? createElement('div', { className: 'agnes-history' },
+        /*
+         * T3：一行搜索 + 四个筛选 chip。刻意压成一行 —— 面板是浮层、底部历史条
+         * 是常驻元素，多占一行就会把预览区和右栏参数区一起往上顶。
+         * 放在缩略图条**之前**：先决定「看哪些」，再看缩略图。
+         */
+        createElement('div', { className: 'agnes-history-search' },
+          createElement('input', {
+            className: 'agnes-history-search-input',
+            type: 'search',
+            placeholder: '搜索提示词 / 模型',
+            value: historyQuery,
+            onChange: (e: Event) => setHistoryQuery((e.target as HTMLInputElement).value),
+          }),
+          createElement('span', { className: 'agnes-history-filters' },
+            filterChip('全部', historyType === 'all', () => setHistoryType('all')),
+            filterChip('仅图片', historyType === 'image', () => setHistoryType('image')),
+            filterChip('仅视频', historyType === 'video', () => setHistoryType('video')),
+            filterChip(historyStarredOnly ? '★ 仅收藏中' : '★ 仅收藏', historyStarredOnly, () => setHistoryStarredOnly(!historyStarredOnly)),
+          ),
+        ),
         createElement('div', { className: 'agnes-history-strip' },
-          ...history.map(h =>
+          ...visibleHistory.map(h =>
             createElement('button', {
               key: h.id,
               className: `agnes-history-thumb ${openHistoryId === h.id ? 'active' : ''}`,
@@ -535,28 +629,41 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
               onClick: () => setOpenHistoryId(openHistoryId === h.id ? null : h.id),
             },
               h.type === 'image'
-                ? createElement('img', { src: h.url, alt: '', style: { width: '100%', height: '100%', objectFit: 'cover' } })
+                // T1：优先本地副本，厂商 URL 24h 过期；副本挂了 onError 回落
+                ? createElement('img', {
+                    src: h.mediaUrl || h.url,
+                    alt: '',
+                    style: { width: '100%', height: '100%', objectFit: 'cover' },
+                    onError: imgFallback(h.mediaUrl ? h.url : undefined),
+                  })
                 : createElement('span', { style: { fontSize: '18px' } }, '🎬'),
               h.starred === true ? createElement('span', { className: 'agnes-history-star' }, '★') : null,
             ),
           ),
         ),
+        // 筛选后一条不剩时给一句人话：留白会让用户以为历史被清空了
+        visibleHistory.length === 0
+          ? createElement('div', { className: 'agnes-history-empty' }, '没有匹配的历史')
+          : null,
         /*
          * 动作菜单：一根 46px 的缩略图塞不下六个动作，所以「点一下选中、下面出动作条」。
          * 这是 InvokeAI 图库右键菜单的同款语义（Reuse / Use prompt / Use seed /
          * Use as reference），只是换成点击而不是右键 —— 浮层面板里右键容易被外壳吃掉。
          */
         (() => {
-          const active = history.find(h => h.id === openHistoryId)
+          // 在**过滤后**的列表里找：被筛选藏起来的那条不该还留着动作条
+          const active = visibleHistory.find(h => h.id === openHistoryId)
           if (!active) return null
           const other = active.type === 'image'
-            ? history.find(h => h.id !== active.id && h.type === 'image')
+            ? visibleHistory.find(h => h.id !== active.id && h.type === 'image')
             : undefined
           const summary = historySummary(active)
           return createElement('div', { className: 'agnes-history-actions' },
             createElement('span', { className: 'agnes-history-meta' },
               active.type === 'image' ? '图片' : '视频',
               summary ? ` · ${summary}` : '',
+              // T2：同参数重复跑过才提示，单跑一次不啰嗦
+              (active.runs ?? 1) > 1 ? ` · 重复参数 · 已跑 ${active.runs} 次` : '',
             ),
             createElement('button', {
               className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
@@ -573,7 +680,8 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
             }, `复用种子 ${active.seed}`) : null,
             other ? createElement('button', {
               className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
-              onClick: () => onCompareChange([active.url, other.url]),
+              // T1：两侧都优先本地副本，厂商 URL 过期后对比就是两张破图
+              onClick: () => onCompareChange([active.mediaUrl || active.url, other.mediaUrl || other.url]),
             }, '⇄ 对比') : null,
             // InvokeAI 图库把「Use as reference image」做成一级动作：看到满意的图，
             // 下一个动作往往就是拿它改写，而不是重新描述一遍。

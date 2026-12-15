@@ -65,6 +65,123 @@ export interface AgentToolRegistration {
   names: string[]
 }
 
+/**
+ * 工具执行上下文的最小结构面。
+ *
+ * 真实类型是 DSH 的 `ToolRunContext`（extends `ToolExecution`），本文件只挑
+ * 用得到的三个字段 —— 理由同文件头：不 import `@deepseek-ai/dsh-tools`，
+ * 否则会把整个工具运行时打进 lib/index.js。`callId` / `agent` 在精简桩里可能
+ * 没有，所以都是可选。
+ */
+interface ToolExecLike {
+  signal: AbortSignal
+  /** 把审批提示挂到已经流出去的那次工具调用上。 */
+  callId?: string
+  /** 发起调用的 agent：审批靠它路由到会话与 UI，审计事件也记在它身上。 */
+  agent?: unknown
+}
+
+/**
+ * 审批服务（`ctx.approval`）的最小结构面。
+ *
+ * 语义见 DSH `docs/subsystems/approval.md`：`request()` 返回一个封闭结果
+ * `'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'`，**只有
+ * `allowed-once` 放行**，其余一律 fail closed。
+ */
+interface ApprovalServiceLike {
+  request(req: {
+    agent: unknown
+    toolName: string
+    callId?: string
+    reason?: string
+    signal?: AbortSignal
+  }): Promise<unknown>
+}
+
+/**
+ * 安全地取一个可选服务（与 index.ts 的 optionalService 同款实现）。
+ *
+ * Cordis 里直接写 `ctx.approval` 在**未声明 inject** 时会抛
+ * 「cannot get property ... without inject」——注意那不是 undefined 而是异常，
+ * 所以一律先试 `ctx.get()`，再兜底属性访问，全程 try/catch。
+ */
+function optionalService(ctx: Context, name: string): unknown {
+  const reader = ctx as unknown as { get?: (key: string) => unknown }
+  if (typeof reader.get === 'function') {
+    try {
+      const value = reader.get(name)
+      if (value !== undefined) return value
+    } catch { /* 某些版本对未声明服务也会抛 */ }
+  }
+  try {
+    return (ctx as unknown as Record<string, unknown>)[name]
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 付费视频提交前的官方审批（T2）。
+ *
+ * 【为什么只有视频】视频提交是**按次计费**且不可撤回的（重复提交还会再烧一次
+ * 额度），模型现在是零确认直接扣费；生图便宜、幂等、可重试，本轮不加闸。
+ *
+ * 【为什么 fail closed】DSH 自己的工具管线也是「非 allowed-once 一律拒绝」，
+ * 这里照同一口径：拒绝 / 取消 / 拿不到通道，都抛给模型看的可读中文错误，
+ * 说明「任务没提交、没产生费用」以及下一步怎么办。
+ *
+ * 【为什么没有审批服务就放行】本插件对 `approval` 是**软依赖**：离线冒烟的假
+ * ctx、精简 profile、未组合 user-approval 的部署都没有这个服务。缺服务时直接
+ * 放行（而不是抛错），面板与工具才不会因为少了它整体不可用 —— 与 `ctx.tools`
+ * 的取法完全一致（optionalService）。
+ */
+async function approvePaidVideo(ctx: Context, exec: ToolExecLike): Promise<void> {
+  const approval = optionalService(ctx, 'approval') as ApprovalServiceLike | undefined
+  if (approval === undefined || typeof approval.request !== 'function') return
+
+  if (exec.agent === undefined) {
+    // 没有 agent 就没有会话可审计、没有 UI 可路由，审批问不出去 —— 保守拒绝。
+    throw new Error(
+      '无法申请付费视频提交的审批：本次调用没有可路由的会话 agent，任务未提交、未产生费用。' +
+      '请在 DSH 会话里发起本工具调用，或改用面板「生视频」页签手动提交。',
+    )
+  }
+
+  let outcome: unknown
+  try {
+    outcome = await approval.request({
+      agent: exec.agent,
+      toolName: 'agnes_generate_video',
+      ...(exec.callId !== undefined ? { callId: exec.callId } : {}),
+      reason: '将提交付费视频任务，可能产生费用',
+      ...(exec.signal !== undefined ? { signal: exec.signal } : {}),
+    })
+  } catch (error) {
+    // request() 在「没有打开的回合 / 审计写不进去」时会 reject —— 一律 fail closed
+    throw new Error(
+      `付费视频提交审批失败（${reason(error)}），任务未提交、未产生费用。` +
+      '请稍后在会话中重试，或改用面板「生视频」页签手动提交。',
+    )
+  }
+
+  if (outcome === 'allowed-once') return
+  if (outcome === 'rejected') {
+    throw new Error(
+      '用户拒绝了本次付费视频提交，任务未提交、未产生费用。' +
+      '需要继续请在审批提示中选择「允许」，或改用面板「生视频」页签手动提交。',
+    )
+  }
+  if (outcome === 'cancelled') {
+    throw new Error(
+      '付费视频提交的审批被取消，任务未提交、未产生费用。重新发起并在审批提示中选择「允许」即可继续。',
+    )
+  }
+  throw new Error(
+    `无法获得付费视频提交的审批（结果：${String(outcome || 'unavailable')}），任务未提交、未产生费用。` +
+    '当前环境没有可用的审批通道，请在带审批能力的 DSH 会话中重试，或改用面板「生视频」页签手动提交。',
+  )
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 // 输出契约（output.schema）——必须落在 DSH 支持的 JSON Schema 子集里
 // ═══════════════════════════════════════════════════════════════════════
@@ -201,8 +318,29 @@ async function saveImage(
   // 属于不可信输入（厂商被劫持 / 中转站返回内网地址都会打到本机）。
   const checked = checkOutboundUrl(data.url)
   if (!checked.ok) throw new Error(`图片地址不可用：${checked.reason}`)
-  const buffer = await download(checked.url.toString())
-  const ext = guessImageExt(checked.url.toString())
+  return downloadTo(dir, checked.url.toString(), guessImageExt(checked.url.toString()), { label: '图片地址' })
+}
+
+/**
+ * 出口校验 + 下载 + 落盘，一条链。
+ *
+ * 生图、视频成片、以及 1.1.9 T1 的「生成历史归档」走的是同一条路 —— 各写各的
+ * 下载逻辑，迟早有一处忘了做 `checkOutboundUrl`，那就等于给 SSRF 留了个后门。
+ *
+ * @param label 出错时的前缀（`图片地址不可用` / `成片地址不可用` / …），
+ *              保持 1.1.8 的原文案不变。
+ * @param opts.timeoutMs 下载超时；T1 的归档路由给 8s —— 归档是补充动作，
+ *                       超时就放弃，绝不能把主流程拖住。
+ */
+async function downloadTo(
+  dir: string,
+  url: string,
+  ext: string,
+  opts: { label?: string; timeoutMs?: number } = {},
+): Promise<{ absolutePath: string; bytes: number; sourceUrl: string }> {
+  const checked = checkOutboundUrl(url)
+  if (!checked.ok) throw new Error(`${opts.label ?? '地址'}不可用：${checked.reason}`)
+  const buffer = await download(checked.url.toString(), opts.timeoutMs)
   const file = containedPath(dir, `${stamp()}.${ext}`)
   if (file === null) throw new Error('落盘路径不合法')
   writeFileSync(file, buffer)
@@ -216,14 +354,21 @@ function guessImageExt(url: string): string {
   return m === null ? 'png' : m[1]!.toLowerCase()
 }
 
-/** 下载一个 http(s) 资源，60s 超时。失败抛可读错误。 */
-async function download(url: string): Promise<Buffer> {
+/** 下载一个 http(s) 资源，默认 60s 超时（可按调用方收窄）。失败抛可读错误。 */
+async function download(url: string, timeoutMs = 60_000): Promise<Buffer> {
   const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 60_000)
+  const timeout = setTimeout(() => controller.abort(), timeoutMs)
   try {
     const resp = await fetch(url, { signal: controller.signal })
     if (!resp.ok) throw new Error(`下载失败：HTTP ${resp.status}`)
     return Buffer.from(await resp.arrayBuffer())
+  } catch (error) {
+    // 被上面的定时器掐断时，fetch 抛的是英文 "This operation was aborted" ——
+    // 这句话会原样进 `{ ok:false, error }` 给人看，所以在这里翻成人话。
+    if (controller.signal.aborted) {
+      throw new Error(`下载超时（${Math.round(timeoutMs / 1000)} 秒上限），已放弃`)
+    }
+    throw error
   } finally {
     clearTimeout(timeout)
   }
@@ -240,6 +385,8 @@ interface HistoryEntry {
   model: string
   at: number
   bytes: number
+  /** T1 归档路由带来的批次号（B 组批量归组要用），没有就不写。 */
+  batchId?: string
 }
 
 function historyPath(): string {
@@ -405,6 +552,70 @@ function mediaUrlOf(absolutePath: string): string {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
+// T1：生成历史落盘（跨包接口 POST /agnes-studio/api/agent/save 的落盘零件）
+// ═══════════════════════════════════════════════════════════════════════
+
+/** 归档入参（与路由请求体一一对应；面板多传的字段一律忽略，不参与落盘）。 */
+export interface SaveAgentMediaInput {
+  /** 厂商返回的产物地址（24 小时过期，所以要赶紧落盘）。 */
+  url: string
+  type: 'image' | 'video'
+  prompt: string
+  model: string
+  /** 批次号：本轮只存不展示（B 组批量归组要用）。 */
+  batchId?: string
+  /** 下载超时；路由侧给 8s —— 归档是补充动作，超时就放弃。 */
+  timeoutMs?: number
+}
+
+export interface SaveAgentMediaResult {
+  /** **相对 dataRoot** 的路径，如 `agent/images/20261215-101500-ab12.png`。 */
+  rel: string
+  /** 浏览器可直接打开的地址（由 rel 派生，见 mediaUrlOf）。 */
+  mediaUrl: string
+  absolutePath: string
+  bytes: number
+}
+
+/**
+ * 把一个刚生成好的产物从厂商 URL 落到本地，并记进 history.json。
+ *
+ * 【为什么复用而不是另写一套】出口校验（`checkOutboundUrl`）、下载、
+ * `containedPath` 防穿越、`history.json` 追加 —— 生图与视频轮询已经跑通一遍，
+ * 再写一份必然会出现「路由这条忘了做 SSRF 校验」之类的分叉。
+ *
+ * 【为什么抛错而不是返回 null】调用方是 HTTP 路由，它统一把任何失败转成
+ * `{ ok: false, error }`；本函数只负责给出可读原因。
+ */
+export async function saveAgentMedia(input: SaveAgentMediaInput): Promise<SaveAgentMediaResult> {
+  const type: 'image' | 'video' = input.type === 'video' ? 'video' : 'image'
+  const dir = agentSubdir(type === 'video' ? 'videos' : 'images')
+  const saved = await downloadTo(dir, input.url, type === 'video' ? 'mp4' : guessImageExt(input.url), {
+    label: type === 'video' ? '成片地址' : '图片地址',
+    timeoutMs: input.timeoutMs,
+  })
+
+  // history.json 记账：与生图 / 视频轮询同一条追加路径（上限 500 条）
+  appendHistory({
+    kind: type,
+    rel: relative(dataRoot(), saved.absolutePath).split('\\').join('/'),
+    absolutePath: saved.absolutePath,
+    prompt: String(input.prompt ?? ''),
+    model: String(input.model ?? ''),
+    at: Date.now(),
+    bytes: saved.bytes,
+    ...(input.batchId !== undefined && input.batchId !== '' ? { batchId: input.batchId } : {}),
+  })
+
+  return {
+    rel: relative(dataRoot(), saved.absolutePath).split('\\').join('/'),
+    mediaUrl: mediaUrlOf(saved.absolutePath),
+    absolutePath: saved.absolutePath,
+    bytes: saved.bytes,
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
 // 工具 2：提交生视频（异步契约 —— 提交即返回，绝不原地等）
 // ═══════════════════════════════════════════════════════════════════════
 
@@ -500,7 +711,12 @@ interface GenerateVideoArgs {
   lastFrame?: string
 }
 
-async function generateVideo(host: AgentToolHost, raw: unknown): Promise<Record<string, unknown>> {
+async function generateVideo(
+  ctx: Context,
+  host: AgentToolHost,
+  raw: unknown,
+  exec: ToolExecLike,
+): Promise<Record<string, unknown>> {
   const args = asObject(raw)
   const input: GenerateVideoArgs = {
     prompt: requiredString(args, 'prompt'),
@@ -514,6 +730,10 @@ async function generateVideo(host: AgentToolHost, raw: unknown): Promise<Record<
     firstFrame: optionalString(args, 'firstFrame'),
     lastFrame: optionalString(args, 'lastFrame'),
   }
+
+  // T2：视频按次计费且不可撤回 —— 参数校验通过之后、**任何上游调用之前**先问一次
+  // 审批。放在这里的理由：参数错了不该消耗一次审批提示，而审批没过就绝不能发请求。
+  await approvePaidVideo(ctx, exec)
 
   const model = input.model ?? 'agnes-video-2.5-flash'
   const vendor = getVendorFromModel(model)
@@ -739,13 +959,9 @@ async function pollJob(host: AgentToolHost, raw: unknown): Promise<Record<string
       saveJob(job)
       return { ...base, status: 'running', progress: Math.max(progress, 1), pollAgainInMs: 5_000 }
     }
-    const checked = checkOutboundUrl(url)
-    if (!checked.ok) throw new Error(`成片地址不可用：${checked.reason}`)
-    const buffer = await download(checked.url.toString())
-    const dir = agentSubdir('videos')
-    const file = containedPath(dir, `${stamp()}.mp4`)
-    if (file === null) throw new Error('落盘路径不合法')
-    writeFileSync(file, buffer)
+    // 与 T1 归档、生图同一条下载链（出口校验 + 落盘 + 防穿越）
+    const saved = await downloadTo(agentSubdir('videos'), url, 'mp4', { label: '成片地址' })
+    const file = saved.absolutePath
 
     job.status = 'completed'
     job.outputPath = file
@@ -758,7 +974,7 @@ async function pollJob(host: AgentToolHost, raw: unknown): Promise<Record<string
       prompt: job.prompt,
       model: job.model,
       at: Date.now(),
-      bytes: buffer.length,
+      bytes: saved.bytes,
     })
 
     return {
@@ -953,7 +1169,7 @@ interface RawToolDefinition {
     schema: Record<string, unknown>
     render: (args: unknown, value: unknown) => Array<{ type: 'text'; text: string }>
   }
-  execute: (args: unknown, exec: { signal: AbortSignal }) => Promise<unknown>
+  execute: (args: unknown, exec: ToolExecLike) => Promise<unknown>
 }
 
 /** 把规范值渲染成模型可见的一段中文摘要。 */
@@ -1015,7 +1231,7 @@ export function registerAgentTools(
     description: string,
     parameters: Record<string, unknown>,
     schema: Record<string, unknown>,
-    run: (args: unknown) => Promise<Record<string, unknown>>,
+    run: (args: unknown, exec: ToolExecLike) => Promise<Record<string, unknown>>,
   ): RawToolDefinition => ({
     name,
     description,
@@ -1030,7 +1246,8 @@ export function registerAgentTools(
         throw new Error('调用已被取消')
       }
       try {
-        return await run(args)
+        // exec 原样透传：T2 的审批要用它的 callId / agent / signal
+        return await run(args, exec)
       } catch (error) {
         // 抛出即 isError；message 已经是给模型看的可读中文。
         if (error instanceof ArgsError || error instanceof Error) throw error
@@ -1067,7 +1284,8 @@ export function registerAgentTools(
       '立即返回 jobId；之后用 agnes_poll_job 轮询，建议每次间隔 5-10 秒。' +
       '入参 prompt 必填；model 默认 agnes-video-2.5-flash；size 分辨率档（如 720P）；aspectRatio 如 16:9；' +
       'seconds 时长；mode 可为 text/keyframe/reference；images 为参考图。' +
-      '提交不重试（重复提交会创建第二个任务并重复扣额度）。',
+      '提交不重试（重复提交会创建第二个任务并重复扣额度）。' +
+      '提交前会请求一次用户审批（可能产生费用）：被拒绝或当前环境没有审批通道时本工具直接报错，任务不会提交、不会扣费。',
       {
         type: 'object',
         properties: {
@@ -1085,7 +1303,7 @@ export function registerAgentTools(
         required: ['prompt'],
       },
       VIDEO_OUTPUT_SCHEMA,
-      args => generateVideo(host, args),
+      (args, exec) => generateVideo(ctx, host, args, exec),
     ),
     wrap(
       'agnes_poll_job',

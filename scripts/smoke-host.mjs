@@ -490,6 +490,20 @@ check('update check is scheduled off the hot path',
 check('config card mirrors into legacy storage without clearing it',
   hostSource.includes('mirrorCardIntoLegacy'))
 
+// ── 1.1.9 · A 组宿主侧 ──────────────────────────────────────────────
+// T1 落盘路由：生成成功后的补充归档，失败只在 body 里表达（HTTP 恒 200）
+check('agent save route ships and never throws',
+  hostSource.includes('/agent/save') && hostSource.includes('ok: false'))
+// T2 付费视频接官方审批：模型不能零确认扣费
+check('video submission asks for official approval',
+  hostSource.includes('ctx, "approval"') && hostSource.includes('approval.request'))
+// T3 字幕交付包：内部已生成 ASS，补导出 VTT
+check('subtitle delivery ships ASS and VTT',
+  hostSource.includes('WEBVTT') && hostSource.includes('final.ass'))
+// T4 画面修复链：滤镜存在才用，缺了跳过而不是让合成失败
+check('video fix chain ships deflicker and vidstab',
+  hostSource.includes('deflicker') && hostSource.includes('vidstab'))
+
 console.log('')
 if (failures.length > 0) {
   console.log(`FAILED: ${failures.length} check(s) — ${failures.join('; ')}`)

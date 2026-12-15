@@ -10,7 +10,7 @@
  */
 
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync, rmSync, renameSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 
@@ -313,6 +313,34 @@ export function buildSrt(cues: SubtitleCue[]): string {
     .join('\n')
 }
 
+/**
+ * SRT → WebVTT（1.1.9 T3 字幕交付包）。
+ *
+ * 【为什么手写】差异只有三处：`WEBVTT\n\n` 文件头、时间戳分隔符 `,` → `.`、
+ * 去掉序号行。为这 20 行引一个新依赖，和本周期「零新依赖」的取舍直接冲突。
+ *
+ * 转换以**已经写盘的那份 SRT 文本**为输入，保证三份字幕同源 —— 不会出现
+ * 「SRT 改了 VTT 忘了改」的分叉。块与块之间按空行切分，纯数字的序号行识别
+ * 后丢弃，非时间轴行（异常残留）整块跳过，绝不产出半截 VTT。
+ */
+export function srtToVtt(srt: string): string {
+  const out: string[] = ['WEBVTT', '']
+  const blocks = String(srt ?? '').replace(/\r\n/g, '\n').split(/\n{2,}/)
+  for (const block of blocks) {
+    const lines = block.split('\n').filter(l => l.trim() !== '')
+    if (lines.length === 0) continue
+    let at = 0
+    if (/^\d+$/.test(lines[0]!.trim())) at = 1          // 序号行
+    if (at >= lines.length) continue
+    const timeLine = lines[at]!.replace(/,/g, '.')      // 00:00:01,500 --> …
+    if (!timeLine.includes('-->')) continue
+    const text = lines.slice(at + 1).join('\n')
+    if (text.trim() === '') continue
+    out.push(timeLine, text, '')
+  }
+  return out.join('\n')
+}
+
 /** ASS timestamp: H:MM:SS.cc */
 function assTime(sec: number): string {
   const s = Math.max(0, sec)
@@ -441,12 +469,16 @@ function escapeDrawtext(t: string): string {
  *
  * `cues` are written to a real .ass file next to the output (libass reads it
  * from disk), sized against the input's actual resolution.
+ *
+ * `opts.assOut`（1.1.9 T3）：交付方需要**与烧录完全同一份** ASS 样式时，指定
+ * 落盘路径即可 —— 这里写的就是 libass 真正吃下去的那份文件，事后另起一套
+ * 参数重造样式迟早会和画面上的字幕对不上。
  */
 export async function burnSubtitles(
   input: string,
   cues: SubtitleCue[],
   output: string,
-  opts: { fontSize?: number; marginV?: number } = {},
+  opts: { fontSize?: number; marginV?: number; assOut?: string } = {},
 ): Promise<FfmpegResult> {
   const font = findCjkFont()
   if (!font) {
@@ -455,7 +487,8 @@ export async function burnSubtitles(
   const probe = await probeMedia(input)
   const width = probe.width || 1280
   const height = probe.height || 720
-  const assPath = output.replace(/\.[^.]+$/, '') + '.ass'
+  // 不给 assOut 就沿用「输出文件同名 .ass」的老规矩（1.1.8 行为不变）
+  const assPath = opts.assOut ?? output.replace(/\.[^.]+$/, '') + '.ass'
   try {
     writeFileSync(assPath, buildAss(cues, {
       width, height, fontName: fontFamilyFor(font),
@@ -675,5 +708,246 @@ export async function concatAudio(
     }
   } finally {
     for (const f of silenceFiles) { try { rmSync(f, { force: true }) } catch {} }
+  }
+}
+
+// ─── 画面修复链（1.1.9 T4：去闪烁 / 降噪 / 防抖）──────────────────────────
+
+/** 合成请求体里的 `fix`。默认全 off：不传就完全走 1.1.8 的老路。 */
+export interface PictureFixOptions {
+  /** 去闪烁：压掉帧间亮度跳变（AI 视频常见的「一闪一闪」）。 */
+  deflicker?: boolean
+  /**
+   * 降噪档位，二选一（不给档位让用户两个都开是错的：nlmeans 一开就是数倍耗时，
+   * 而 hqdn3d 与 nlmeans 叠加只会互相抹细节）：
+   *   light  = hqdn3d，速度快，够用；
+   *   strong = nlmeans，质量优先，慢。
+   */
+  denoise?: 'off' | 'light' | 'strong'
+  /** 防抖：vidstabdetect + vidstabtransform 两遍（必须先 detect 再 transform）。 */
+  stabilize?: boolean
+}
+
+/** 没生效的项 + 原因（滤镜缺失 / 检测失败），如实告知而不是静默吞掉。 */
+export interface PictureFixSkipped { item: string; reason: string }
+
+export interface PictureFixReport {
+  /** 请求了修复但这一遍没跑成（ffmpeg 报错）。成片照常交付，调用方只带 warning。 */
+  ok: boolean
+  /** 请求里到底有没有修复项 —— false 表示走的是 1.1.8 的原路径，连报告都不必带。 */
+  requested: boolean
+  /** 真正生效的项。 */
+  applied: string[]
+  skipped: PictureFixSkipped[]
+  /** 防抖后是否真的二次裁了边。 */
+  cropped: boolean
+  /** cropdetect 量到的裁切参数 `W:H:X:Y`（cropped=true 时才有）。 */
+  crop?: string
+  /** 实际产出的文件；applied 为空时为 undefined，调用方继续用原文件。 */
+  file?: string
+  error?: string
+}
+
+/** 降噪档位 → 滤镜链。light 走 hqdn3d（快），strong 走 nlmeans（干净）。 */
+const DENOISE_CHAIN: Record<'light' | 'strong', string> = {
+  light: 'hqdn3d=4:3:6:4.5',
+  strong: 'nlmeans=s=7:p=5',
+}
+
+/** 每个档位对应的滤镜名（探测用；链里写的是带参数的完整串）。 */
+const DENOISE_FILTER: Record<'light' | 'strong', string> = {
+  light: 'hqdn3d',
+  strong: 'nlmeans',
+}
+
+const filterProbeCache = new Map<string, boolean>()
+
+/**
+ * 运行时探测「这台机器的 ffmpeg 有没有这个滤镜」。
+ *
+ * 【为什么必须探测】滤镜是编译期选项（`--enable-libvidstab`），装的发行版没带
+ * 就没有。本机 5.1.9 实测全有，但用户机器不一定 —— 缺滤镜时**跳过该项并如实
+ * 告知**，绝不能让整条合成链直接失败。
+ *
+ * 【为什么不看退出码】本机实测 `ffmpeg -h filter=nosuchfilter_xyz` 也 exit 0，
+ * 只在正文里说 Unknown filter，所以必须看输出首行是不是 `Filter <名字>`。
+ * 结果按名字缓存（一次进程生命周期内 ffmpeg 不会换），但**没找到 ffmpeg 时不写
+ * 缓存** —— 用户装好之后下次就能探到，理由同 findCjkFont。
+ */
+export async function hasFilter(name: string): Promise<boolean> {
+  const hit = filterProbeCache.get(name)
+  if (hit !== undefined) return hit
+  const ff = await resolveFfmpeg()
+  if (!ff) return false
+  const r = await exec(ff.path, ['-hide_banner', '-h', `filter=${name}`], 15_000)
+  const first = r.stdout.split(/\r?\n/).find(l => l.trim() !== '') ?? ''
+  const ok = first.trim() === `Filter ${name}` && !/unknown filter|no such filter/i.test(r.stdout)
+  filterProbeCache.set(name, ok)
+  return ok
+}
+
+/** 请求里到底有没有要做的修复项。 */
+export function hasPictureFix(fix: PictureFixOptions | undefined): boolean {
+  const n = normalizeFix(fix)
+  return n.deflicker || n.stabilize || n.denoise !== 'off'
+}
+
+/**
+ * 把宽松的请求体收成三个布尔/枚举。
+ *
+ * 面板与接口都可能传来 `denoise: 'HIGH'`、`deflicker: 1` 这类脏值，这里一律按
+ * 「不认识 = 关」处理 —— 修复是可选增强，脏值不该让合成报错。
+ */
+function normalizeFix(fix: PictureFixOptions | undefined): {
+  deflicker: boolean; denoise: 'off' | 'light' | 'strong'; stabilize: boolean
+} {
+  const denoise = fix?.denoise === 'light' || fix?.denoise === 'strong' ? fix.denoise : 'off'
+  return {
+    deflicker: fix?.deflicker === true,
+    denoise,
+    stabilize: fix?.stabilize === true,
+  }
+}
+
+/** 从 cropdetect 的 stderr 里取最后一次 `crop=W:H:X:Y`。 */
+function lastCrop(stderr: string): { w: number; h: number; x: number; y: number } | null {
+  const all = [...String(stderr ?? '').matchAll(/crop=(\d+):(\d+):(\d+):(\d+)/g)]
+  const last = all[all.length - 1]
+  if (!last) return null
+  const w = Number(last[1]); const h = Number(last[2])
+  const x = Number(last[3]); const y = Number(last[4])
+  if (!(w > 0) || !(h > 0)) return null
+  return { w, h, x, y }
+}
+
+/**
+ * 按需叠加画面修复滤镜，产出 `output`。
+ *
+ * 顺序与分趟：
+ *   ① 防抖第一遍 `vidstabdetect` —— 只读输入、不编码，写出 transform 文件；
+ *   ② 编码一遍：`vidstabtransform`（用同一个 transform 文件）→ deflicker →
+ *      降噪 → cropdetect（只为量黑边，不改画面）；
+ *   ③ 只有量到黑边才补第三遍 `crop`（防抖二次裁边）；量不到就直接用②的结果。
+ *
+ * 全部请求都没跑成时返回 `file: undefined`，调用方继续用原文件 —— 修复永远是
+ * 增强项，失败不能连累成片。
+ */
+export async function applyPictureFixes(
+  input: string,
+  output: string,
+  fix: PictureFixOptions | undefined,
+): Promise<PictureFixReport> {
+  const requested = hasPictureFix(fix)
+  const report: PictureFixReport = { ok: true, requested, applied: [], skipped: [], cropped: false }
+  if (!requested) return report
+
+  const want = normalizeFix(fix)
+  const wants: Array<{ item: string; filters: string[]; chain: string }> = []
+  if (want.deflicker) wants.push({ item: 'deflicker', filters: ['deflicker'], chain: 'deflicker' })
+  if (want.denoise !== 'off') {
+    wants.push({
+      item: `denoise:${want.denoise}`,
+      filters: [DENOISE_FILTER[want.denoise]],
+      chain: DENOISE_CHAIN[want.denoise],
+    })
+  }
+  if (want.stabilize) {
+    // 两遍是硬要求：缺了任何一遍都没法防抖，所以两把滤镜一起探测。
+    wants.push({ item: 'stabilize', filters: ['vidstabdetect', 'vidstabtransform'], chain: '' })
+  }
+
+  // ① 运行时探测：缺哪个跳哪个，如实记进 skipped
+  const usable: typeof wants = []
+  for (const w of wants) {
+    const missing: string[] = []
+    for (const f of w.filters) if (!(await hasFilter(f))) missing.push(f)
+    if (missing.length > 0) {
+      report.skipped.push({ item: w.item, reason: `本机 ffmpeg 没有 ${missing.join(' / ')} 滤镜，已跳过该项` })
+    } else {
+      usable.push(w)
+    }
+  }
+  if (usable.length === 0) return report
+
+  const workDir = dirname(output)
+  const stampId = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const trf = join(workDir, `stab-${stampId}.trf`)
+  const temp = join(workDir, `fixpass-${stampId}.mp4`)
+
+  try {
+    // ② 防抖第一遍：detect 必须在 transform 之前，且两遍用同一个 transform 文件
+    let useStab = false
+    if (usable.some(w => w.item === 'stabilize')) {
+      const detect = await ffmpeg([
+        '-i', input,
+        '-vf', `vidstabdetect=shakiness=10:accuracy=15:result=${escapeFilterPath(trf)}`,
+        '-f', 'null', '-',
+      ])
+      if (detect.ok && existsSync(trf)) useStab = true
+      else {
+        report.skipped.push({
+          item: 'stabilize',
+          reason: `防抖第一遍（vidstabdetect）失败：${detect.error || '没有写出 transform 文件'}`,
+        })
+      }
+    }
+
+    // 稳定化放最前（几何变换），去闪烁 / 降噪随后（时间、空间域）
+    const chain: string[] = []
+    if (useStab) chain.push(`vidstabtransform=input=${escapeFilterPath(trf)}`)
+    for (const w of usable) if (w.item !== 'stabilize') chain.push(w.chain)
+    if (chain.length === 0) return report   // 只剩一个失败的防抖：原样交付
+    if (useStab) chain.push('cropdetect=round=2:reset=0')   // ③ 为二次裁边取样（round=2 保证偶数尺寸）
+
+    const target = useStab ? temp : output
+    const run = await ffmpeg([
+      '-i', input, '-vf', chain.join(','),
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'medium', '-crf', '18',
+      '-c:a', 'copy',
+      target,
+    ])
+    if (!run.ok || !existsSync(target) || statSync(target).size === 0) {
+      report.ok = false
+      report.error = run.error || '画面修复编码失败'
+      return report
+    }
+    report.applied = usable.filter(w => w.item !== 'stabilize' || useStab).map(w => w.item)
+
+    // ③ 二次裁边：稳定化会把画面往里推、边缘露黑。量到就裁，量不到就不裁 ——
+    //    宁可不裁也绝不把好画面裁坏。
+    if (useStab) {
+      const crop = lastCrop(run.stderr)
+      const probe = await probeMedia(input)
+      const smaller = crop !== null && probe.ok && (crop.w < probe.width || crop.h < probe.height)
+      if (crop !== null && smaller) {
+        const cropRun = await ffmpeg([
+          '-i', temp,
+          '-vf', `crop=${crop.w}:${crop.h}:${crop.x}:${crop.y}`,
+          '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'medium', '-crf', '18',
+          '-c:a', 'copy', output,
+        ])
+        if (cropRun.ok && existsSync(output) && statSync(output).size > 0) {
+          report.cropped = true
+          report.crop = `${crop.w}:${crop.h}:${crop.x}:${crop.y}`
+        } else {
+          // 裁边这一步失败也不能没有成品：把上一趟的结果原样交出去
+          try { rmSync(output, { force: true }); renameSync(temp, output) } catch { /* ignore */ }
+          report.skipped.push({ item: 'stabilize:crop', reason: `裁边失败（${cropRun.error || '未知原因'}），已保留完整画幅` })
+        }
+      } else {
+        try { rmSync(output, { force: true }); renameSync(temp, output) } catch { /* ignore */ }
+      }
+    }
+
+    report.file = output
+    return report
+  } catch (error) {
+    report.ok = false
+    report.error = error instanceof Error ? error.message : String(error)
+    return report
+  } finally {
+    // transform 文件与中间片都是过程产物，交付目录里只留成品
+    try { rmSync(trf, { force: true }) } catch { /* ignore */ }
+    try { rmSync(temp, { force: true }) } catch { /* ignore */ }
   }
 }

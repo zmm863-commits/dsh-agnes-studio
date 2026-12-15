@@ -9,7 +9,7 @@
 import { React, shellRequire, useState, useEffect, useCallback, useRef, createElement } from './react-shim.ts'
 
 import { injectStyles } from './styles.ts'
-import { generateImage, generateVideo, pollVideoStatus, fetchKeyStatus, fetchModels, generateProjectId, saveProject, listProjects, deleteProject, getCustomModels, addCustomModel, removeCustomModel, IMAGE_MODEL_OPTIONS, VIDEO_MODEL_OPTIONS, TEXT_MODEL_OPTIONS, type KeyStatus, type StudioProject, type CustomModel, type GenHistoryItem, listHistory, pushHistory, toggleHistoryStar, removeHistoryItem, medianDuration, listPromptHistory, pushPromptHistory, togglePromptStar, readSeedMode, writeSeedMode, readLastSeed, writeLastSeed, randomSeed, PLUGIN_VERSION, type PromptHistoryItem, type SeedMode, getImageSizeOptions, listPresets, pushPreset, removePreset, listOpenTimes, pushOpenTime, type StudioPreset } from './studio.ts'
+import { generateImage, generateVideo, pollVideoStatus, fetchKeyStatus, fetchModels, generateProjectId, saveProject, listProjects, deleteProject, getCustomModels, addCustomModel, removeCustomModel, IMAGE_MODEL_OPTIONS, VIDEO_MODEL_OPTIONS, TEXT_MODEL_OPTIONS, type KeyStatus, type StudioProject, type CustomModel, type GenHistoryItem, listHistory, pushHistory, attachHistoryMedia, toggleHistoryStar, removeHistoryItem, medianDuration, listPromptHistory, pushPromptHistory, togglePromptStar, readSeedMode, writeSeedMode, readLastSeed, writeLastSeed, randomSeed, PLUGIN_VERSION, type PromptHistoryItem, type SeedMode, getImageSizeOptions, listPresets, pushPreset, removePreset, listOpenTimes, pushOpenTime, type StudioPreset } from './studio.ts'
 import { queue, type JobRecord, type JobControl, type JobOutcome, type ImageJobParams, type VideoJobParams } from './queue.ts'
 import { parseScript, isSupportedScript } from './import.ts'
 import { PromptExpertPanel } from './prompt-expert-panel.tsx'
@@ -383,7 +383,12 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
   /** 显示给用户的「生成中」：队列在跑，或分镜流程在跑。 */
   const loading = loadingState || jobs.some((j: JobRecord) => j.status === 'running')
   const [progress, setProgress] = useState(0)
-  const [result, setResult] = useState<{ type: 'image' | 'video'; url: string } | null>(null)
+  /**
+   * 当前预览结果。
+   * `fallbackUrl`（T1）：从历史「回看」时 url 指向本地副本，这里留一份厂商 URL ——
+   * 本地副本 404（宿主清了 dataRoot）时 <img onError> 用它兜底，不留破图。
+   */
+  const [result, setResult] = useState<{ type: 'image' | 'video'; url: string; fallbackUrl?: string } | null>(null)
   const [error, setError] = useState('')
   /** 生成历史（localStorage 持久化）。 */
   const [history, setHistory] = useState<GenHistoryItem[]>(() => listHistory())
@@ -674,6 +679,61 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
   }, [prompt, selectedVideoModel, videoMode, videoDuration, videoResolution, videoAspectRatio, firstFrame, lastFrame, refImages, seedFor, selectedScene])
 
   /**
+   * T1：把刚记下的生成历史**异步**落到宿主磁盘（fire-and-forget）。
+   *
+   * 为什么必须落：历史只存厂商 URL，而厂商 URL 24 小时后就过期 —— 第二天打开
+   * 面板，历史条全是一屏破图。宿主侧 `POST /agnes-studio/api/agent/save` 会把图
+   * 拷进 dataRoot 并回一个 `rel/mediaUrl`，展示层改用它就不再受厂商寿命约束。
+   *
+   * 为什么 `void` 而不 await：这是**纯增强**，不是流程的一环。旧宿主没有这个
+   * 接口（404）、磁盘满、断网，任何失败都必须静默 —— 历史照常回落厂商 URL，
+   * 生成流程更不能因为「存副本失败」而变慢或报错。
+   * @param list - pushHistory 返回的新列表。
+   * @param url - 本条的厂商 URL，用来在列表里定位刚写入的那条（同 URL 只此一条）。
+   */
+  const persistHistoryMedia = useCallback((list: GenHistoryItem[], url: string): void => {
+    const item = list.find(h => h.url === url)
+    if (!item || !item.id) return
+    void (async () => {
+      try {
+        const resp = await fetch('/agnes-studio/api/agent/save', {
+          method: 'POST',
+          // 同源凭据：宿主若靠 cookie 鉴权，不带它会直接 401
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          // 字段名与宿主契约逐字一致：url/type/prompt/model/size/ratio/mode/seconds/seed/batchId/durationMs
+          body: JSON.stringify({
+            url: item.url,
+            type: item.type,
+            prompt: item.prompt,
+            model: item.model,
+            size: item.size,
+            ratio: item.ratio,
+            mode: item.mode,
+            seconds: item.seconds,
+            seed: item.seed,
+            batchId: item.batchId,
+            durationMs: item.durationMs,
+          }),
+        })
+        if (!resp.ok) return // 旧宿主 = 404：静默回落
+        const data = await resp.json() as { ok?: boolean; rel?: unknown; mediaUrl?: unknown }
+        const rel = data?.ok === true && typeof data.rel === 'string' ? data.rel : null
+        const mediaUrl = data?.ok === true && typeof data.mediaUrl === 'string' ? data.mediaUrl : null
+        if (rel === null || mediaUrl === null) return // 契约不满足：当它没发生
+        attachHistoryMedia(item.id, rel, mediaUrl)
+        // React 侧同步刷新；用函数式更新，避免覆盖这期间新插入的历史条
+        setHistory((prev: GenHistoryItem[]) => prev.map(h => (h.id === item.id ? { ...h, rel, mediaUrl } : h)))
+      } catch { /* 接口不存在 / 网络错误：静默，历史回落厂商 URL */ }
+    })()
+  }, [])
+
+  /** 一次批量任务的批次 id（单张不出批）：同一串结果靠它重新串起来，本轮只存不展示。 */
+  const newBatchId = useCallback((count: number): string | undefined => (
+    count > 1 ? `bat_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}` : undefined
+  ), [])
+
+  /**
    * 执行一个图片任务（队列执行体）。
    *
    * 批量是**一个任务、内部串行**：宿主对 /images/generations 只有 3 次退避重试，
@@ -729,7 +789,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
           setLastSeed(usedSeed)
           writeLastSeed(usedSeed)
         }
-        setHistory(pushHistory({
+        const pushed = pushHistory({
           type: 'image',
           url: resp.url,
           prompt: params.prompt,
@@ -738,7 +798,12 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
           ratio: params.ratio,
           seed: usedSeed,
           durationMs,
-        }))
+          // 批次 id 只在批量时给：单张没有「一串结果」可串
+          batchId: newBatchId(params.batch),
+        })
+        setHistory(pushed)
+        // T1：异步落盘，不阻塞本次生成（失败静默，历史回落厂商 URL）
+        persistHistoryMedia(pushed, resp.url)
         // 批量时进度表示「第几张」；单张保持 0，交给不确定进度条
         if (total > 1) setProgress(Math.round(((i + 1) / total) * 100))
       }
@@ -773,7 +838,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
     } finally {
       setLoadingText('')
     }
-  }, [applySceneResult])
+  }, [applySceneResult, persistHistoryMedia, newBatchId])
 
   /**
    * 执行一个视频任务（队列执行体）。
@@ -833,7 +898,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
           setProgress(100)
           setResult({ type: 'video', url: status.url })
           setLastDurationMs(durationMs)
-          setHistory(pushHistory({
+          const pushed = pushHistory({
             type: 'video',
             url: status.url,
             prompt: params.prompt,
@@ -844,7 +909,10 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
             seconds: params.seconds,
             seed: usedSeed,
             durationMs,
-          }))
+          })
+          setHistory(pushed)
+          // T1：视频同样落盘（否则厂商任务链接过期后历史里的 🎬 打不开）
+          persistHistoryMedia(pushed, status.url)
           setPromptHistory(pushPromptHistory(params.prompt, { model: params.model, size: params.size, ratio: params.ratio }))
           applySceneResult(params.scene, 'video', status.url)
           return 'done'
@@ -869,7 +937,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
     } finally {
       setLoadingText('')
     }
-  }, [applySceneResult])
+  }, [applySceneResult, persistHistoryMedia])
 
   /** 队列执行器：按任务类型分发到上面两个执行体。 */
   const runJob = useCallback((job: JobRecord, ctl: JobControl): Promise<JobOutcome> => (
@@ -1288,6 +1356,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
     setError('')
 
     const total = project.scenes.filter(s => s.prompt.trim()).length
+    const batchSceneId = newBatchId(total)
     let done = 0
     let failed = 0
 
@@ -1312,7 +1381,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
           setLastSeed(usedSeed)
           writeLastSeed(usedSeed)
         }
-        setHistory(pushHistory({
+        const pushed = pushHistory({
           type: 'image',
           url: resp.url,
           prompt: scene.prompt,
@@ -1321,7 +1390,12 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
           ratio: imageRatio,
           seed: usedSeed,
           durationMs: Date.now() - startedAt,
-        }))
+          // 整轮场景生成共享一个批次 id（本轮只存不展示）
+          batchId: batchSceneId,
+        })
+        setHistory(pushed)
+        // T1：异步落盘，不阻塞场景循环
+        persistHistoryMedia(pushed, resp.url)
 
         const scenes = [...project.scenes]
         scenes[i] = { ...scenes[i], imageUrl: resp.url, status: 'done' }
@@ -1349,7 +1423,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
     setNotice(failed > 0
       ? `批量完成：成功 ${total - failed} 张、失败 ${failed} 张（失败原因已写回各场景）`
       : `批量完成：${total} 张`)
-  }, [project, loading, selectedImageModel, imageSize, imageRatio, seedFor])
+  }, [project, loading, selectedImageModel, imageSize, imageRatio, seedFor, newBatchId, persistHistoryMedia])
 
   // ── Download ───────────────────────────────────────────────────────────
   const handleDownload = useCallback((url: string, filename: string) => {
@@ -1700,7 +1774,10 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
         history,
         onShowHistory: (item) => {
           setBatchResults([])
-          setResult({ type: item.type, url: item.url })
+          // T1：大图优先用本地副本；厂商 URL 留作 fallback，副本挂了还能看原图
+          setResult(item.mediaUrl
+            ? { type: item.type, url: item.mediaUrl, fallbackUrl: item.url }
+            : { type: item.type, url: item.url })
         },
         onToggleParams: () => {
           const next = !paramsOpen
@@ -1783,7 +1860,9 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
         onSelectBatchResult: (index: number) => {
           setSelectedBatchIndex(index)
           const item = batchResults[index]
-          if (item) setResult({ type: image, url: item.url })
+          // 必须是字面量 'image'：裸标识符会在点击批量小样时抛 ReferenceError
+          // （2026-12-15 发现：TS2552 在基线里存在往往被当成“历史噪音”滑过）
+          if (item) setResult({ type: 'image', url: item.url })
         },
         promptHistory,
         onUsePrompt: handleUsePrompt,

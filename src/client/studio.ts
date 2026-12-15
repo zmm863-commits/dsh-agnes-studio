@@ -497,7 +497,9 @@ export function deleteProject(id: string): void {
  * 满意的图，不用回忆任何设置就能回到现场，或只换种子再抽一张。这里照同一思路，
  * 把当时真正下发的参数一起留下。
  *
- * 仍然**只存远程 URL**：参考图是 dataURL，存进来会瞬间撑爆 localStorage 配额。
+ * 仍然**只存远程 URL + 落盘路径**：参考图是 dataURL，存进来会瞬间撑爆 localStorage
+ * 配额（T1 起补上 `rel/mediaUrl`，那只是两个短字符串，且是让历史不随厂商 URL
+ * 24 小时过期的唯一办法）。
  */
 export interface GenHistoryItem {
   id: string
@@ -520,6 +522,58 @@ export interface GenHistoryItem {
   durationMs?: number
   /** 收藏项永远不会被条数上限挤掉。 */
   starred?: boolean
+  /**
+   * T1：宿主落盘后的**相对 dataRoot 路径**（契约字段 rel）。
+   * 有了它才有下面的 mediaUrl；没有它说明落盘没发生（旧宿主 / 失败），照常用 url。
+   */
+  rel?: string
+  /**
+   * T1：本地副本的可访问地址（契约字段 mediaUrl），形如
+   * `/agnes-studio/api/media/agent/<rel>`。展示层优先用它 —— 厂商 URL 24 小时过期，
+   * 第二天打开历史就是一屏破图，本地副本没有这个寿命问题。
+   */
+  mediaUrl?: string
+  /**
+   * T2：参数指纹（见 fpFor）。同指纹的重跑走「更新」而不是再插一条，
+   * 避免「同一组参数抽了 20 次」把历史刷成 20 条一模一样的缩略图。
+   * 旧数据没有这个字段，读取时现场补算（见 pushHistory）。
+   */
+  fp?: string
+  /** T2：这组参数累计跑过几次（首次为 1），>1 时在动作条上显示「已跑 N 次」。 */
+  runs?: number
+  /** 同一次批量出图共享的批次 id；本轮只存不展示，下一组功能要用它把一串结果重新串起来。 */
+  batchId?: string
+}
+
+/**
+ * T2：参数指纹的输入面 —— 只取「决定这次生成结果」的字段。
+ *
+ * 刻意**不含** url / at / durationMs：那些每次都变，掺进去指纹就永远不相等，
+ * 合并规则等于没写。也不含 batchId / starred：批次与收藏属于「这条记录的元数据」，
+ * 不属于「这次生成的参数」。
+ */
+export type FpSource = Pick<GenHistoryItem, 'model' | 'prompt' | 'size' | 'ratio' | 'mode' | 'seconds' | 'seed'>
+
+/**
+ * T2：对参数快照算一个 8 位十六进制指纹（FNV-1a 32 位）。
+ *
+ * 为什么是无依赖哈希：这是浏览器里的展示层去重，不是安全场景 —— 引 crypto.subtle
+ * 要 await（pushHistory 是同步的）、引 npm 包为一个 8 位串不值。FNV-1a 十几行、
+ * 常数时间可预算，碰撞概率对 80 条上限（≈7×10⁻⁷）完全够用。
+ * @param item - 参数快照（旧历史条没有 fp，也可以直接丢进来现场算）。
+ * @returns 8 位十六进制字符串，如 `9f3c1ab2`。
+ */
+export function fpFor(item: FpSource): string {
+  // undefined 与空串归一：JSON 里「没传这个参数」和「传了空值」是同一件事
+  const key = [item.model, item.prompt, item.size, item.ratio, item.mode, item.seconds, item.seed]
+    .map(v => (v == null ? '' : String(v))).join('|')
+  let h = 0x811c9dc5
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i)
+    // Math.imul 做 32 位乘法：JS 的 * 会溢出成双精度，高 32 位就丢了
+    h = Math.imul(h, 0x01000193)
+  }
+  return (h >>> 0).toString(16).padStart(8, '0').slice(0, 8)
 }
 
 const HISTORY_KEY = 'agnes-studio-history'
@@ -560,22 +614,71 @@ function trimHistory(list: GenHistoryItem[]): GenHistoryItem[] {
 }
 
 /**
- * 追加一条生成历史（同一 URL 不重复记），最多保留 HISTORY_MAX 条。
+ * 追加一条生成历史，最多保留 HISTORY_MAX 条。
+ *
+ * 两条去重规则**叠加**（v1.1.9 / T2）：
+ *  1. 先按参数指纹 fp 合并 —— 同一组参数重跑时「更新」原条目（刷新时间、URL、
+ *     耗时，runs + 1），而不是再插一条；否则抽几次卡就把历史刷成一屏重复缩略图；
+ *  2. 再按 URL 去重（1.1.8 起就有，必须保留）—— 同一张图从两条记录合并成一条，
+ *     收藏状态照旧跟着走。
+ *
+ * 合并后的条目会挪到最前（列表语义是「最新在前」）：它刚被这次生成刷新过，
+ * 留在原位会让用户以为「点了生成但历史没动」。
  * @param item - 除 id / 时间戳外的历史字段。
  * @returns 更新后的列表。
  */
 export function pushHistory(item: Omit<GenHistoryItem, 'id' | 'at'>): GenHistoryItem[] {
   const list = listHistory()
   try {
-    // 同一 URL 重记时保留原来的收藏状态：重跑出一模一样的图不该让星标丢失
-    const previous = list.find(h => h.url === item.url)
+    const fp = fpFor(item)
+    // 1.1.8 及更早的数据没有 fp：现场补算一次再比，老条目才能被合并进来
+    const sameFp = list.find(h => (h.fp ?? fpFor(h)) === fp)
+    // URL 规则独立存在：指纹不同但 URL 相同的极少数情况（同图不同参数标注）也要合并
+    const sameUrl = list.find(h => h.url === item.url)
+    const at = Date.now()
+    const merged: GenHistoryItem = sameFp
+      ? {
+          ...sameFp,
+          ...item,
+          fp,
+          at,
+          id: sameFp.id,
+          // 收藏必须保留：星标是对「这张图」的判断，重跑一次就抹掉等于让收藏不可信
+          starred: sameFp.starred === true || sameUrl?.starred === true,
+          runs: (sameFp.runs ?? 1) + 1,
+          // URL 变了就先清掉本地副本地址：旧 rel 指向上一张图，留着会把
+          // 「新参数出的图」显示成旧图（等 panel 的落盘调用写回新的；
+          // 落盘失败则回落到新的厂商 URL，与 1.1.8 行为一致）
+          rel: sameFp.url === item.url ? sameFp.rel : undefined,
+          mediaUrl: sameFp.url === item.url ? sameFp.mediaUrl : undefined,
+        }
+      : { ...item, fp, runs: 1, starred: sameUrl?.starred, id: generateProjectId(), at }
+    // 2. URL 去重：除合并进来的那条外，同 URL 的其它记录一律让位
     const next: GenHistoryItem[] = trimHistory([
-      { ...item, starred: previous?.starred, id: generateProjectId(), at: Date.now() },
-      ...list.filter(h => h.url !== item.url),
+      merged,
+      ...list.filter(h => h.url !== item.url && h.id !== merged.id),
     ])
     localStorage?.setItem(HISTORY_KEY, JSON.stringify(next))
     return next
   } catch { return list }
+}
+
+/**
+ * T1：把宿主落盘返回的本地副本地址写回某条历史（异步落盘的回写端）。
+ *
+ * 为什么重读 localStorage 而不是让调用方传列表：落盘是异步的，从 pushHistory
+ * 到接口返回之间可能又插进了新条目，用调用方手里的旧数组回写会把它们抹掉。
+ * 写失败（配额满 / 隐私模式）就当没写：历史照常用厂商 URL，绝不抛给调用方。
+ * @param id - 历史项 id（pushHistory 返回列表里 url 匹配的那条）。
+ * @param rel - 契约字段：相对 dataRoot 的路径。
+ * @param mediaUrl - 契约字段：`/agnes-studio/api/media/agent/<rel>`。
+ */
+export function attachHistoryMedia(id: string, rel: string, mediaUrl: string): void {
+  const list = listHistory()
+  const idx = list.findIndex(h => h.id === id)
+  if (idx < 0) return
+  list[idx] = { ...list[idx], rel, mediaUrl }
+  try { localStorage?.setItem(HISTORY_KEY, JSON.stringify(list)) } catch { /* ignore */ }
 }
 
 /**
