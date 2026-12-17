@@ -2285,3 +2285,5 @@ export function apply(ctx: Context, config?: Config): void {
     'dsh-agnes-studio: prompt section',
   )
 }
+
+export { analyzeVideo, chooseGridPlan, evenSampleTimes } from './video-analyzer.js'
