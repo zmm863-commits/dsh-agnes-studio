@@ -14,6 +14,7 @@ import { createElement, useState } from './react-shim.ts'
 import { TEXT_MODEL_OPTIONS, medianDuration, type GenHistoryItem, type KeyStatus, type PromptHistoryItem, type SeedMode, type StudioPreset, type StudioProject } from './studio.ts'
 import { DramaPanel } from './drama-panel.tsx'
 import { BatchSelector, ModelSelector, SeedSelector, SizeSelector, VideoModeSelector, type VideoMode } from './selector-sections.tsx'
+import { copyImageViaFileActions } from './file-actions'
 
 /** 生成结果。 */
 export interface GenerationResult {
@@ -585,7 +586,8 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
                   }, '下载'),
                   createElement('button', {
                     className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
-                    onClick: () => { navigator.clipboard?.writeText(result.url) },
+                    title: '复制到剪贴板：有官方文件服务时复制图片（可粘贴为图），否则复制链接文本',
+                    onClick: () => { void copyImageViaFileActions(result.url) },
                   }, '复制链接'),
                   // 视频 →「末帧续接下一段」（T5）：把这一段当新任务的首帧
                   result.type === 'video' ? createElement('button', {

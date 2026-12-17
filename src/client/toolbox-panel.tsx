@@ -5,6 +5,7 @@
 
 import { React, useState, useEffect, useCallback, createElement } from './react-shim.ts'
 import { StudioSplit } from './split-layout.tsx'
+import { copyTextToClipboard } from './file-actions'
 
 // ─── API 调用 ──────────────────────────────────────────────────────────────
 
@@ -377,7 +378,7 @@ function LyricPanel() {
       createElement('button', { className: 'agnes-btn agnes-btn-primary', disabled: busy, onClick: () => { void handleAlign() } }, busy ? '对齐中…' : '对齐'),
       srt !== '' && createElement('button', {
         className: 'agnes-btn agnes-btn-secondary',
-        onClick: () => { void navigator.clipboard?.writeText(srt) },
+        onClick: () => { void copyTextToClipboard(srt) },
       }, '复制 SRT')),
     ],
     children: [

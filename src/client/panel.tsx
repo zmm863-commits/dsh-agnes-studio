@@ -32,6 +32,7 @@ import { VideoparsePanel } from './videoparse-panel.tsx'
 import { WechatPanel } from './wechat-panel.tsx'
 import { VptPanel } from './vpt-panel.tsx'
 import { MediaLibraryPanel } from './media-library-panel.tsx'
+import { downloadViaFileActions, copyTextToClipboard } from './file-actions'
 
 /**
  * Mount a component into a container with React 18's createRoot.
@@ -173,7 +174,7 @@ function pageCrashCard(page: string, error: unknown, onReload: () => void): unkn
             `时间：${new Date().toISOString()}`,
             `UA：${navigator.userAgent}`,
           ]
-          void navigator.clipboard?.writeText(lines.join('\n'))
+          void copyTextToClipboard(lines.join('\n'))
         },
       }, '复制诊断'),
       createElement('button', {
@@ -1112,7 +1113,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
       `错误：${error}`,
       `UA：${navigator.userAgent}`,
     ]
-    void navigator.clipboard?.writeText(lines.join('\n'))
+    void copyTextToClipboard(lines.join('\n'))
     setNotice('诊断信息已复制（不含 Key）')
   }, [tab, selectedImageModel, selectedVideoModel, imageSize, imageRatio, videoResolution, videoAspectRatio, videoDuration, videoMode, seed, seedMode, batch, elapsedMs, error])
 
@@ -1430,14 +1431,9 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
 
   // ── Download ───────────────────────────────────────────────────────────
   const handleDownload = useCallback((url: string, filename: string) => {
-    const a = document.createElement('a')
-    a.href = url
-    a.download = filename
-    a.target = '_blank'
-    a.rel = 'noopener'
-    document.body.appendChild(a)
-    a.click()
-    document.body.removeChild(a)
+    // 优先官方 fileActions（Desktop 走原生下载链路），无服务/失败时 helper 内
+    // 回退到原来的 anchor 下载；保留原有回调签名，调用方不用改。
+    void downloadViaFileActions(url, filename)
   }, [])
 
   // ── Frame upload helper ────────────────────────────────────────────────

@@ -31,6 +31,7 @@ import {
   subscribeMountMode,
   type MountMode,
 } from './panel-chrome.tsx'
+import { setFileActionsContext } from './file-actions'
 
 /** Required services. */
 // sessions / uiConversation 是为了「从面板发起创作任务」：
@@ -155,6 +156,7 @@ function sendIntoSession(ctx: ClientContext, sessionId: string, text: string): v
  * @param ctx - client root context.
  */
 export function apply(ctx: ClientContext): void {
+  setFileActionsContext(ctx)
   // Styles must exist before the entry row is placed (its own class names).
   injectStyles()
 

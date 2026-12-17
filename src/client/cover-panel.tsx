@@ -7,6 +7,7 @@ import { iconSvg } from './icons.ts'
 
 import { injectStyles } from './styles.ts'
 import { generateImage } from './studio.ts'
+import { downloadViaFileActions } from './file-actions'
 
 const API_BASE = '/agnes-studio/api'
 
@@ -230,10 +231,13 @@ export function CoverPanel({ imageModels }: { imageModels: Record<string, string
         covers[0]
           ? createElement('div', { className: 'agcv-main' },
               createElement('img', { src: covers[0].url, alt: '封面', className: 'agcv-cover-img' }),
-              createElement('a', {
+              createElement('button', {
                 className: 'agnes-btn agnes-btn-secondary agnes-btn-sm',
-                href: covers[0].url, target: '_blank', rel: 'noreferrer', download: `${title || '封面'}.png`,
-                style: { textDecoration: 'none', marginTop: '12px' },
+                title: '下载封面图片（走官方文件服务，无服务时回退浏览器下载）',
+                style: { marginTop: '12px' },
+                onClick: () => {
+                  void downloadViaFileActions(covers[0].url, `${title || '封面'}.png`)
+                },
               }, '下载封面'),
             )
           : createElement('div', { className: 'agcv-empty' },

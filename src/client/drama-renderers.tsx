@@ -15,6 +15,20 @@ import {
   REWORK_REASONS, versionsOf, reviewStatusOf, previewVersion, versionMediaUrl,
   reviewCounts, ledgerTotals,
 } from './drama.ts'
+import { downloadViaFileActions } from './file-actions'
+
+/**
+ * 下载链接按钮：外观沿用原 `.agds-link` 文本链接样式（button 重置浏览器默认），
+ * 点击走官方 fileActions.save（无服务/失败时 helper 内回退 anchor 下载）。
+ */
+function downloadLink(url: string, name: string, label: string): unknown {
+  return createElement('button', {
+    type: 'button',
+    className: 'agds-link',
+    style: { background: 'none', border: 'none', padding: 0, font: 'inherit', cursor: 'pointer' },
+    onClick: () => { void downloadViaFileActions(url, name) },
+  }, label)
+}
 
 export const TEXT_MODELS: { value: string; label: string }[] = [
   { value: 'agnes-3.0-flash', label: 'Agnes 3.0 Flash (免费)' },
@@ -1136,10 +1150,10 @@ function renderNormalizeResult(r: NormalizeResult) {
       'div',
       { className: 'agds-links', style: { display: 'flex', gap: '12px', marginTop: '6px', flexWrap: 'wrap' } },
       r.url
-        ? createElement('a', { className: 'agds-link', href: r.url, download: r.file || 'final-normalized.mp4' }, '下载归一化成片')
+        ? downloadLink(r.url, r.file || 'final-normalized.mp4', '下载归一化成片')
         : null,
       r.report_url
-        ? createElement('a', { className: 'agds-link', href: r.report_url, download: 'spec-report.json' }, '下载 spec-report.json')
+        ? downloadLink(r.report_url, 'spec-report.json', '下载 spec-report.json')
         : null,
     ),
   );
@@ -1281,7 +1295,7 @@ export function renderDeliverySection(opts: {
                 'div',
                 { className: 'agds-cover-meta', style: { display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)' } },
                 createElement('span', null, c.name),
-                createElement('a', { className: 'agds-link', href: c.url, download: c.name }, '下载'),
+                downloadLink(c.url, c.name, '下载'),
               ),
               createElement(
                 'div',
@@ -1304,7 +1318,7 @@ export function renderDeliverySection(opts: {
               null,
               `发布文案（${d.copy.source === 'model' ? '文本模型' : '模板降级'}）`,
             ),
-            createElement('a', { className: 'agds-link', href: d.copy.url, download: d.copy.file }, '下载 publish-copy.txt'),
+            downloadLink(d.copy.url, d.copy.file, '下载 publish-copy.txt'),
           ),
           createElement(
             'div',
@@ -1538,12 +1552,16 @@ export function renderFinalCut(
             'div',
             { style: { display: 'flex', gap: '8px', alignItems: 'center', marginTop: '8px' } },
             createElement(
-              'a',
+              'button',
               {
                 className: 'agnes-btn agnes-btn-sm',
-                href: opts.finalCut.url,
-                download: `短剧成片-${task.drama_id}.mp4`,
                 style: { textDecoration: 'none' },
+                title: '下载短剧成片（走官方文件服务，无服务时回退浏览器下载）',
+                onClick: () => {
+                  // 闭包里 TS 不再保留 opts.finalCut 的非空收窄，再判一次空
+                  const finalUrl = opts.finalCut?.url
+                  if (finalUrl) void downloadViaFileActions(finalUrl, `短剧成片-${task.drama_id}.mp4`)
+                },
               },
               '下载成片',
             ),
@@ -1638,4 +1656,3 @@ export function renderCompletedView(task: DramaTask) {
 }
 
 // ─── Main Component ───────────────────────────────────────────────────────
-

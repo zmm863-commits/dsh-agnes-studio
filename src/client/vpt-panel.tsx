@@ -6,6 +6,7 @@
  */
 import { iconSvg } from './icons.ts'
 import { createElement, useEffect, useRef, useState } from './react-shim.ts'
+import { copyTextToClipboard } from './file-actions'
 
 const TARGETS: Array<{ id: string; label: string }> = [
   { id: 'general', label: '通用' },
@@ -102,12 +103,9 @@ export function VptPanel(props: VptPanelProps): unknown {
 
   const copy = async () => {
     if (!result) return
-    try {
-      await navigator.clipboard.writeText(result)
-      setCopied(true)
-    } catch {
-      setError('复制失败，请手动选中')
-    }
+    const ok = await copyTextToClipboard(result)
+    if (ok) setCopied(true)
+    else setError('复制失败，请手动选中')
   }
 
   const seg = (id: 'image' | 'video', label: string) => createElement('button', {
