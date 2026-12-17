@@ -7,6 +7,7 @@
  */
 
 import { useState, useEffect, useCallback, useRef, createElement } from './react-shim.ts'
+import { t } from './i18n.ts'
 
 import { injectStyles } from './styles.ts'
 import { generateImage, generateVideo, pollVideoStatus } from './studio.ts'
@@ -40,7 +41,7 @@ async function continueText(prompt: string, model: string): Promise<string> {
   const data = await resp.json().catch(() => ({}))
   if (data?.error) throw new Error(data.error)
   const out = data?.choices?.[0]?.message?.content
-  if (!out) throw new Error('文本模型未返回内容')
+  if (!out) throw new Error(t('文本模型未返回内容'))
   return String(out)
 }
 
@@ -236,7 +237,7 @@ export function CanvasPanel(props: Props) {
       const restored = JSON.parse(snap) as CanvasDoc
       docRef.current = restored
       setDoc(restored)
-      flash('已撤销')
+      flash(t('已撤销'))
     } catch { /* 快照损坏：当作没撤销，绝不把画布写成 undefined */ }
   }, [flash])
 
@@ -250,7 +251,7 @@ export function CanvasPanel(props: Props) {
       const restored = JSON.parse(snap) as CanvasDoc
       docRef.current = restored
       setDoc(restored)
-      flash('已重做')
+      flash(t('已重做'))
     } catch { /* 同上 */ }
   }, [flash])
 
@@ -391,13 +392,13 @@ export function CanvasPanel(props: Props) {
     if (!from || from === target.id) return
     const edges = docRef.current.edges
     if (edges.some(x => x.from === from && x.to === target.id)) {
-      flash('这两个节点已经连过了')
+      flash(t('这两个节点已经连过了'))
       return
     }
     // 1.2.0 · T3：环路校验。只挡自连与重复边是不够的 —— A→B 之后再连 B→A
     // 同样成环，而这条边看起来毫无问题（wouldCreateCycle 里有判定说明）。
     if (wouldCreateCycle(edges, from, target.id)) {
-      flash('已阻止成环：目标已经能绕回起点（A→B→A）')
+      flash(t('已阻止成环：目标已经能绕回起点（A→B→A）'))
       return
     }
     commit((cur: CanvasDoc) => ({
@@ -434,7 +435,7 @@ export function CanvasPanel(props: Props) {
   const generate = useCallback(async (node: CanvasNode) => {
     if (busy) return
     const prompt = (node.text || '').trim()
-    if (!prompt) { setError('请先填写提示词'); return }
+    if (!prompt) { setError(t('请先填写提示词')); return }
     setBusy(true); setError('')
     patchNode(node.id, { status: 'running', error: undefined })
 
@@ -459,7 +460,7 @@ export function CanvasPanel(props: Props) {
         if (refs.length) req.images = refs
         const { videoId, taskId } = await generateVideo(req)
         const key = videoId || taskId
-        if (!key) throw new Error('视频接口未返回任务 ID')
+        if (!key) throw new Error(t('视频接口未返回任务 ID'))
         // 轮询到完成（最长 15 分钟）
         const deadline = Date.now() + 15 * 60_000
         let url = ''
@@ -467,14 +468,14 @@ export function CanvasPanel(props: Props) {
           await new Promise(r => setTimeout(r, 8000))
           const st = await pollVideoStatus(key)
           if (st.status === 'completed' && st.url) { url = st.url; break }
-          if (st.status === 'failed') throw new Error(st.error || '视频生成失败')
+          if (st.status === 'failed') throw new Error(st.error || t('视频生成失败'))
         }
-        if (!url) throw new Error('视频生成超时')
+        if (!url) throw new Error(t('视频生成超时'))
         patchNode(node.id, { status: 'done', url, prompt })
       }
     } catch (e: any) {
-      patchNode(node.id, { status: 'error', error: e?.message || '生成失败' })
-      setError(e?.message || '生成失败')
+      patchNode(node.id, { status: 'error', error: e?.message || t('生成失败') })
+      setError(e?.message || t('生成失败'))
     } finally {
       setBusy(false)
     }
@@ -502,9 +503,9 @@ export function CanvasPanel(props: Props) {
       // 会回退，不该拖住 UI。临时 URL 留 60s 再回收，保证异步下载已完成读取。
       void downloadViaFileActions(url, `泡泡猫画布-${stamp}.json`, 'application/json')
       setTimeout(() => { try { URL.revokeObjectURL(url) } catch { /* ignore */ } }, 60_000)
-      flash('已导出画布文件')
+      flash(t('已导出画布文件'))
     } catch (e: any) {
-      flash(`导出失败：${e?.message || '未知错误'}`)
+      flash(t('导出失败：{0}', [e?.message || t('未知错误')]))
     }
   }, [flash])
 
@@ -545,9 +546,9 @@ export function CanvasPanel(props: Props) {
       setSelected('')
       setLinkFrom('')
       setError('')
-      flash(parsed.legacy === true ? '已导入旧版画布文件（格式已自动兼容）' : '已导入画布')
+      flash(parsed.legacy === true ? t('已导入旧版画布文件（格式已自动兼容）') : t('已导入画布'))
     } catch (err: any) {
-      flash(`读取画布文件失败：${err?.message || '无法读取文件'}`)
+      flash(t('读取画布文件失败：{0}', [err?.message || t('无法读取文件')]))
     }
   }, [commit, flash])
 
@@ -596,29 +597,29 @@ export function CanvasPanel(props: Props) {
     if (node.kind === 'text') {
       if (!text.trim()) return []
       return [
-        actionBtn('生成配图', '用这段文字生成一张图（会产生一次图片费用）',
-          () => askCost('生成配图', () => { props.onTextToImage?.(text) }), true),
-        actionBtn('写到提示词页', '把这段文字写进生图页的提示词框（不产生费用）',
+        actionBtn(t('生成配图'), t('用这段文字生成一张图（会产生一次图片费用）'),
+          () => askCost(t('生成配图'), () => { props.onTextToImage?.(text) }), true),
+        actionBtn(t('写到提示词页'), t('把这段文字写进生图页的提示词框（不产生费用）'),
           () => { props.onWritePrompt?.(text, 'image') }),
       ]
     }
     if (!node.url) return []
     if (node.kind === 'image') {
       return [
-        actionBtn('图生视频', '用这张图生成一段视频（会产生一次视频费用）',
-          () => askCost('图生视频', () => { props.onImageToVideo?.(node.url as string, text) }), true),
-        actionBtn('放大', '在画布里放大查看这张图（不产生费用）',
+        actionBtn(t('图生视频'), t('用这张图生成一段视频（会产生一次视频费用）'),
+          () => askCost(t('图生视频'), () => { props.onImageToVideo?.(node.url as string, text) }), true),
+        actionBtn(t('放大'), t('在画布里放大查看这张图（不产生费用）'),
           () => { setZoomUrl(node.url as string) }),
-        actionBtn('作为参考图新建生图', '切到生图页并把这张图放进参考图（不产生费用）',
+        actionBtn(t('作为参考图新建生图'), t('切到生图页并把这张图放进参考图（不产生费用）'),
           () => { props.onImageToEdit?.(node.url as string, text) }),
-        actionBtn('写到提示词页', '把节点正文写进生图页的提示词框（不产生费用）',
+        actionBtn(t('写到提示词页'), t('把节点正文写进生图页的提示词框（不产生费用）'),
           () => { props.onWritePrompt?.(text, 'image') }),
       ]
     }
     return [
-      actionBtn('抽帧再编辑', '把这一段设为首帧，切到生视频页继续编辑（真·抽帧需宿主 ffmpeg 配合）',
+      actionBtn(t('抽帧再编辑'), t('把这一段设为首帧，切到生视频页继续编辑（真·抽帧需宿主 ffmpeg 配合）'),
         () => { props.onVideoContinue?.(node.url as string, text) }, true),
-      actionBtn('写到提示词页', '把节点正文写进生视频页的提示词框（不产生费用）',
+      actionBtn(t('写到提示词页'), t('把节点正文写进生视频页的提示词框（不产生费用）'),
         () => { props.onWritePrompt?.(text, 'video') }),
     ]
   }
@@ -650,10 +651,10 @@ export function CanvasPanel(props: Props) {
           className: 'agc-node-title',
           value: node.title,
           onChange: (e: any) => patchNode(node.id, { title: e.target.value }),
-          placeholder: meta.name,
+          placeholder: t(meta.name),
         }),
         createElement('button', {
-          className: 'agc-node-x', title: '删除节点',
+          className: 'agc-node-x', title: t('删除节点'),
           onClick: (e: any) => { e.stopPropagation(); removeNode(node.id) },
         }, '✕'),
       ),
@@ -664,7 +665,7 @@ export function CanvasPanel(props: Props) {
           ? createElement('textarea', {
               className: 'agc-node-text',
               value: node.text,
-              placeholder: meta.hint,
+              placeholder: t(meta.hint),
               onChange: (e: any) => patchNode(node.id, { text: e.target.value }),
               onMouseDown: (e: any) => e.stopPropagation(),
             })
@@ -675,13 +676,13 @@ export function CanvasPanel(props: Props) {
                     : createElement('video', { src: node.url, controls: true, className: 'agc-media' }))
                 : createElement('div', { className: 'agc-node-empty' },
                     node.status === 'running'
-                      ? createElement('span', null, '生成中…')
-                      : createElement('span', null, meta.hint)),
+                      ? createElement('span', null, t('生成中…'))
+                      : createElement('span', null, t(meta.hint))),
               node.kind !== 'text'
                 ? createElement('textarea', {
                     className: 'agc-node-prompt',
                     value: node.text,
-                    placeholder: '提示词…',
+                    placeholder: t('提示词…'),
                     onChange: (e: any) => patchNode(node.id, { text: e.target.value }),
                     onMouseDown: (e: any) => e.stopPropagation(),
                   })
@@ -698,18 +699,18 @@ export function CanvasPanel(props: Props) {
           className: 'agnes-btn agnes-btn-primary agnes-btn-sm',
           disabled: busy || node.status === 'running',
           onClick: (e: any) => { e.stopPropagation(); generate(node) },
-        }, node.status === 'running' ? '生成中…' : (node.kind === 'text' ? 'AI 续写' : (node.kind === 'image' ? '生成图' : '生成视频'))),
+        }, node.status === 'running' ? t('生成中…') : (node.kind === 'text' ? t('AI 续写') : (node.kind === 'image' ? t('生成图') : t('生成视频')))),
       ),
 
       // 输入端口（左）
       createElement('div', {
-        className: 'agc-port agc-port-in', title: '输入：连线过来的图片会作为参考',
+        className: 'agc-port agc-port-in', title: t('输入：连线过来的图片会作为参考'),
         'data-port': 'in',
         onMouseUp: (e: any) => finishLink(e, node),
       }),
       // 输出端口（右）
       createElement('div', {
-        className: 'agc-port agc-port-out', title: '输出：拖到别的节点输入口连线',
+        className: 'agc-port agc-port-out', title: t('输出：拖到别的节点输入口连线'),
         'data-port': 'out',
         onMouseDown: (e: any) => startLink(e, node),
       }),
@@ -741,50 +742,50 @@ export function CanvasPanel(props: Props) {
     // 工具栏
     createElement('div', { className: 'agc-toolbar' },
       createElement('div', { className: 'agc-tools-left' },
-        createElement('button', { className: 'agnes-btn agnes-btn-secondary agnes-btn-sm', onClick: () => addNode('text') }, '＋ 文本'),
-        createElement('button', { className: 'agnes-btn agnes-btn-secondary agnes-btn-sm', onClick: () => addNode('image') }, '＋ 图片'),
-        createElement('button', { className: 'agnes-btn agnes-btn-secondary agnes-btn-sm', onClick: () => addNode('video') }, '＋ 视频'),
+        createElement('button', { className: 'agnes-btn agnes-btn-secondary agnes-btn-sm', onClick: () => addNode('text') }, t('＋ 文本')),
+        createElement('button', { className: 'agnes-btn agnes-btn-secondary agnes-btn-sm', onClick: () => addNode('image') }, t('＋ 图片')),
+        createElement('button', { className: 'agnes-btn agnes-btn-secondary agnes-btn-sm', onClick: () => addNode('video') }, t('＋ 视频')),
         createElement('span', { className: 'agc-sep' }),
         createElement('button', { className: 'agnes-btn agnes-btn-ghost agnes-btn-sm', onClick: () => zoomBy(1 / 1.15) }, '－'),
         createElement('span', { className: 'agc-zoom' }, `${Math.round(viewport.scale * 100)}%`),
         createElement('button', { className: 'agnes-btn agnes-btn-ghost agnes-btn-sm', onClick: () => zoomBy(1.15) }, '＋'),
-        createElement('button', { className: 'agnes-btn agnes-btn-ghost agnes-btn-sm', onClick: resetView }, '重置视图'),
+        createElement('button', { className: 'agnes-btn agnes-btn-ghost agnes-btn-sm', onClick: resetView }, t('重置视图')),
         createElement('span', { className: 'agc-sep' }),
         // 撤销/重做常驻在工具栏：快捷键藏在提示里没人发现得了
         createElement('button', {
           className: 'agnes-btn agnes-btn-secondary agnes-btn-sm',
-          title: '撤销上一步（Ctrl/Cmd+Z）',
+          title: t('撤销上一步（Ctrl/Cmd+Z）'),
           onClick: undo,
-        }, '↶ 撤销'),
+        }, t('↶ 撤销')),
         createElement('button', {
           className: 'agnes-btn agnes-btn-secondary agnes-btn-sm',
-          title: '重做（Ctrl/Cmd+Shift+Z 或 Ctrl+Y）',
+          title: t('重做（Ctrl/Cmd+Shift+Z 或 Ctrl+Y）'),
           onClick: redo,
-        }, '↷ 重做'),
+        }, t('↷ 重做')),
         createElement('span', { className: 'agc-sep' }),
         // 导出 / 导入整份画布（带类型与版本信封的 .json）
         createElement('button', {
           className: 'agnes-btn agnes-btn-secondary agnes-btn-sm',
-          title: '导出当前画布为 .json 文件（带类型与版本，可换机 / 备份）',
+          title: t('导出当前画布为 .json 文件（带类型与版本，可换机 / 备份）'),
           'data-agc-action': 'export',
           onClick: handleExport,
-        }, '导出'),
+        }, t('导出')),
         createElement('button', {
           className: 'agnes-btn agnes-btn-secondary agnes-btn-sm',
-          title: '从 .json 文件导入画布（导入前的画布可用 Ctrl+Z 找回）',
+          title: t('从 .json 文件导入画布（导入前的画布可用 Ctrl+Z 找回）'),
           'data-agc-action': 'import',
           onClick: triggerImport,
-        }, '导入'),
+        }, t('导入')),
         createElement('span', { className: 'agc-sep' }),
-        createElement('button', { className: 'agnes-btn agnes-btn-ghost agnes-btn-sm', onClick: resetDoc }, '清空画布'),
+        createElement('button', { className: 'agnes-btn agnes-btn-ghost agnes-btn-sm', onClick: resetDoc }, t('清空画布')),
       ),
       createElement('div', { className: 'agc-tips' },
         // flashMsg（连线被拦 / 已撤销）优先于常驻说明：它是「刚刚发生了什么」
         flashMsg
           ? flashMsg
           : linkFrom
-            ? '连线中：点目标节点的左侧圆点完成连接'
-            : '拖空白平移 · 滚轮缩放 · 右圆点拖到左圆点连线 · Ctrl+Z 撤销 · 点连线删除'),
+            ? t('连线中：点目标节点的左侧圆点完成连接')
+            : t('拖空白平移 · 滚轮缩放 · 右圆点拖到左圆点连线 · Ctrl+Z 撤销 · 点连线删除')),
     ),
 
     error ? createElement('div', { className: 'agnes-error', style: { margin: '0 14px' } }, error) : null,
@@ -811,20 +812,20 @@ export function CanvasPanel(props: Props) {
 
     // 状态栏
     createElement('div', { className: 'agc-status' },
-      `${nodes.length} 个节点 · ${edges.length} 条连线`,
-      sel ? ` · 选中：${KIND_META[sel.kind].icon} ${sel.title || KIND_META[sel.kind].name}` : '',
-      ' · 已自动保存',
+      t('{0} 个节点 · {1} 条连线', [nodes.length, edges.length]),
+      sel ? t(' · 选中：{0} {1}', [KIND_META[sel.kind].icon, sel.title || t(KIND_META[sel.kind].name)]) : '',
+      t(' · 已自动保存'),
     ),
 
     // ── 选中节点的操作条（T4）：底部浮出，按类型给「下一步」 ──
     sel ? createElement('div', { className: 'agc-actions' },
       createElement('span', { className: 'agc-actions-title' },
-        `${KIND_META[sel.kind].icon} ${sel.title || KIND_META[sel.kind].name}`),
+        `${KIND_META[sel.kind].icon} ${sel.title || t(KIND_META[sel.kind].name)}`),
       ...actionButtons(sel),
       createElement('button', {
         className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
         onClick: () => { setSelected('') },
-      }, '完成'),
+      }, t('完成')),
     ) : null,
 
     // ── 费用轻确认（首次触发才弹，可勾「本会话不再问」）──
@@ -833,26 +834,26 @@ export function CanvasPanel(props: Props) {
       onClick: () => { setPendingCost(null) },
     },
       createElement('div', { className: 'agc-confirm', onClick: (e: any) => { e.stopPropagation() } },
-        createElement('div', { className: 'agc-confirm-title' }, '这一步会产生一次生成费用'),
+        createElement('div', { className: 'agc-confirm-title' }, t('这一步会产生一次生成费用')),
         createElement('div', { className: 'agc-confirm-msg' },
-          `「${pendingCost.label}」会立刻提交一个生成任务并开始计费；提交后可以在 dock 的 ⚡ 队列里取消。`),
+          t('「{0}」会立刻提交一个生成任务并开始计费；提交后可以在 dock 的 ⚡ 队列里取消。', [pendingCost.label])),
         createElement('label', { className: 'agc-confirm-check' },
           createElement('input', {
             type: 'checkbox',
             checked: noAskAgain,
             onChange: (e: any) => { setNoAskAgain(e.target.checked) },
           }),
-          ' 本会话不再问',
+          ' ' + t('本会话不再问'),
         ),
         createElement('div', { className: 'agc-confirm-actions' },
           createElement('button', {
             className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
             onClick: () => { setPendingCost(null) },
-          }, '取消'),
+          }, t('取消')),
           createElement('button', {
             className: 'agnes-btn agnes-btn-sm agnes-btn-primary',
             onClick: confirmCost,
-          }, '继续执行'),
+          }, t('继续执行')),
         ),
       ),
     ) : null,
@@ -862,8 +863,8 @@ export function CanvasPanel(props: Props) {
       className: 'agc-zoom-mask',
       onClick: () => { setZoomUrl('') },
     },
-      createElement('img', { src: zoomUrl, alt: '放大查看' }),
-      createElement('div', { className: 'agc-zoom-hint' }, '点击任意处关闭'),
+      createElement('img', { src: zoomUrl, alt: t('放大查看') }),
+      createElement('div', { className: 'agc-zoom-hint' }, t('点击任意处关闭')),
     ) : null,
 
     // ── 隐藏的导入文件选择框（由工具栏「导入」按钮触发）──

@@ -17,6 +17,7 @@
  * 样式见 `styles/34-media-library.ts`（需 lead 在 styles.ts 注册，见交付说明）。
  */
 import { createElement, useEffect, useRef, useState } from './react-shim.ts'
+import { t } from './i18n.ts'
 import { injectStyles } from './styles.ts'
 import { copyTextToClipboard } from './file-actions'
 
@@ -126,7 +127,7 @@ async function loadIndex(source: string, q: string): Promise<LoadOutcome> {
     // 宿主的「扫描失败」按契约返回 { ok: true, items: [] } —— 那是空态不是错误；
     // ok 不为 true 或 items 不是数组才是响应不合规。
     if (data === null || data.ok !== true || !Array.isArray(data.items)) {
-      return { state: 'failed', detail: '响应不符合索引契约' }
+      return { state: 'failed', detail: t('响应不符合索引契约') }
     }
     return { state: 'ok', items: (data.items as unknown[]).filter(isMediaLibraryItem) }
   } catch (e) {
@@ -235,7 +236,7 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
         })
         setStatus('ready')
       } else if (outcome.state === 'unsupported') {
-        setFailDetail('当前宿主还没有产物索引接口（升级/重启 DSH 后可用）')
+        setFailDetail(t('当前宿主还没有产物索引接口（升级/重启 DSH 后可用）'))
         setStatus('error')
       } else {
         setFailDetail(outcome.detail)
@@ -259,16 +260,16 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
 
   /** 插入参考图（幂等：已在里面的不再重复插）。 */
   const insertRef = (item: MediaLibraryItem): void => {
-    if (refImages.includes(item.url)) { flash('这张已经在参考图里了'); return }
+    if (refImages.includes(item.url)) { flash(t('这张已经在参考图里了')); return }
     onInsertRefImages([item.url])
-    flash(`已加入参考图（共 ${refImages.length + 1} 张）`)
+    flash(t('已加入参考图（共 {0} 张）', [refImages.length + 1]))
   }
 
   /** 复制 rel：粘给 Agent / 写脚本时用得上，比截图可靠。 */
   const copyRel = (item: MediaLibraryItem): void => {
     // 走统一 helper（内部判空剪贴板并捕获异常），失败不谎报成功
     void copyTextToClipboard(item.rel)
-      .then((ok) => { flash(ok ? '已复制 rel 路径' : '复制失败（当前环境不支持剪贴板或浏览器限制）') })
+      .then((ok) => { flash(ok ? t('已复制 rel 路径') : t('复制失败（当前环境不支持剪贴板或浏览器限制）')) })
   }
 
   /** 缩略图加载失败：藏掉这一项而不是显示破图。 */
@@ -287,7 +288,7 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
    */
   const runQualityScore = async (): Promise<void> => {
     if (qualityBusy) return
-    if (scoreTargets.length === 0) { flash('当前没有可评分的图片'); return }
+    if (scoreTargets.length === 0) { flash(t('当前没有可评分的图片')); return }
     setQualityBusy(true)
     setQualityError('')
     setQualityMap({})
@@ -305,7 +306,7 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
         top?: Array<Record<string, unknown>>
       } | null
       if (!resp.ok || data === null || data.ok !== true) {
-        setQualityError(data?.error || `质量评分失败（HTTP ${resp.status}）`)
+        setQualityError(data?.error || t('质量评分失败（HTTP {0}）', [resp.status]))
         return
       }
       const results = Array.isArray(data.results) ? data.results : []
@@ -330,8 +331,8 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
       }
       setQualityMap(next)
       flash(bestItem !== undefined
-        ? `已评分 ${results.length} 张，最佳：${baseName(bestItem.rel)}`
-        : '已完成质量评分（没有可用候选图）')
+        ? t('已评分 {0} 张，最佳：{1}', [results.length, baseName(bestItem.rel)])
+        : t('已完成质量评分（没有可用候选图）'))
     } catch (e) {
       setQualityError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -360,7 +361,7 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
       if (!resp.ok || data === null || data.ok !== true) {
         const err = data !== null && typeof data.error === 'string' && data.error !== ''
           ? data.error
-          : `美学评分失败（HTTP ${resp.status}）`
+          : t('美学评分失败（HTTP {0}）', [resp.status])
         setVisionMap((prev: Record<string, VisionEntry>) => ({ ...prev, [item.rel]: { error: err } }))
         return
       }
@@ -396,11 +397,11 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
   const toggleReference = (item: MediaLibraryItem): void => {
     if (referenceUrl === item.url) {
       setReferenceUrl('')
-      flash('已取消参考图')
+      flash(t('已取消参考图'))
       return
     }
     setReferenceUrl(item.url)
-    flash(`已设为参考图：${baseName(item.rel)}`)
+    flash(t('已设为参考图：{0}', [baseName(item.rel)]))
   }
 
   /** 一张产物卡片。 */
@@ -415,9 +416,9 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
     return createElement('div', { key: item.rel, className: 'agnes-lib-card' },
       createElement('button', {
         className: 'agnes-lib-thumb',
-        title: `${tip}\n点击打开大图`,
+        title: `${tip}\n${t('点击打开大图')}`,
         onClick: () => { setZoom(item); setZoomBroken(false) },
-        'aria-label': `打开 ${baseName(item.rel)}`,
+        'aria-label': t('打开 {0}', [baseName(item.rel)]),
       },
         // 只有 image 才用 <img>：video 与 other（task.json / 字幕 / 发布文案）塞进
         // <img> 会必然 onError，于是被 markBroken 藏掉 —— 2026-12-15 真机实测
@@ -444,8 +445,8 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
             ? createElement('span', {
                 className: 'agnes-lib-quality',
                 title: q.error
-                  ? `评分失败：${q.error}`
-                  : `质量分 ${q.score}（${GRADE_LABEL[q.grade] || q.grade || '未分级'}）${q.valid ? '' : '：纯色/无效画面，不参与挑图'}`,
+                  ? t('评分失败：{0}', [q.error])
+                  : t('质量分 {0}（{1}）{2}', [q.score, t(GRADE_LABEL[q.grade] || q.grade || '未分级'), q.valid ? '' : t('：纯色/无效画面，不参与挑图')]),
                 style: {
                   padding: '0 6px', borderRadius: '8px',
                   border: '1px solid var(--ag-line, rgba(255,255,255,0.15))',
@@ -453,8 +454,8 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
                   fontWeight: q.best ? 600 : undefined,
                 },
               }, q.ok
-                ? `${q.score.toFixed(1)} 分 · ${GRADE_LABEL[q.grade] || q.grade || '未分级'}${q.best ? ' · 最佳' : ''}${q.valid ? '' : ' · 无效'}`
-                : `评分失败：${q.error || '未知原因'}`)
+                ? t('{0} 分 · {1}{2}{3}', [q.score.toFixed(1), t(GRADE_LABEL[q.grade] || q.grade || '未分级'), q.best ? t(' · 最佳') : '', q.valid ? '' : t(' · 无效')])
+                : t('评分失败：{0}', [q.error || t('未知原因')]))
             : null,
           v !== undefined
             ? (v.error
@@ -462,16 +463,16 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
                     className: 'agnes-lib-vision-badge',
                     title: v.error,
                     style: { padding: '0 6px', borderRadius: '8px', border: '1px solid rgba(255,107,107,0.4)', color: '#ff6b6b' },
-                  }, '美学分失败')
+                  }, t('美学分失败'))
                 : createElement('span', {
                     className: 'agnes-lib-vision-badge',
-                    title: [v.notes, ...(v.warnings || [])].filter(Boolean).join('\n') || '视觉模型美学评审',
+                    title: [v.notes, ...(v.warnings || [])].filter(Boolean).join('\n') || t('视觉模型美学评审'),
                     style: { padding: '0 6px', borderRadius: '8px', border: '1px solid var(--ag-line, rgba(255,255,255,0.15))', color: 'var(--ag-text-2, #c3cbe0)' },
                   },
-                  `美学 ${v.aesthetic ?? '—'}` +
+                  t('美学 {0}', [v.aesthetic ?? '—']) +
                   (v.referenceUsed
-                    ? ` · 人脸一致性：${FACE_LABEL[v.samePerson || 'unknown'] || '不确定'}${typeof v.consistency === 'number' ? `（${v.consistency}）` : ''}`
-                    : ' · 未设参考图（人脸一致性 unknown）')))
+                    ? t(' · 人脸一致性：{0}{1}', [t(FACE_LABEL[v.samePerson || 'unknown'] || '不确定'), typeof v.consistency === 'number' ? t('（{0}）', [v.consistency]) : ''])
+                    : t(' · 未设参考图（人脸一致性 unknown）'))))
             : null,
         )
         : null,
@@ -479,19 +480,19 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
         createElement('button', {
           className: 'agnes-lib-act',
           disabled: inRef,
-          title: inRef ? '已经在参考图里' : '把这张图加进生图页的参考图',
+          title: inRef ? t('已经在参考图里') : t('把这张图加进生图页的参考图'),
           onClick: () => { insertRef(item) },
-        }, inRef ? '已在参考' : '参考'),
+        }, inRef ? t('已在参考') : t('参考')),
         createElement('button', {
           className: 'agnes-lib-act',
-          title: '复制相对路径 rel（不要用它拼 URL）',
+          title: t('复制相对路径 rel（不要用它拼 URL）'),
           onClick: () => { copyRel(item) },
-        }, '复制'),
+        }, t('复制')),
         createElement('button', {
           className: 'agnes-lib-act',
-          title: '放大查看',
+          title: t('放大查看'),
           onClick: () => { setZoom(item); setZoomBroken(false) },
-        }, '大图'),
+        }, t('大图')),
       ),
       // ── 1.3.0 美学分 / 参考图（只给图片类条目）──
       isImg
@@ -499,14 +500,14 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
             createElement('button', {
               className: 'agnes-lib-act',
               disabled: visionBusyRel !== '',
-              title: '调用视觉模型评估美学分（会产生一次模型调用费用）',
+              title: t('调用视觉模型评估美学分（会产生一次模型调用费用）'),
               onClick: () => { void runVisionScore(item) },
-            }, visionBusyRel === item.rel ? '评分中…' : (v !== undefined ? '重评美学' : '美学分')),
+            }, visionBusyRel === item.rel ? t('评分中…') : (v !== undefined ? t('重评美学') : t('美学分'))),
             createElement('button', {
               className: 'agnes-lib-act',
-              title: isRefImage ? '取消参考图' : '设为参考图：之后点「美学分」时一起判断人脸一致性',
+              title: isRefImage ? t('取消参考图') : t('设为参考图：之后点「美学分」时一起判断人脸一致性'),
               onClick: () => { toggleReference(item) },
-            }, isRefImage ? '取消参考' : '设为参考'),
+            }, isRefImage ? t('取消参考') : t('设为参考')),
           )
         : null,
     )
@@ -517,40 +518,40 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
     if (status === 'loading') {
       return createElement('div', { className: 'agnes-lib-state' },
         createElement('span', { className: 'agnes-lib-spin' }, ''),
-        '正在读取产物索引…')
+        t('正在读取产物索引…'))
     }
     if (status === 'error') {
       // 失败必须给出可执行的下一步：一句「读取产物失败」之外还要有重试
       return createElement('div', { className: 'agnes-lib-state agnes-lib-state-error' },
-        createElement('div', { className: 'agnes-lib-state-title' }, '读取产物失败'),
+        createElement('div', { className: 'agnes-lib-state-title' }, t('读取产物失败')),
         createElement('div', { className: 'agnes-lib-state-detail' }, failDetail),
         createElement('button', {
           className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
           onClick: reload,
-        }, '重试'))
+        }, t('重试')))
     }
     if (items.length === 0) {
       // 空 ≠ 失败：宿主扫描失败按契约返回空数组，这里给一句人话 + 刷新出口
       return createElement('div', { className: 'agnes-lib-state' },
-        createElement('div', { className: 'agnes-lib-state-title' }, '暂无产物'),
+        createElement('div', { className: 'agnes-lib-state-title' }, t('暂无产物')),
         createElement('div', { className: 'agnes-lib-state-detail' },
           appliedQuery || source !== 'all'
-            ? '当前筛选下没有匹配的文件，换个来源或关键词试试'
-            : '生成过的图片 / 视频会落在宿主产物目录里，这里还没有扫到'),
+            ? t('当前筛选下没有匹配的文件，换个来源或关键词试试')
+            : t('生成过的图片 / 视频会落在宿主产物目录里，这里还没有扫到')),
         createElement('button', {
           className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
           onClick: reload,
-        }, '重新扫描'))
+        }, t('重新扫描')))
     }
     if (visibleItems.length === 0) {
       return createElement('div', { className: 'agnes-lib-state' },
-        createElement('div', { className: 'agnes-lib-state-title' }, '缩略图全部加载失败'),
+        createElement('div', { className: 'agnes-lib-state-title' }, t('缩略图全部加载失败')),
         createElement('div', { className: 'agnes-lib-state-detail' },
-          '文件可能已被清理，或宿主返回的地址失效'),
+          t('文件可能已被清理，或宿主返回的地址失效')),
         createElement('button', {
           className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
           onClick: reload,
-        }, '重试'))
+        }, t('重试')))
     }
     return createElement('div', { className: 'agnes-lib-grid' }, ...visibleItems.map(card))
   }
@@ -568,31 +569,31 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
   },
     // ── 标题行 ──
     createElement('div', { className: 'agnes-lib-head' },
-      createElement('span', { className: 'agnes-lib-title' }, '生成产物'),
+      createElement('span', { className: 'agnes-lib-title' }, t('生成产物')),
       createElement('span', { className: 'agnes-lib-count' },
-        status === 'ready' ? `${items.length} 项` : ''),
+        status === 'ready' ? t('{0} 项', [items.length]) : ''),
       hiddenCount > 0 ? createElement('span', { className: 'agnes-lib-hidden' },
-        `${hiddenCount} 张加载失败已隐藏`) : null,
+        t('{0} 张加载失败已隐藏', [hiddenCount])) : null,
       notice ? createElement('span', { className: 'agnes-lib-notice' }, notice) : null,
       createElement('div', { className: 'agnes-lib-head-spacer' }),
       createElement('button', {
         className: 'agnes-btn agnes-btn-sm agnes-btn-primary',
         disabled: qualityBusy || scoreTargets.length === 0,
         title: scoreTargets.length === 0
-          ? '当前没有可评分的图片（只对可见图片评分，最多 16 张）'
-          : `对当前可见图片评分（${scoreTargets.length} 张，最多 16 张）并自动标出最佳`,
+          ? t('当前没有可评分的图片（只对可见图片评分，最多 16 张）')
+          : t('对当前可见图片评分（{0} 张，最多 16 张）并自动标出最佳', [scoreTargets.length]),
         onClick: () => { void runQualityScore() },
-      }, qualityBusy ? '评分中…' : '质量评分 / 挑最佳'),
+      }, qualityBusy ? t('评分中…') : t('质量评分 / 挑最佳')),
       onGoImage ? createElement('button', {
         className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
-        title: '切到生图页（参考图已在里面）',
+        title: t('切到生图页（参考图已在里面）'),
         onClick: onGoImage,
-      }, '去生图页') : null,
+      }, t('去生图页')) : null,
       createElement('button', {
         className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
-        title: '重新扫描产物目录',
+        title: t('重新扫描产物目录'),
         onClick: reload,
-      }, '刷新'),
+      }, t('刷新')),
     ),
 
     // ── 筛选行：来源下拉 + 关键词（服务端 q）──
@@ -600,16 +601,16 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
       createElement('select', {
         className: 'agnes-lib-select',
         value: source,
-        title: '按来源目录筛选',
+        title: t('按来源目录筛选'),
         onChange: (e: Event) => { setSource((e.target as HTMLSelectElement).value || 'all') },
       },
-        createElement('option', { value: 'all' }, '全部来源'),
+        createElement('option', { value: 'all' }, t('全部来源')),
         ...sources.map((s: string) => createElement('option', { key: s, value: s }, s)),
       ),
       createElement('input', {
         className: 'agnes-lib-search',
         type: 'search',
-        placeholder: '搜索文件名 / 路径（回车立即搜）',
+        placeholder: t('搜索文件名 / 路径（回车立即搜）'),
         value: query,
         onChange: (e: Event) => { setQuery((e.target as HTMLInputElement).value) },
         onKeyDown: (e: KeyboardEvent) => {
@@ -619,22 +620,22 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
       query.trim() !== appliedQuery
         ? createElement('button', {
             className: 'agnes-lib-act',
-            title: '立即搜索（不等防抖）',
+            title: t('立即搜索（不等防抖）'),
             onClick: applyNow,
-          }, '搜索')
+          }, t('搜索'))
         : null,
       referenceUrl !== ''
         ? createElement('span', {
             className: 'agnes-lib-ref',
             style: { display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)', minWidth: 0 },
           },
-          createElement('span', { title: `参考图：${refLabel}`, style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '180px' } },
-            `参考图：${baseName(refLabel)}`),
+          createElement('span', { title: t('参考图：{0}', [refLabel]), style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '180px' } },
+            t('参考图：{0}', [baseName(refLabel)])),
           createElement('button', {
             className: 'agnes-lib-act',
-            title: '取消参考图',
-            onClick: () => { setReferenceUrl(''); flash('已取消参考图') },
-          }, '取消'),
+            title: t('取消参考图'),
+            onClick: () => { setReferenceUrl(''); flash(t('已取消参考图')) },
+          }, t('取消')),
         )
         : null,
       qualityError !== ''
@@ -659,7 +660,7 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
       },
         zoomBroken
           ? createElement('div', { className: 'agnes-lib-zoom-broken' },
-              '这张图加载失败', createElement('div', { className: 'agnes-lib-state-detail' }, zoom.rel))
+              t('这张图加载失败'), createElement('div', { className: 'agnes-lib-state-detail' }, zoom.rel))
           : zoom.kind === 'video'
             ? createElement('video', { src: zoom.url, controls: true, className: 'agnes-lib-zoom-media' })
             : createElement('img', {
@@ -673,15 +674,15 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
           createElement('button', {
             className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
             onClick: () => { insertRef(zoom) },
-          }, refImages.includes(zoom.url) ? '已在参考图' : '插入参考图'),
+          }, refImages.includes(zoom.url) ? t('已在参考图') : t('插入参考图')),
           createElement('button', {
             className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
             onClick: () => { copyRel(zoom) },
-          }, '复制 rel'),
+          }, t('复制 rel')),
           createElement('button', {
             className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
             onClick: () => { setZoom(null) },
-          }, '关闭'),
+          }, t('关闭')),
         ),
       ),
     ) : null,

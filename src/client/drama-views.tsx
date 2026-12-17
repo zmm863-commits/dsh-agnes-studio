@@ -11,6 +11,7 @@
  * 视图共用，逐个列在调用处反而更难看出它们共享了什么。
  */
 import { createElement } from './react-shim.ts'
+import { t } from './i18n.ts'
 import { iconSvg } from './icons.ts'
 import {
   type DramaTask, type DramaPreflightReport, type ReworkReason, type DramaProjectCandidate,
@@ -189,14 +190,14 @@ export function renderNewTaskForm(v: DramaViewVars): unknown {
       createElement(
         'div',
         { className: 'agnes-section-title', style: { marginBottom: '8px' } },
-        '新建短剧',
+        t('新建短剧'),
       ),
       createElement('textarea', {
         className: 'agnes-textarea',
         value: prompt,
         onChange: (e: Event) => setPrompt((e.target as HTMLTextAreaElement).value),
         placeholder:
-          '描述你想创作的短剧内容…\n例如：一个关于失忆侦探在雨夜城市中寻找真相的悬疑故事',
+          t('描述你想创作的短剧内容…\n例如：一个关于失忆侦探在雨夜城市中寻找真相的悬疑故事'),
         rows: 3,
         style: { minHeight: '64px', fontSize: '13px', marginBottom: '8px' },
       }),
@@ -213,7 +214,7 @@ export function renderNewTaskForm(v: DramaViewVars): unknown {
               marginBottom: '2px',
               display: 'block',
             },
-          }, '文本模型'),
+          }, t('文本模型')),
           createElement(
             'select',
             {
@@ -222,7 +223,7 @@ export function renderNewTaskForm(v: DramaViewVars): unknown {
               onChange: (e: Event) => setTextModel((e.target as HTMLSelectElement).value),
             },
             ...TEXT_MODELS.map((m) =>
-              createElement('option', { key: m.value, value: m.value }, m.label),
+              createElement('option', { key: m.value, value: m.value }, t(m.label)),
             ),
           ),
         ),
@@ -236,7 +237,7 @@ export function renderNewTaskForm(v: DramaViewVars): unknown {
               marginBottom: '2px',
               display: 'block',
             },
-          }, '图像模型'),
+          }, t('图像模型')),
           createElement(
             'select',
             {
@@ -245,7 +246,7 @@ export function renderNewTaskForm(v: DramaViewVars): unknown {
               onChange: (e: Event) => setImageModel((e.target as HTMLSelectElement).value),
             },
             ...imgOpts.map((m) =>
-              createElement('option', { key: m.value, value: m.value }, m.label),
+              createElement('option', { key: m.value, value: m.value }, t(m.label)),
             ),
           ),
         ),
@@ -259,7 +260,7 @@ export function renderNewTaskForm(v: DramaViewVars): unknown {
               marginBottom: '2px',
               display: 'block',
             },
-          }, '视频模型'),
+          }, t('视频模型')),
           createElement(
             'select',
             {
@@ -268,7 +269,7 @@ export function renderNewTaskForm(v: DramaViewVars): unknown {
               onChange: (e: Event) => setVideoModel((e.target as HTMLSelectElement).value),
             },
             ...vidOpts.map((m) =>
-              createElement('option', { key: m.value, value: m.value }, m.label),
+              createElement('option', { key: m.value, value: m.value }, t(m.label)),
             ),
           ),
         ),
@@ -286,7 +287,7 @@ export function renderNewTaskForm(v: DramaViewVars): unknown {
               marginBottom: '2px',
               display: 'block',
             },
-          }, '每镜头时长(秒)'),
+          }, t('每镜头时长(秒)')),
           createElement(
             'select',
             {
@@ -309,7 +310,7 @@ export function renderNewTaskForm(v: DramaViewVars): unknown {
             disabled: loading || !prompt.trim(),
             style: { flex: 1 },
           },
-          loading ? '启动中…' : '开始创作',
+          loading ? t('启动中…') : t('开始创作'),
         ),
         createElement(
           'button',
@@ -345,7 +346,7 @@ export function renderNewTaskForm(v: DramaViewVars): unknown {
                     void listDramaTasks().then(setTaskList)
                     setSelectedTaskId(drama_id)
                   } catch (err) {
-                    setError(err instanceof Error ? err.message : '导入失败')
+                    setError(err instanceof Error ? err.message : t('导入失败'))
                   } finally { setLoading(false) }
                 }
                 reader.readAsText(file)
@@ -354,7 +355,7 @@ export function renderNewTaskForm(v: DramaViewVars): unknown {
             },
             disabled: loading,
           },
-          '导入剧本',
+          t('导入剧本'),
         ),
         error
         ? createElement(
@@ -383,7 +384,7 @@ export function renderTaskList(v: DramaViewVars): unknown {
     createElement(
       'div',
       { className: 'agnes-left' },
-      createElement('div', { className: 'agnes-left-header' }, '任务列表'),
+      createElement('div', { className: 'agnes-left-header' }, t('任务列表')),
       createElement(
         'div',
         { className: 'agnes-left-content' },
@@ -398,9 +399,9 @@ export function renderTaskList(v: DramaViewVars): unknown {
                   color: 'var(--ag-text-3, #6e80a3)',
                 },
               },
-              '暂无任务',
+              t('暂无任务'),
               createElement('br'),
-              '在上方输入短剧创意开始创作',
+              t('在上方输入短剧创意开始创作'),
             )
           : taskList.map((task) => {
               const isActive = selectedTaskId === task.drama_id
@@ -429,7 +430,7 @@ export function renderTaskList(v: DramaViewVars): unknown {
                     {
                       className: 'agnes-scene-status' + (TERMINAL.has(task.status) ? ' done' : ' generating'),
                     },
-                    STATUS_LABELS[task.status] || task.status,
+                    t(STATUS_LABELS[task.status] || task.status),
                   ),
                   createElement(
                     'div',
@@ -456,7 +457,7 @@ export function renderTaskList(v: DramaViewVars): unknown {
                       borderRadius: '4px',
                       opacity: isActive ? 1 : 0.5,
                     },
-                    title: '删除任务',
+                    title: t('删除任务'),
                     onClick: (e: Event) => {
                       e.stopPropagation()
                       handleDeleteTask(task.drama_id)
@@ -484,7 +485,7 @@ export function renderProjectBind(v: DramaViewVars): unknown {
 
   const bound = Boolean(currentTask.project_dir)
   const hint = bindOpen && projects.length === 0 && !bindBusy
-    ? '没找到含《分镜.md》或 short-drama.json 的目录。分镜还没写的话，先在短剧项目里用 $short-drama-storyboard 生成。'
+    ? t('没找到含《分镜.md》或 short-drama.json 的目录。分镜还没写的话，先在短剧项目里用 $short-drama-storyboard 生成。')
     : ''
 
   return createElement(
@@ -493,13 +494,13 @@ export function renderProjectBind(v: DramaViewVars): unknown {
     createElement(
       'div',
       { className: 'agdp-bind-head' },
-      createElement('span', { className: 'agdp-bind-label' }, '创作项目'),
+      createElement('span', { className: 'agdp-bind-label' }, t('创作项目')),
       createElement(
         'span',
         { className: bound ? 'agdp-bind-value bound' : 'agdp-bind-value' },
         bound
           ? `${currentTask.project_dir}${currentTask.aspect_ratio ? ` · ${currentTask.aspect_ratio}` : ''}`
-          : '未绑定（当前分镜是插件自己生成的临时方案）',
+          : t('未绑定（当前分镜是插件自己生成的临时方案）'),
       ),
       createElement(
         'button',
@@ -508,14 +509,14 @@ export function renderProjectBind(v: DramaViewVars): unknown {
           onClick: onToggleProjects,
           disabled: bindBusy,
         },
-        bindBusy ? '处理中…' : bindOpen ? '收起' : bound ? '更换项目' : '绑定项目',
+        bindBusy ? t('处理中…') : bindOpen ? t('收起') : bound ? t('更换项目') : t('绑定项目'),
       ),
     ),
     bound
       ? createElement(
           'div',
           { className: 'agdp-bind-hint' },
-          '已绑定：提示词、画幅与连续性锁都以项目目录里的五份 Markdown 为准，插件不再改写它们。',
+          t('已绑定：提示词、画幅与连续性锁都以项目目录里的五份 Markdown 为准，插件不再改写它们。'),
         )
       : null,
     bindOpen
@@ -544,11 +545,11 @@ export function renderProjectBind(v: DramaViewVars): unknown {
                       className: 'agnes-btn agnes-btn-sm ' + (p.has_storyboard ? 'agnes-btn-primary' : 'agnes-btn-ghost'),
                       disabled: bindBusy || !p.has_storyboard,
                       title: p.has_storyboard
-                        ? `用 ${p.dir}/分镜.md 覆盖本任务的分镜`
-                        : '这个目录没有《分镜.md》，先用 $short-drama-storyboard 生成',
+                        ? t('用 {0}/分镜.md 覆盖本任务的分镜', [p.dir])
+                        : t('这个目录没有《分镜.md》，先用 $short-drama-storyboard 生成'),
                       onClick: () => onBindProject(p.root, p.dir),
                     },
-                    p.has_storyboard ? '绑定' : '缺分镜.md',
+                    p.has_storyboard ? t('绑定') : t('缺分镜.md'),
                   ),
                 ),
               ),
@@ -591,15 +592,15 @@ export function renderVoiceSection(v: DramaViewVars): unknown {
     createElement(
       'div',
       { className: 'agnes-section-title' },
-      '配音',
+      t('配音'),
       createElement(
         'span',
         { className: 'agdr-hint', style: { marginLeft: '8px', fontWeight: 400 } },
-        `已配 ${done}/${shots.filter((s) => String(s.dialogue || '').trim()).length} 镜`,
+        t('已配 {0}/{1} 镜', [done, shots.filter((s) => String(s.dialogue || '').trim()).length]),
       ),
     ),
     speakers.length === 0
-      ? createElement('div', { className: 'agdp-bind-hint' }, '没有任何镜头带台词，无需配音。')
+      ? createElement('div', { className: 'agdp-bind-hint' }, t('没有任何镜头带台词，无需配音。'))
       : createElement(
           'div',
           { className: 'agdr-voice-map' },
@@ -607,7 +608,7 @@ export function renderVoiceSection(v: DramaViewVars): unknown {
             createElement(
               'div',
               { key: name, className: 'agdr-voice-row' },
-              createElement('span', { className: 'agdr-voice-name' }, name),
+              createElement('span', { className: 'agdr-voice-name' }, name === '旁白' ? t('旁白') : name),
               createElement(
                 'select',
                 {
@@ -616,7 +617,7 @@ export function renderVoiceSection(v: DramaViewVars): unknown {
                   onChange: (e: Event) => onVoiceMapChange(name, (e.target as HTMLSelectElement).value),
                 },
                 ...MIMO_VOICES.map((voice) =>
-                  createElement('option', { key: voice.value, value: voice.value }, voice.label),
+                  createElement('option', { key: voice.value, value: voice.value }, t(voice.label)),
                 ),
               ),
             ),
@@ -630,15 +631,15 @@ export function renderVoiceSection(v: DramaViewVars): unknown {
         {
           className: 'agnes-btn agnes-btn-sm agnes-btn-primary',
           disabled: voiceBusy || speakers.length === 0,
-          title: '逐镜合成台词配音（需要已配置 MIMO_API_KEY）',
+          title: t('逐镜合成台词配音（需要已配置 MIMO_API_KEY）'),
           onClick: onVoiceAll,
         },
-        voiceBusy ? '配音中…' : '全片配音',
+        voiceBusy ? t('配音中…') : t('全片配音'),
       ),
       createElement(
         'label',
-        { className: 'agdr-price-wrap', title: 'BGM 音量（0~1），0 表示不混入背景音乐' },
-        createElement('span', null, 'BGM 音量'),
+        { className: 'agdr-price-wrap', title: t('BGM 音量（0~1），0 表示不混入背景音乐') },
+        createElement('span', null, t('BGM 音量')),
         createElement('input', {
           className: 'agnes-input agdr-price',
           type: 'number',
@@ -653,7 +654,7 @@ export function renderVoiceSection(v: DramaViewVars): unknown {
     createElement(
       'div',
       { className: 'agdp-bind-hint' },
-      '配音依赖 MIMO_API_KEY；没配置时会直接报错，不会静默出一条空音轨。字幕按实际配音时长对齐。',
+      t('配音依赖 MIMO_API_KEY；没配置时会直接报错，不会静默出一条空音轨。字幕按实际配音时长对齐。'),
     ),
   )
 }
@@ -682,11 +683,11 @@ export function renderCenter(v: DramaViewVars): unknown {
           'div',
           { className: 'agnes-empty' },
           createElement('div', { className: 'agnes-empty-icon', dangerouslySetInnerHTML: { __html: iconSvg('storyboard', 22) } }),
-          createElement('div', { className: 'agnes-empty-title' }, '短剧创作工作台'),
+          createElement('div', { className: 'agnes-empty-title' }, t('短剧创作工作台')),
           createElement(
             'div',
             { className: 'agnes-empty-desc' },
-            '输入创意描述，AI 将自动生成故事梗概 → 剧本 → 分镜 → 素材 → 视频的完整短剧流水线。',
+            t('输入创意描述，AI 将自动生成故事梗概 → 剧本 → 分镜 → 素材 → 视频的完整短剧流水线。'),
           ),
         ),
       )
@@ -720,11 +721,11 @@ export function renderCenter(v: DramaViewVars): unknown {
         task.status === 'completed' ? renderCompletedView(task) : null,
         // Read-only story
         task.story && task.status !== 'paused_story'
-          ? renderReadOnlySection({ title: '故事梗概', content: task.edited_story || task.story })
+          ? renderReadOnlySection({ title: t('故事梗概'), content: task.edited_story || task.story })
           : null,
         // Read-only script
         task.script && task.status !== 'paused_script' && stepIdx >= 1
-          ? renderReadOnlySection({ title: '剧本', content: task.edited_script || task.script })
+          ? renderReadOnlySection({ title: t('剧本'), content: task.edited_script || task.script })
           : null,
         // Shots（逐镜：版本条 + 审核按钮 + 台账）
         stepIdx >= 2 && task.status !== 'paused_story' && task.status !== 'paused_script'
@@ -783,18 +784,18 @@ export function renderCenter(v: DramaViewVars): unknown {
         'div',
         { className: 'agnes-action-bar' },
         task.status === 'stopped'
-          ? createElement('button', { className: 'agnes-btn agnes-btn-primary', onClick: handleResume }, '恢复')
+          ? createElement('button', { className: 'agnes-btn agnes-btn-primary', onClick: handleResume }, t('恢复'))
           : null,
         !TERMINAL.has(task.status) && task.status !== 'stopped'
-          ? createElement('button', { className: 'agnes-btn agnes-btn-danger', onClick: handleStop }, '停止')
+          ? createElement('button', { className: 'agnes-btn agnes-btn-danger', onClick: handleStop }, t('停止'))
           : null,
         task.status === 'failed'
-          ? createElement('button', { className: 'agnes-btn agnes-btn-primary', onClick: handleResume }, '重试')
+          ? createElement('button', { className: 'agnes-btn agnes-btn-primary', onClick: handleResume }, t('重试'))
           : null,
         createElement(
           'div',
           { style: { marginLeft: 'auto', fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)' } },
-          '文本: ' + task.text_model + ' · 图像: ' + task.image_model + ' · 视频: ' + task.video_model,
+          t('文本: {0} · 图像: {1} · 视频: {2}', [task.text_model, task.image_model, task.video_model]),
         ),
       ),
     )
@@ -829,41 +830,41 @@ export function renderRight(v: DramaViewVars, leading?: unknown): unknown {
           createElement(
             'div',
             { className: 'agnes-section' },
-            createElement('div', { className: 'agnes-section-title' }, '创作设置'),
+            createElement('div', { className: 'agnes-section-title' }, t('创作设置')),
             createElement(
               'div',
               { className: 'agnes-form-group' },
-              createElement('label', { className: 'agnes-form-label' }, '文本模型'),
+              createElement('label', { className: 'agnes-form-label' }, t('文本模型')),
               createElement(
                 'select',
                 { className: 'agnes-form-select', value: textModel, onChange: (e: Event) => setTextModel((e.target as HTMLSelectElement).value) },
-                ...TEXT_MODELS.map((m) => createElement('option', { key: m.value, value: m.value }, m.label)),
+                ...TEXT_MODELS.map((m) => createElement('option', { key: m.value, value: m.value }, t(m.label))),
               ),
             ),
             createElement(
               'div',
               { className: 'agnes-form-group' },
-              createElement('label', { className: 'agnes-form-label' }, '图像模型'),
+              createElement('label', { className: 'agnes-form-label' }, t('图像模型')),
               createElement(
                 'select',
                 { className: 'agnes-form-select', value: imageModel, onChange: (e: Event) => setImageModel((e.target as HTMLSelectElement).value) },
-                ...imgOpts.map((m) => createElement('option', { key: m.value, value: m.value }, m.label)),
+                ...imgOpts.map((m) => createElement('option', { key: m.value, value: m.value }, t(m.label))),
               ),
             ),
             createElement(
               'div',
               { className: 'agnes-form-group' },
-              createElement('label', { className: 'agnes-form-label' }, '视频模型'),
+              createElement('label', { className: 'agnes-form-label' }, t('视频模型')),
               createElement(
                 'select',
                 { className: 'agnes-form-select', value: videoModel, onChange: (e: Event) => setVideoModel((e.target as HTMLSelectElement).value) },
-                ...vidOpts.map((m) => createElement('option', { key: m.value, value: m.value }, m.label)),
+                ...vidOpts.map((m) => createElement('option', { key: m.value, value: m.value }, t(m.label))),
               ),
             ),
             createElement(
               'div',
               { className: 'agnes-form-group' },
-              createElement('label', { className: 'agnes-form-label' }, '每镜头时长'),
+              createElement('label', { className: 'agnes-form-label' }, t('每镜头时长')),
               createElement(
                 'div',
                 { className: 'agnes-size-grid' },
@@ -881,17 +882,17 @@ export function renderRight(v: DramaViewVars, leading?: unknown): unknown {
           createElement(
             'div',
             { className: 'agnes-section' },
-            createElement('div', { className: 'agnes-section-title' }, '使用提示'),
+            createElement('div', { className: 'agnes-section-title' }, t('使用提示')),
             createElement(
               'div',
               { style: { fontSize: '12px', lineHeight: '1.6', color: 'var(--ag-text-2, #2a3c5e)' } },
-              '• 描述越详细，生成效果越好',
+              t('• 描述越详细，生成效果越好'),
               createElement('br'),
-              '• 可在每步暂停时编辑内容',
+              t('• 可在每步暂停时编辑内容'),
               createElement('br'),
-              '• 分镜和视频可逐个生成',
+              t('• 分镜和视频可逐个生成'),
               createElement('br'),
-              '• 历史任务自动保存在本地',
+              t('• 历史任务自动保存在本地'),
             ),
           ),
         ),
@@ -910,30 +911,30 @@ export function renderRight(v: DramaViewVars, leading?: unknown): unknown {
         createElement(
           'div',
           { className: 'agnes-section' },
-          createElement('div', { className: 'agnes-section-title' }, '任务信息'),
+          createElement('div', { className: 'agnes-section-title' }, t('任务信息')),
           createElement('div', { className: 'agnes-setting-row' },
-            createElement('span', { className: 'agnes-setting-label' }, '状态'),
-            createElement('span', { className: 'agnes-setting-value' }, STATUS_LABELS[task.status] || task.status),
+            createElement('span', { className: 'agnes-setting-label' }, t('状态')),
+            createElement('span', { className: 'agnes-setting-value' }, t(STATUS_LABELS[task.status] || task.status)),
           ),
           createElement('div', { className: 'agnes-setting-row' },
-            createElement('span', { className: 'agnes-setting-label' }, '创建时间'),
+            createElement('span', { className: 'agnes-setting-label' }, t('创建时间')),
             createElement('span', { className: 'agnes-setting-value' }, formatTime(task.created_at)),
           ),
           createElement('div', { className: 'agnes-setting-row' },
-            createElement('span', { className: 'agnes-setting-label' }, '镜头时长'),
+            createElement('span', { className: 'agnes-setting-label' }, t('镜头时长')),
             createElement('span', { className: 'agnes-setting-value' }, task.shot_duration + 's'),
           ),
           // 全局种子：留空 = 随机。写进版本快照，重跑默认沿用同一张「底牌」
           createElement(
             'div',
             { className: 'agnes-setting-row' },
-            createElement('span', { className: 'agnes-setting-label' }, '全局种子'),
+            createElement('span', { className: 'agnes-setting-label' }, t('全局种子')),
             createElement('input', {
               className: 'agnes-input agdr-seed',
               type: 'number',
               value: v.globalSeed === undefined || v.globalSeed === null ? '' : String(v.globalSeed),
-              placeholder: '随机',
-              title: '留空 = 每次随机；填了以后每次生成都用同一个种子（每镜可用分镜卡上的「种子」覆盖）',
+              placeholder: t('随机'),
+              title: t('留空 = 每次随机；填了以后每次生成都用同一个种子（每镜可用分镜卡上的「种子」覆盖）'),
               onChange: (e: Event) => {
                 const raw = (e.target as HTMLInputElement).value
                 const n = Number(raw)
@@ -942,7 +943,7 @@ export function renderRight(v: DramaViewVars, leading?: unknown): unknown {
             }),
           ),
           createElement('div', { className: 'agnes-setting-row' },
-            createElement('span', { className: 'agnes-setting-label' }, '进度'),
+            createElement('span', { className: 'agnes-setting-label' }, t('进度')),
             createElement('span', { className: 'agnes-setting-value' }, (stepIdx + 1) + ' / 5'),
           ),
         ),
@@ -950,22 +951,22 @@ export function renderRight(v: DramaViewVars, leading?: unknown): unknown {
         createElement(
           'div',
           { className: 'agnes-section' },
-          createElement('div', { className: 'agnes-section-title' }, '生成详情'),
+          createElement('div', { className: 'agnes-section-title' }, t('生成详情')),
           task.storyboard?.shots
             ? createElement('div', { className: 'agnes-setting-row' },
-                createElement('span', { className: 'agnes-setting-label' }, '分镜数'),
+                createElement('span', { className: 'agnes-setting-label' }, t('分镜数')),
                 createElement('span', { className: 'agnes-setting-value' }, String(task.storyboard.shots.length)),
               )
             : null,
           task.assets
             ? createElement('div', { className: 'agnes-setting-row' },
-                createElement('span', { className: 'agnes-setting-label' }, '素材数'),
+                createElement('span', { className: 'agnes-setting-label' }, t('素材数')),
                 createElement('span', { className: 'agnes-setting-value' }, String(task.assets.length)),
               )
             : null,
           task.video_results
             ? createElement('div', { className: 'agnes-setting-row' },
-                createElement('span', { className: 'agnes-setting-label' }, '视频数'),
+                createElement('span', { className: 'agnes-setting-label' }, t('视频数')),
                 createElement('span', { className: 'agnes-setting-value' },
                   task.video_results.filter((v) => v.status === 'completed').length + ' / ' + (task.storyboard?.shots?.length || task.video_results.length),
                 ),
@@ -974,7 +975,7 @@ export function renderRight(v: DramaViewVars, leading?: unknown): unknown {
           createElement(
             'div',
             { className: 'agnes-form-group', style: { marginTop: '8px' } },
-            createElement('label', { className: 'agnes-form-label' }, '创作提示'),
+            createElement('label', { className: 'agnes-form-label' }, t('创作提示')),
             createElement(
               'div',
               {
@@ -998,17 +999,17 @@ export function renderRight(v: DramaViewVars, leading?: unknown): unknown {
         createElement(
           'div',
           { className: 'agnes-section' },
-          createElement('div', { className: 'agnes-section-title' }, '模型配置'),
+          createElement('div', { className: 'agnes-section-title' }, t('模型配置')),
           createElement('div', { className: 'agnes-setting-row' },
-            createElement('span', { className: 'agnes-setting-label' }, '文本'),
+            createElement('span', { className: 'agnes-setting-label' }, t('文本')),
             createElement('span', { className: 'agnes-setting-value', style: { fontSize: '11px' } }, task.text_model),
           ),
           createElement('div', { className: 'agnes-setting-row' },
-            createElement('span', { className: 'agnes-setting-label' }, '图像'),
+            createElement('span', { className: 'agnes-setting-label' }, t('图像')),
             createElement('span', { className: 'agnes-setting-value', style: { fontSize: '11px' } }, task.image_model),
           ),
           createElement('div', { className: 'agnes-setting-row' },
-            createElement('span', { className: 'agnes-setting-label' }, '视频'),
+            createElement('span', { className: 'agnes-setting-label' }, t('视频')),
             createElement('span', { className: 'agnes-setting-value', style: { fontSize: '11px' } }, task.video_model),
           ),
         ),

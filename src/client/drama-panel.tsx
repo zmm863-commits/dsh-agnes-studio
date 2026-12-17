@@ -8,6 +8,7 @@
  */
 
 import { useState, useEffect, useCallback, useRef, createElement } from './react-shim.ts'
+import { t, getLocaleTag } from './i18n.ts'
 
 // ─── Imports ──────────────────────────────────────────────────────────────
 
@@ -243,7 +244,7 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
       stopPollingNow()
       startPolling(drama_id)
     } catch (e) {
-      setError(e instanceof Error ? e.message : '启动失败')
+      setError(e instanceof Error ? e.message : t('启动失败'))
     } finally {
       setLoading(false)
     }
@@ -271,7 +272,7 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
             void listDramaTasks().then(setTaskList)
             startPolling(dramaId)
           })
-          .catch(() => setError('加载任务失败'))
+          .catch(() => setError(t('加载任务失败')))
           .finally(() => setLoading(false))
       }
     },
@@ -289,7 +290,7 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
       saveDramaTask(updated)
       void listDramaTasks().then(setTaskList)
     } catch (e) {
-      setError(e instanceof Error ? e.message : '停止失败')
+      setError(e instanceof Error ? e.message : t('停止失败'))
     }
   }, [currentTask, stopPollingNow])
 
@@ -299,7 +300,7 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
       await resumeDrama(currentTask.drama_id)
       startPolling(currentTask.drama_id)
     } catch (e) {
-      setError(e instanceof Error ? e.message : '恢复失败')
+      setError(e instanceof Error ? e.message : t('恢复失败'))
     }
   }, [currentTask, startPolling])
 
@@ -328,7 +329,7 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
         await confirmDrama(currentTask.drama_id, { field, content })
         setEditContent('')
       } catch (e) {
-        setError(e instanceof Error ? e.message : '确认失败')
+        setError(e instanceof Error ? e.message : t('确认失败'))
       }
     },
     [currentTask],
@@ -341,7 +342,7 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
         setEditContent('')
         await regenerateDrama(currentTask.drama_id, { step })
       } catch (e) {
-        setError(e instanceof Error ? e.message : '重新生成失败')
+        setError(e instanceof Error ? e.message : t('重新生成失败'))
       }
     },
     [currentTask],
@@ -374,7 +375,7 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
           cost_per_second: costPerSecond,
         })
         if (!r.ok) {
-          setError(r.error || '生成视频失败')
+          setError(r.error || t('生成视频失败'))
           const fresh = await getDramaStatus(currentTask.drama_id).catch(() => null)
           if (fresh) { setCurrentTask(fresh); saveDramaTask(fresh) }
           return
@@ -383,7 +384,7 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
         patchShotLocal(shotIndex, { status: 'generating', error: undefined })
         startPolling(currentTask.drama_id)
       } catch (e) {
-        setError(e instanceof Error ? e.message : '生成视频失败')
+        setError(e instanceof Error ? e.message : t('生成视频失败'))
       }
     },
     [currentTask, costPerSecond, patchShotLocal, startPolling],
@@ -398,7 +399,7 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
     try {
       const list = await listDramaProjects()
       setProjects(list)
-      if (list.length === 0) setBindMessage('没找到可绑定的项目目录。')
+      if (list.length === 0) setBindMessage(t('没找到可绑定的项目目录。'))
     } catch (e) {
       setBindMessage(`❌ ${e instanceof Error ? e.message : String(e)}`)
     } finally {
@@ -413,12 +414,12 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
       setBindMessage('')
       try {
         const r = await bindDramaProject(currentTask.drama_id, root, dir)
-        if (!r.ok) { setBindMessage(`❌ ${r.error || '绑定失败'}`); return }
+        if (!r.ok) { setBindMessage(`❌ ${r.error || t('绑定失败')}`); return }
         const warn = (r.warnings || []).map((w) => `⚠ ${w}`).join(' ')
         setBindMessage(
-          `已绑定 ${dir}：${r.shots} 镜` +
+          t('已绑定 {0}：{1} 镜', [dir, r.shots]) +
             (r.aspect_ratio ? ` · ${r.aspect_ratio}` : '') +
-            (r.locks ? ` · ${r.locks} 条连续性锁` : '') +
+            (r.locks ? t(' · {0} 条连续性锁', [r.locks]) : '') +
             (warn ? ` ${warn}` : ''),
         )
         setBindOpen(false)
@@ -449,15 +450,15 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
           at,
           from_shot_index: fromShotIndex,
         })
-        if (!r.ok) { setError(r.error || '抽帧失败'); return }
+        if (!r.ok) { setError(r.error || t('抽帧失败')); return }
         const fresh = await getDramaStatus(currentTask.drama_id)
         setCurrentTask(fresh)
         saveDramaTask(fresh)
         setNotice(
-          `已取${r.from_version ? `镜头 ${r.from_version} 所在版本` : ''}的${at === 'last' ? '末帧' : '首帧'} → 镜头 ${shotIndex}`,
+          t('已取{0}的{1} → 镜头 {2}', [r.from_version ? t('镜头 {0} 所在版本', [r.from_version]) : '', at === 'last' ? t('末帧') : t('首帧'), shotIndex]),
         )
       } catch (e) {
-        setError(e instanceof Error ? e.message : '抽帧失败')
+        setError(e instanceof Error ? e.message : t('抽帧失败'))
       } finally {
         setExtracting(null)
       }
@@ -482,13 +483,13 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
           force: true,
           force_reason: reason,
         })
-        if (!r.ok) { setError(r.error || '强制生成失败'); return }
+        if (!r.ok) { setError(r.error || t('强制生成失败')); return }
         setForceReasons((prev) => { const next = { ...prev }; delete next[shotIndex]; return next })
         patchShotLocal(shotIndex, { status: 'generating', error: undefined })
-        setNotice(`镜头 ${shotIndex} 已强制生成，原因已记录：${reason}`)
+        setNotice(t('镜头 {0} 已强制生成，原因已记录：{1}', [shotIndex, reason]))
         startPolling(currentTask.drama_id)
       } catch (e) {
-        setError(e instanceof Error ? e.message : '强制生成失败')
+        setError(e instanceof Error ? e.message : t('强制生成失败'))
       }
     },
     [currentTask, costPerSecond, patchShotLocal, startPolling, setForceReasons, setNotice],
@@ -513,13 +514,13 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
       setError('')
       try {
         const r = await assetAction(currentTask.drama_id, { action: 'generate', asset_index: assetIndex })
-        if (!r.ok) { setError(r.error || '素材图生成失败'); return }
+        if (!r.ok) { setError(r.error || t('素材图生成失败')); return }
         const fresh = await getDramaStatus(currentTask.drama_id)
         setCurrentTask(fresh)
         saveDramaTask(fresh)
         await loadAssetImage(assetIndex)
       } catch (e) {
-        setError(e instanceof Error ? e.message : '素材图生成失败')
+        setError(e instanceof Error ? e.message : t('素材图生成失败'))
       } finally {
         setAssetGenerating(null)
       }
@@ -536,12 +537,12 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
           action: approve ? 'approve' : 'unapprove',
           asset_index: assetIndex,
         })
-        if (!r.ok) { setError(r.error || '操作失败'); return }
+        if (!r.ok) { setError(r.error || t('操作失败')); return }
         const fresh = await getDramaStatus(currentTask.drama_id)
         setCurrentTask(fresh)
         saveDramaTask(fresh)
       } catch (e) {
-        setError(e instanceof Error ? e.message : '操作失败')
+        setError(e instanceof Error ? e.message : t('操作失败'))
       }
     },
     [currentTask, setError],
@@ -553,7 +554,7 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
       setGlobalSeed(value)
       if (!currentTask) return
       void voiceAction(currentTask.drama_id, { action: 'settings', global_seed: value })
-        .then((r) => { if (!r.ok) setError(r.error || '种子保存失败') })
+        .then((r) => { if (!r.ok) setError(r.error || t('种子保存失败')) })
         .catch(() => { /* 保存失败会在下一次状态轮询里被真实值覆盖 */ })
     },
     [currentTask, setGlobalSeed, setError],
@@ -572,7 +573,7 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
       setCurrentTask(next)
       saveDramaTask(next)
       void updateShotSettings(currentTask.drama_id, { shot_index: shotIndex, seed: seed ?? null }).then((r) => {
-        if (!r.ok) setError(r.error || '种子保存失败')
+        if (!r.ok) setError(r.error || t('种子保存失败'))
       })
     },
     [currentTask, setCurrentTask, setError],
@@ -586,13 +587,13 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
       setError('')
       try {
         const r = await voiceAction(currentTask.drama_id, { action: 'synthesize', shot_index: shotIndex })
-        if (!r.ok) { setError(r.error || '配音失败'); return }
+        if (!r.ok) { setError(r.error || t('配音失败')); return }
         const fresh = await getDramaStatus(currentTask.drama_id)
         setCurrentTask(fresh)
         saveDramaTask(fresh)
-        setNotice(`镜头 ${shotIndex} 配音完成`)
+        setNotice(t('镜头 {0} 配音完成', [shotIndex]))
       } catch (e) {
-        setError(e instanceof Error ? e.message : '配音失败')
+        setError(e instanceof Error ? e.message : t('配音失败'))
       } finally {
         setVoicing(null)
       }
@@ -607,11 +608,11 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
     setNotice('')
     try {
       const r = await voiceAction(currentTask.drama_id, { action: 'synthesize_all' })
-      if (!r.ok) { setError(r.error || '全片配音启动失败'); return }
-      setNotice(`已排队 ${r.queued} 镜配音，进度看任务状态条…`)
+      if (!r.ok) { setError(r.error || t('全片配音启动失败')); return }
+      setNotice(t('已排队 {0} 镜配音，进度看任务状态条…', [r.queued]))
       startPolling(currentTask.drama_id)
     } catch (e) {
-      setError(e instanceof Error ? e.message : '全片配音启动失败')
+      setError(e instanceof Error ? e.message : t('全片配音启动失败'))
     } finally {
       setVoiceBusy(false)
     }
@@ -623,7 +624,7 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
       setVoiceMap(next)
       if (!currentTask) return
       void voiceAction(currentTask.drama_id, { action: 'settings', voice_map: next }).then((r) => {
-        if (!r.ok) setError(r.error || '音色映射保存失败')
+        if (!r.ok) setError(r.error || t('音色映射保存失败'))
       })
     },
     [voiceMap, currentTask, setVoiceMap, setError],
@@ -652,15 +653,15 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
         setError('')
         setNotice('')
         const r = await generateAllShotVideos(currentTask.drama_id, { scope, cost_per_second: costPerSecond })
-        const label = scope === 'failed' ? '失败镜头' : scope === 'rework' ? '需重做镜头' : '未生成镜头'
+        const label = scope === 'failed' ? t('失败镜头') : scope === 'rework' ? t('需重做镜头') : t('未生成镜头')
         setNotice(
           r.queued > 0
-            ? `已排队 ${r.queued} 个${label}，正在依次生成（每镜约 2-4 分钟）…`
-            : r.message || '没有需要生成的镜头',
+            ? t('已排队 {0} 个{1}，正在依次生成（每镜约 2-4 分钟）…', [r.queued, label])
+            : r.message || t('没有需要生成的镜头'),
         )
         startPolling(currentTask.drama_id)
       } catch (e) {
-        setError(e instanceof Error ? e.message : '启动失败')
+        setError(e instanceof Error ? e.message : t('启动失败'))
       }
     },
     [currentTask, costPerSecond, startPolling],
@@ -700,7 +701,7 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
         })
         void listDramaTasks().then(setTaskList)
       } catch (e) {
-        setError(e instanceof Error ? e.message : '审核失败')
+        setError(e instanceof Error ? e.message : t('审核失败'))
       }
     },
     [currentTask, costPerSecond, patchShotLocal, setPreflight],
@@ -809,7 +810,7 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
         if (r.report) setPreflight(r.report)
         if (!r.ok) {
           // 门禁拦住不是异常：把可读清单留在错误条里，别把界面弄成崩溃样
-          setError(r.error || '合成失败')
+          setError(r.error || t('合成失败'))
           return
         }
         setFinalCut({ url: r.url || '', duration: r.duration || 0, shots: r.shots || 0 })
@@ -819,9 +820,9 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
         setSuperresResult(null)
         setPostError('')
         setNotice(
-          `成片已生成：${r.shots} 个镜头，${Number(r.duration || 0).toFixed(1)} 秒` +
-            (r.voiced ? `，${r.voiced} 镜配音` : '') +
-            (includeUnreviewed ? '（包含未审镜头）' : '') +
+          t('成片已生成：{0} 个镜头，{1} 秒', [r.shots, Number(r.duration || 0).toFixed(1)]) +
+            (r.voiced ? t('，{0} 镜配音', [r.voiced]) : '') +
+            (includeUnreviewed ? t('（包含未审镜头）') : '') +
             // 配音没混进去不能藏着：画面交付了，但声音缺了必须当场说
             (r.voice_warning ? ` ⚠ ${r.voice_warning}` : ''),
         )
@@ -835,7 +836,7 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
           }
         })
       } catch (e) {
-        setError(e instanceof Error ? e.message : '合成失败')
+        setError(e instanceof Error ? e.message : t('合成失败'))
       } finally {
         setMerging(false)
       }
@@ -856,7 +857,7 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
     try {
       const r = await requestSpecCheck(currentTask.drama_id)
       if (!r.ok || !r.specReport) {
-        setError(r.error || '出厂预检失败')
+        setError(r.error || t('出厂预检失败'))
         return
       }
       setSpecReport(r.specReport)
@@ -865,11 +866,11 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
       const skipped = r.specReport.filter((i) => i.skipped)
       setSpecNote(
         bad.length === 0
-          ? `出厂预检：全部达标${skipped.length > 0 ? `（另有 ${skipped.length} 项跳过，见表内说明）` : ''}`
-          : `出厂预检：${bad.length} 项不达标 —— ${bad.map((b) => b.name).join('、')}`,
+          ? t('出厂预检：全部达标{0}', [skipped.length > 0 ? t('（另有 {0} 项跳过，见表内说明）', [skipped.length]) : ''])
+          : t('出厂预检：{0} 项不达标 —— {1}', [bad.length, bad.map((b) => b.name).join(getLocaleTag() === 'en' ? ', ' : '、')]),
       )
     } catch (e) {
-      setError(e instanceof Error ? e.message : '出厂预检失败')
+      setError(e instanceof Error ? e.message : t('出厂预检失败'))
     } finally {
       setSpecBusy(false)
     }
@@ -883,7 +884,7 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
     if (!currentTask || normalizing) return
     if (!normalizeArmed) {
       setNormalizeArmed(true)
-      setNotice('归一化会把成片重新编码一遍（画质有损）：再点一次「确认归一化」执行，或点「取消」')
+      setNotice(t('归一化会把成片重新编码一遍（画质有损）：再点一次「确认归一化」执行，或点「取消」'))
       return
     }
     setNormalizeArmed(false)
@@ -893,7 +894,7 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
     try {
       const r = await normalizeDramaCut(currentTask.drama_id, { confirm: true })
       if (!r.ok) {
-        setError(r.error || '归一化失败')
+        setError(r.error || t('归一化失败'))
         return
       }
       setNormalizeResult(r)
@@ -903,11 +904,11 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
         setSpecFile(r.file || 'final-normalized.mp4')
       }
       setNotice(
-        `已归一化 → ${r.file || 'final-normalized.mp4'}` +
-          ((r.warnings || []).length > 0 ? ` ⚠ ${(r.warnings || []).join('；')}` : ''),
+        t('已归一化 → {0}', [r.file || 'final-normalized.mp4']) +
+          ((r.warnings || []).length > 0 ? ` ⚠ ${(r.warnings || []).join(getLocaleTag() === 'en' ? '; ' : '；')}` : ''),
       )
     } catch (e) {
-      setError(e instanceof Error ? e.message : '归一化失败')
+      setError(e instanceof Error ? e.message : t('归一化失败'))
     } finally {
       setNormalizing(false)
     }
@@ -922,7 +923,7 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
   const handleGenerateDelivery = useCallback(async () => {
     if (!currentTask || deliveryBusy) return
     if (deliveryPlatforms.length === 0) {
-      setError('至少选择一个投稿平台')
+      setError(t('至少选择一个投稿平台'))
       return
     }
     setDeliveryBusy(true)
@@ -933,21 +934,24 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
       // 成功与失败都存下来：失败时 warnings 里有可读原因，界面上不能只剩红条
       setDelivery(r)
       if (!r.ok) {
-        setError(r.error || '投稿包生成失败')
+        setError(r.error || t('投稿包生成失败'))
         return
       }
       const platformCopies = Array.isArray(r.platforms) ? r.platforms : []
       const platformNames = platformCopies
-        .map((p) => PUBLISH_PLATFORM_OPTIONS.find((opt) => opt.id === p.platform)?.name || p.platform)
+        .map((p) => {
+          const found = PUBLISH_PLATFORM_OPTIONS.find((opt) => opt.id === p.platform)
+          return found ? t(found.name) : p.platform
+        })
       setNotice(
-        `投稿包已生成：封面 ${(r.covers || []).length} 张${r.copy ? ' + 发布文案' : ''}` +
+        t('投稿包已生成：封面 {0} 张{1}', [(r.covers || []).length, r.copy ? t(' + 发布文案') : '']) +
           (platformNames.length > 0
-            ? ` + 分平台文案 ${platformNames.length} 个（${platformNames.join('、')}）`
+            ? t(' + 分平台文案 {0} 个（{1}）', [platformNames.length, platformNames.join(getLocaleTag() === 'en' ? ', ' : '、')])
             : '') +
-          ` → dramas/${currentTask.drama_id}/delivery/`,
+          t(' → dramas/{0}/delivery/', [currentTask.drama_id]),
       )
     } catch (e) {
-      setError(e instanceof Error ? e.message : '投稿包生成失败')
+      setError(e instanceof Error ? e.message : t('投稿包生成失败'))
     } finally {
       setDeliveryBusy(false)
     }
@@ -966,7 +970,7 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
     if (cropBusy) return
     const url = finalCut?.url || ''
     if (url === '') {
-      setPostError('请先合成成片，再做一版多裁')
+      setPostError(t('请先合成成片，再做一版多裁'))
       return
     }
     setCropBusy(true)
@@ -976,13 +980,13 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
       const r = await cropDramaCut(url, { profiles: CROP_PROFILES.map((p) => p.id) })
       setCropResult(r)
       if (!r.ok) {
-        setPostError(r.error || '一版多裁失败')
+        setPostError(r.error || t('一版多裁失败'))
         return
       }
       const outputs = r.outputs || r.report?.outputs || []
-      setNotice(`一版多裁完成：${outputs.filter((o) => o.ok).length} 个平台输出成功 → 成片同目录 crops/`)
+      setNotice(t('一版多裁完成：{0} 个平台输出成功 → 成片同目录 crops/', [outputs.filter((o) => o.ok).length]))
     } catch (e) {
-      setPostError(e instanceof Error ? e.message : '一版多裁失败')
+      setPostError(e instanceof Error ? e.message : t('一版多裁失败'))
     } finally {
       setCropBusy(false)
     }
@@ -993,7 +997,7 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
     if (interpolating) return
     const url = finalCut?.url || ''
     if (url === '') {
-      setPostError('请先合成成片，再插帧 60fps')
+      setPostError(t('请先合成成片，再插帧 60fps'))
       return
     }
     setInterpolating(true)
@@ -1003,15 +1007,15 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
       const r = await interpolateDramaCut(url, 60)
       setInterpolateResult(r)
       if (!r.ok) {
-        setPostError(r.error || '插帧失败')
+        setPostError(r.error || t('插帧失败'))
         return
       }
       setNotice(
-        `插帧完成 → ${r.file || 'final-60fps.mp4'}` +
-          (typeof r.outputFps === 'number' ? `（输出帧率 ${r.outputFps} fps）` : ''),
+        t('插帧完成 → {0}', [r.file || 'final-60fps.mp4']) +
+          (typeof r.outputFps === 'number' ? t('（输出帧率 {0} fps）', [r.outputFps]) : ''),
       )
     } catch (e) {
-      setPostError(e instanceof Error ? e.message : '插帧失败')
+      setPostError(e instanceof Error ? e.message : t('插帧失败'))
     } finally {
       setInterpolating(false)
     }
@@ -1025,17 +1029,17 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
     if (superresBusy) return
     const url = finalCut?.url || ''
     if (url === '') {
-      setPostError('请先合成成片')
+      setPostError(t('请先合成成片'))
       return
     }
     if (superresProbe === null || superresProbe.available !== true) {
-      setPostError(superresProbe?.reason || superresProbe?.error || '未检测到 realesrgan-ncnn-vulkan 可选组件（本机无 GPU）')
+      setPostError(superresProbe?.reason || superresProbe?.error || t('未检测到 realesrgan-ncnn-vulkan 可选组件（本机无 GPU）'))
       return
     }
     const cleanUrl = url.split('?')[0].split('#')[0]
     const ext = (cleanUrl.split('.').pop() || '').toLowerCase()
     if (!['png', 'jpg', 'jpeg', 'webp', 'bmp'].includes(ext)) {
-      setPostError('超分可选组件只支持单张图片：当前成片是视频，不提供视频超分（不伪造结果）')
+      setPostError(t('超分可选组件只支持单张图片：当前成片是视频，不提供视频超分（不伪造结果）'))
       return
     }
     setSuperresBusy(true)
@@ -1045,12 +1049,12 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
       const r = await superResolveDramaCut(url, 2)
       setSuperresResult(r)
       if (!r.ok) {
-        setPostError(r.error || '超分失败')
+        setPostError(r.error || t('超分失败'))
         return
       }
-      setNotice(`超分完成 → ${r.file || '超分图片'}`)
+      setNotice(t('超分完成 → {0}', [r.file || t('超分图片')]))
     } catch (e) {
-      setPostError(e instanceof Error ? e.message : '超分失败')
+      setPostError(e instanceof Error ? e.message : t('超分失败'))
     } finally {
       setSuperresBusy(false)
     }
@@ -1148,11 +1152,11 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
       'div',
       { className: 'agnes-statusbar' },
       createElement('div', { className: 'agnes-status-dot' }),
-      createElement('span', null, '短剧流水线'),
+      createElement('span', null, t('短剧流水线')),
       createElement('span', null, '·'),
-      createElement('span', null, taskList.length + ' 个任务'),
+      createElement('span', null, t('{0} 个任务', [taskList.length])),
       currentTask && !TERMINAL.has(currentTask.status)
-        ? createElement('span', { style: { marginLeft: 'auto', color: '#fdcb6e' } }, '制作中')
+        ? createElement('span', { style: { marginLeft: 'auto', color: '#fdcb6e' } }, t('制作中'))
         : null,
     ),
   )

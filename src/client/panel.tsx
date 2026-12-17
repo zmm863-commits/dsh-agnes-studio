@@ -7,6 +7,7 @@
  */
 
 import { React, shellRequire, useState, useEffect, useCallback, useRef, createElement } from './react-shim.ts'
+import { t, useI18n } from './i18n.ts'
 
 import { injectStyles } from './styles.ts'
 import { generateImage, generateVideo, pollVideoStatus, fetchKeyStatus, fetchModels, generateProjectId, saveProject, listProjects, deleteProject, getCustomModels, addCustomModel, removeCustomModel, IMAGE_MODEL_OPTIONS, VIDEO_MODEL_OPTIONS, TEXT_MODEL_OPTIONS, type KeyStatus, type StudioProject, type CustomModel, type GenHistoryItem, listHistory, pushHistory, attachHistoryMedia, toggleHistoryStar, removeHistoryItem, medianDuration, listPromptHistory, pushPromptHistory, togglePromptStar, readSeedMode, writeSeedMode, readLastSeed, writeLastSeed, randomSeed, PLUGIN_VERSION, type PromptHistoryItem, type SeedMode, getImageSizeOptions, listPresets, pushPreset, removePreset, listOpenTimes, pushOpenTime, type StudioPreset } from './studio.ts'
@@ -115,7 +116,7 @@ function pageOfTab(tab: TabType): string {
  * @returns 摘要文本。
  */
 function jobLabel(prompt: string, batch: number): string {
-  const head = prompt.length > 18 ? `${prompt.slice(0, 18)}…` : (prompt || '（空提示词）')
+  const head = prompt.length > 18 ? `${prompt.slice(0, 18)}…` : (prompt || t('（空提示词）'))
   return batch > 1 ? `${head} ×${batch}` : head
 }
 
@@ -159,30 +160,30 @@ function afterNextFrame(cb: () => void): () => void {
 function pageCrashCard(page: string, error: unknown, onReload: () => void): unknown {
   const err = error instanceof Error ? error : new Error(String(error))
   return createElement('div', { className: 'agnes-page-crash', 'data-ag-page-crash': page },
-    createElement('div', { className: 'agnes-page-crash-title' }, `「${page}」页崩了`),
+    createElement('div', { className: 'agnes-page-crash-title' }, t('「{0}」页崩了', [page])),
     createElement('div', { className: 'agnes-page-crash-msg' }, (err.message || String(error)).slice(0, 400)),
     createElement('div', { className: 'agnes-page-crash-actions' },
       createElement('button', {
         className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
-        title: '复制一份脱敏的故障信息（不含 Key）',
+        title: t('复制一份脱敏的故障信息（不含 Key）'),
         onClick: () => {
           const lines = [
-            `插件：dsh-agnes-studio v${PLUGIN_VERSION}`,
-            `页签：${page}`,
-            `错误：${err.message}`,
-            `堆栈：${(err.stack ?? '').slice(0, 600)}`,
-            `时间：${new Date().toISOString()}`,
-            `UA：${navigator.userAgent}`,
+            t('插件：dsh-agnes-studio v{0}', [PLUGIN_VERSION]),
+            t('页签：{0}', [page]),
+            t('错误：{0}', [err.message]),
+            t('堆栈：{0}', [(err.stack ?? '').slice(0, 600)]),
+            t('时间：{0}', [new Date().toISOString()]),
+            t('UA：{0}', [navigator.userAgent]),
           ]
           void copyTextToClipboard(lines.join('\n'))
         },
-      }, '复制诊断'),
+      }, t('复制诊断')),
       createElement('button', {
         className: 'agnes-btn agnes-btn-sm agnes-btn-primary',
         onClick: onReload,
-      }, '仅重载此页'),
+      }, t('仅重载此页')),
     ),
-    createElement('div', { className: 'agnes-page-crash-hint' }, '只有这一页受影响，其它页签照常可用。'),
+    createElement('div', { className: 'agnes-page-crash-hint' }, t('只有这一页受影响，其它页签照常可用。')),
   )
 }
 
@@ -266,9 +267,9 @@ function QueueChip(props: {
   const queued = jobs.filter((j: JobRecord) => j.status === 'queued').length
   const pending = jobs.filter((j: JobRecord) => j.status === 'failed' || j.status === 'canceled' || j.status === 'interrupted').length
   const parts: string[] = []
-  if (running > 0) parts.push(`${running} 运行`)
-  if (queued > 0) parts.push(`${queued} 排队`)
-  if (pending > 0) parts.push(`${pending} 待处理`)
+  if (running > 0) parts.push(t('{0} 运行', [running]))
+  if (queued > 0) parts.push(t('{0} 排队', [queued]))
+  if (pending > 0) parts.push(t('{0} 待处理', [pending]))
   if (parts.length === 0) return null
 
   // 最新在前：用户关心的是「刚排的那个」
@@ -278,22 +279,22 @@ function QueueChip(props: {
     createElement('button', {
       className: `agnes-queue-chip${open ? ' active' : ''}`,
       onClick: onToggle,
-      title: '生成队列：点开可逐条取消 / 重试',
+      title: t('生成队列：点开可逐条取消 / 重试'),
     }, `⚡ ${parts.join(' · ')}`),
     open
       ? createElement('div', { className: 'agnes-queue-pop' },
           createElement('div', { className: 'agnes-queue-head' },
-            createElement('span', null, '生成队列'),
+            createElement('span', null, t('生成队列')),
             createElement('span', { className: 'agnes-queue-head-actions' },
               createElement('button', {
                 className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
                 onClick: onToggle,
-              }, '收起'),
+              }, t('收起')),
               createElement('button', {
                 className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
                 onClick: onClear,
-                title: '只清掉已结束的，运行中与排队中的保留',
-              }, '清空已结束'),
+                title: t('只清掉已结束的，运行中与排队中的保留'),
+              }, t('清空已结束')),
             ),
           ),
           createElement('div', { className: 'agnes-queue-list' },
@@ -302,35 +303,35 @@ function QueueChip(props: {
                 createElement('span', { className: 'agnes-queue-dot' }),
                 createElement('span', { className: 'agnes-queue-label', title: j.label }, j.label),
                 createElement('span', { className: 'agnes-queue-state' },
-                  j.canceling ? '取消中…' : (JOB_STATUS_LABEL[j.status] ?? j.status),
+                  j.canceling ? t('取消中…') : t(JOB_STATUS_LABEL[j.status] ?? j.status),
                 ),
                 j.status === 'running'
                   ? createElement('button', {
                       className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
                       onClick: () => onCancel(j.id),
                       title: j.kind === 'video'
-                        ? '只停止等待：平台侧任务撤销不了'
-                        : '中断这次请求',
-                    }, j.kind === 'video' ? '停止等待' : '取消')
+                        ? t('只停止等待：平台侧任务撤销不了')
+                        : t('中断这次请求'),
+                    }, j.kind === 'video' ? t('停止等待') : t('取消'))
                   : j.status === 'queued'
                     ? createElement('button', {
                         className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
                         onClick: () => onCancel(j.id),
-                      }, '取消')
-                    : (j.status === 'failed' || j.status === 'canceled' || j.status === 'interrupted')
-                      ? createElement('button', {
-                          className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
-                          onClick: () => onRetry(j.id),
-                          title: j.dropped && j.dropped > 0
-                            ? `原参数里有 ${j.dropped} 张本机图片没存下来，重试将不带它们`
-                            : '用提交时的原参数再跑一次',
-                        }, '重试')
+                      }, t('取消'))
+                      : (j.status === 'failed' || j.status === 'canceled' || j.status === 'interrupted')
+                        ? createElement('button', {
+                            className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+                            onClick: () => onRetry(j.id),
+                            title: j.dropped && j.dropped > 0
+                              ? t('原参数里有 {0} 张本机图片没存下来，重试将不带它们', [j.dropped])
+                              : t('用提交时的原参数再跑一次'),
+                          }, t('重试'))
                       : null,
               ),
             ),
           ),
           jobs.some((j: JobRecord) => j.status === 'failed')
-            ? createElement('div', { className: 'agnes-queue-note' }, '失败任务的原参数已保留，点「重试」原样再跑一次。')
+            ? createElement('div', { className: 'agnes-queue-note' }, t('失败任务的原参数已保留，点「重试」原样再跑一次。'))
             : null,
         )
       : null,
@@ -349,18 +350,19 @@ function OpenMetrics(props: { times: number[] }): unknown {
     ? Math.round((sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2)
     : sorted[(sorted.length - 1) / 2]
   return createElement('div', { className: 'agnes-open-metrics' },
-    createElement('div', { className: 'agnes-section-title' }, '面板打开耗时（最近 10 次）'),
+    createElement('div', { className: 'agnes-section-title' }, t('面板打开耗时（最近 10 次）')),
     createElement('div', { className: 'agnes-open-metrics-row' },
       ...times.map((ms, i) => createElement('span', { key: `${i}:${ms}`, className: 'agnes-open-metrics-chip' }, `${ms}ms`)),
     ),
     createElement('div', { className: 'agnes-hint', style: { marginTop: '4px' } },
-      `中位 ${mid}ms。口径：面板挂载 → 首帧绘制（不含点击侧栏的等待）。`,
+      t('中位 {0}ms。口径：面板挂载 → 首帧绘制（不含点击侧栏的等待）。', [mid]),
     ),
   )
 }
 
 /** 主面板组件。 */
 export function StudioPanel({ onClose, sendTask }: PanelProps) {
+  useI18n()
   injectStyles()
 
   // ── Core state ─────────────────────────────────────────────────────────
@@ -507,8 +509,8 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
       const imgModels = { ...models.image }
       const vidModels = { ...models.video }
       custom.forEach(m => {
-        if (m.type === 'image') imgModels[m.id] = `${m.name} (自定义)`
-        if (m.type === 'video') vidModels[m.id] = `${m.name} (自定义)`
+        if (m.type === 'image') imgModels[m.id] = t('{0} (自定义)', [m.name])
+        if (m.type === 'video') vidModels[m.id] = t('{0} (自定义)', [m.name])
       })
       setImageModels(imgModels)
       setVideoModels(vidModels)
@@ -616,7 +618,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
     // 只有当前打开的那份才同步进内存，否则会把用户正在看的项目覆盖掉
     if (projectRef.current?.id === updated.id) setProject(updated)
     // 回写是静默的，用户不知道结果已经进了项目 —— 说一声
-    setNotice(note ?? `已写入「场景 ${scene.index + 1}」`)
+    setNotice(note ?? t('已写入「场景 {0}」', [scene.index + 1]))
   }, [])
 
   // ── 生成队列：参数快照 / 执行器 / 入队（T1）─────────────────────────────
@@ -748,7 +750,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
    */
   const runImageJob = useCallback(async (params: ImageJobParams, ctl: JobControl): Promise<JobOutcome> => {
     const total = Math.max(1, params.batch)
-    setLoadingText(total > 1 ? `生成图片中（1/${total}）...` : '生成图片中...')
+    setLoadingText(total > 1 ? t('生成图片中（1/{0}）...', [total]) : t('生成图片中...'))
     // 单张没有真实进度：保持 0，界面显示不确定进度条 + 秒表（不再用定时器假装）
     setProgress(0)
     setError('')
@@ -766,11 +768,11 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
       for (let i = 0; i < total; i++) {
         if (ctl.signal.aborted) {
           setNotice(produced.length > 0
-            ? `已取消本任务（已出的 ${produced.length} 张保留，剩余未提交）`
-            : '已取消本次请求（宿主若已转发给厂商，仍可能计一次调用）')
+            ? t('已取消本任务（已出的 {0} 张保留，剩余未提交）', [produced.length])
+            : t('已取消本次请求（宿主若已转发给厂商，仍可能计一次调用）'))
           return 'canceled'
         }
-        if (total > 1) setLoadingText(`生成图片中（${i + 1}/${total}）...`)
+        if (total > 1) setLoadingText(t('生成图片中（{0}/{1}）...', [i + 1, total]))
         // JSON 会把数组里的 undefined 写成 null，读回来要还原成「不传种子」
         const usedSeed = params.seeds[i] ?? undefined
         const resp = await generateImage({
@@ -821,17 +823,17 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
         params.scene,
         'image',
         lastUrl,
-        params.scene && total > 1 ? `已写入「场景 ${params.scene.index + 1}」（取最后一张）` : undefined,
+        params.scene && total > 1 ? t('已写入「场景 {0}」（取最后一张）', [params.scene.index + 1]) : undefined,
       )
       return 'done'
     } catch (e) {
       if (ctl.signal.aborted) {
         setNotice(produced.length > 0
-          ? `已取消本任务（已出的 ${produced.length} 张保留）`
-          : '已取消本次请求（宿主若已转发给厂商，仍可能计一次调用）')
+          ? t('已取消本任务（已出的 {0} 张保留）', [produced.length])
+          : t('已取消本次请求（宿主若已转发给厂商，仍可能计一次调用）'))
         return 'canceled'
       }
-      const message = e instanceof Error ? e.message : '图片生成失败'
+      const message = e instanceof Error ? e.message : t('图片生成失败')
       setError(message)
       if (looksLikeKeyProblem(message)) {
         setKeyStatus('missing')
@@ -853,7 +855,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
    * @param ctl - 取消控制柄；视频取消 = 置停止标记，下一轮轮询退出。
    */
   const runVideoJob = useCallback(async (params: VideoJobParams, ctl: JobControl): Promise<JobOutcome> => {
-    setLoadingText('提交视频任务...')
+    setLoadingText(t('提交视频任务...'))
     setProgress(0)
     setError('')
     setNotice('')
@@ -881,7 +883,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
         seed: usedSeed,
       })
 
-      setLoadingText('视频生成中...')
+      setLoadingText(t('视频生成中...'))
 
       let attempts = 0
       const maxAttempts = 180
@@ -889,7 +891,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
         await new Promise(r => setTimeout(r, 3000))
         if (ctl.stopRequested()) {
           // 只是不再等它；平台侧的任务可能还在跑，所以措辞要准确
-          setNotice('已停止等待。任务可能仍在平台侧生成，稍后可从平台查看。')
+          setNotice(t('已停止等待。任务可能仍在平台侧生成，稍后可从平台查看。'))
           return 'canceled'
         }
         attempts++
@@ -923,15 +925,15 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
         }
 
         if (status.status === 'failed') {
-          throw new Error(status.error || '视频生成失败')
+          throw new Error(status.error || t('视频生成失败'))
         }
 
-        setLoadingText(`视频生成中... ${status.progress || 0}%`)
+        setLoadingText(t('视频生成中... {0}%', [status.progress || 0]))
       }
 
-      throw new Error('视频生成超时')
+      throw new Error(t('视频生成超时'))
     } catch (e) {
-      const message = e instanceof Error ? e.message : '视频生成失败'
+      const message = e instanceof Error ? e.message : t('视频生成失败')
       setError(message)
       if (looksLikeKeyProblem(message)) {
         setKeyStatus('missing')
@@ -978,7 +980,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
    * 并把原因写在控件旁边，而不是等失败了让用户从错误里猜。
    */
   const blockReason = tab === 'video' && videoMode === 'keyframe' && !firstFrame
-    ? '首尾帧模式需要先上传首帧（尾帧可选）'
+    ? t('首尾帧模式需要先上传首帧（尾帧可选）')
     : ''
 
   /**
@@ -990,22 +992,22 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
    */
   const handleGenerateImage = useCallback(() => {
     if (!prompt.trim()) return
-    if (loadingState) { setNotice('场景生成进行中，稍后再排队'); return }
+    if (loadingState) { setNotice(t('场景生成进行中，稍后再排队')); return }
     const params = buildImageParams()
     queue.enqueue('image', jobLabel(params.prompt, params.batch), params)
     setNotice(params.batch > 1
-      ? `已排队：本批 ${params.batch} 张，队列会一张接一张出`
-      : '已排队，队列会按顺序执行')
+      ? t('已排队：本批 {0} 张，队列会一张接一张出', [params.batch])
+      : t('已排队，队列会按顺序执行'))
   }, [prompt, loadingState, buildImageParams])
 
   /** 入队一个视频任务（同上）。 */
   const handleGenerateVideo = useCallback(() => {
     if (!prompt.trim()) return
     if (blockReason) { setNotice(blockReason); return }
-    if (loadingState) { setNotice('场景生成进行中，稍后再排队'); return }
+    if (loadingState) { setNotice(t('场景生成进行中，稍后再排队')); return }
     const params = buildVideoParams()
     queue.enqueue('video', jobLabel(params.prompt, 1), params)
-    setNotice('已排队：提交后按顺序执行')
+    setNotice(t('已排队：提交后按顺序执行'))
   }, [prompt, blockReason, loadingState, buildVideoParams])
 
   /**
@@ -1016,11 +1018,11 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
    */
   const stopCurrentJob = useCallback(() => {
     const running = queue.snapshot().find(j => j.status === 'running')
-    if (running === undefined) { setNotice('当前没有在跑的任务'); return }
+    if (running === undefined) { setNotice(t('当前没有在跑的任务')); return }
     queue.cancelRunning()
     setNotice(running.kind === 'video'
-      ? '已停止等待。任务可能仍在平台侧生成，稍后可从平台查看。'
-      : '已请求取消：正在中断这次请求…')
+      ? t('已停止等待。任务可能仍在平台侧生成，稍后可从平台查看。')
+      : t('已请求取消：正在中断这次请求…'))
   }, [])
 
   // ── 生成中的秒表 ───────────────────────────────────────────────────────
@@ -1072,8 +1074,8 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
     }
     setNotice(
       mode === 'seed'
-        ? `已锁定种子 ${item.seed}`
-        : mode === 'prompt' ? '已回填提示词' : '已回填这条的参数',
+        ? t('已锁定种子 {0}', [item.seed])
+        : mode === 'prompt' ? t('已回填提示词') : t('已回填这条的参数'),
     )
   }, [imageModels, videoModels])
 
@@ -1083,7 +1085,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
 
   const handleDeleteHistory = useCallback((id: string) => {
     setHistory(removeHistoryItem(id))
-    setNotice('已删除该条历史')
+    setNotice(t('已删除该条历史'))
   }, [])
 
   const handleUsePrompt = useCallback((text: string) => setPrompt(text), [])
@@ -1101,20 +1103,20 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
    */
   const handleCopyDiag = useCallback(() => {
     const lines = [
-      `插件：dsh-agnes-studio v${PLUGIN_VERSION}`,
-      `页签：${tab}`,
-      `模型：${tab === 'video' ? selectedVideoModel : selectedImageModel}`,
-      `参数：${tab === 'video'
+      t('插件：dsh-agnes-studio v{0}', [PLUGIN_VERSION]),
+      t('页签：{0}', [tab]),
+      t('模型：{0}', [tab === 'video' ? selectedVideoModel : selectedImageModel]),
+      t('参数：{0}', [tab === 'video'
         ? `${videoResolution} ${videoAspectRatio} ${videoDuration}s ${videoMode}`
-        : `${imageSize} ${imageRatio}${batch > 1 ? ` ×${batch}` : ''}`}`,
-      `种子：${seedMode === 'random' ? '随机' : `${String(seed)}（${seedMode}）`}`,
-      `已用：${(elapsedMs / 1000).toFixed(1)}s`,
-      `时间：${new Date().toISOString()}`,
-      `错误：${error}`,
-      `UA：${navigator.userAgent}`,
+        : `${imageSize} ${imageRatio}${batch > 1 ? ` ×${batch}` : ''}`]),
+      t('种子：{0}', [seedMode === 'random' ? t('随机') : `${String(seed)}（${seedMode}）`]),
+      t('已用：{0}s', [(elapsedMs / 1000).toFixed(1)]),
+      t('时间：{0}', [new Date().toISOString()]),
+      t('错误：{0}', [error]),
+      t('UA：{0}', [navigator.userAgent]),
     ]
     void copyTextToClipboard(lines.join('\n'))
-    setNotice('诊断信息已复制（不含 Key）')
+    setNotice(t('诊断信息已复制（不含 Key）'))
   }, [tab, selectedImageModel, selectedVideoModel, imageSize, imageRatio, videoResolution, videoAspectRatio, videoDuration, videoMode, seed, seedMode, batch, elapsedMs, error])
 
   // ── 键盘与粘贴 ─────────────────────────────────────────────────────────
@@ -1186,7 +1188,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
         }
         if (urls.length > 0) {
           setRefImages(prev => [...prev, ...urls])
-          setNotice(`已粘贴 ${urls.length} 张图作为参考图`)
+          setNotice(t('已粘贴 {0} 张图作为参考图', [urls.length]))
         }
       })()
     }
@@ -1204,7 +1206,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
       if (!file) return
 
       if (!isSupportedScript(file.name)) {
-        setError('不支持的文件格式。支持 .txt, .md, .json')
+        setError(t('不支持的文件格式。支持 .txt, .md, .json'))
         return
       }
 
@@ -1216,7 +1218,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
         try {
           const scenes = parseScript(file.name, content)
           if (scenes.length === 0) {
-            setError('未能从文件中解析出任何场景')
+            setError(t('未能从文件中解析出任何场景'))
             return
           }
 
@@ -1235,7 +1237,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
           setTab('storyboard')
           setError('')
         } catch (e) {
-          setError(e instanceof Error ? e.message : '解析失败')
+          setError(e instanceof Error ? e.message : t('解析失败'))
         }
       }
       reader.readAsText(file)
@@ -1311,7 +1313,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
     if (!scene.prompt.trim()) return
 
     setLoadingState(true)
-    setLoadingText(`生成场景 ${idx + 1} 图片...`)
+    setLoadingText(t('生成场景 {0} 图片...', [idx + 1]))
     setProgress(0)
     setError('')
 
@@ -1344,7 +1346,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
       const updated = { ...project, scenes, updatedAt: Date.now() }
       setProject(updated)
       saveProject(updated)
-      setError(e instanceof Error ? e.message : '生成失败')
+      setError(e instanceof Error ? e.message : t('生成失败'))
     } finally {
       setLoadingState(false)
       setLoadingText('')
@@ -1368,7 +1370,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
       const scene = project.scenes[i]
       if (!scene.prompt.trim()) continue
 
-      setLoadingText(`生成场景 ${i + 1}/${project.scenes.length}...`)
+      setLoadingText(t('生成场景 {0}/{1}...', [i + 1, project.scenes.length]))
       setProgress(Math.round((done / total) * 100))
 
       try {
@@ -1425,8 +1427,8 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
     setLoadingText('')
     setProgress(100)
     setNotice(failed > 0
-      ? `批量完成：成功 ${total - failed} 张、失败 ${failed} 张（失败原因已写回各场景）`
-      : `批量完成：${total} 张`)
+      ? t('批量完成：成功 {0} 张、失败 {1} 张（失败原因已写回各场景）', [total - failed, failed])
+      : t('批量完成：{0} 张', [total]))
   }, [project, loading, selectedImageModel, imageSize, imageRatio, seedFor, newBatchId, persistHistoryMedia])
 
   // ── Download ───────────────────────────────────────────────────────────
@@ -1479,8 +1481,8 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
     const imgModels = { ...IMAGE_MODEL_OPTIONS }
     const vidModels = { ...VIDEO_MODEL_OPTIONS }
     updated.forEach(m => {
-      if (m.type === 'image') imgModels[m.id] = `${m.name} (自定义)`
-      if (m.type === 'video') vidModels[m.id] = `${m.name} (自定义)`
+      if (m.type === 'image') imgModels[m.id] = t('{0} (自定义)', [m.name])
+      if (m.type === 'video') vidModels[m.id] = t('{0} (自定义)', [m.name])
     })
     setImageModels(imgModels)
     setVideoModels(vidModels)
@@ -1499,8 +1501,8 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
     const imgModels = { ...IMAGE_MODEL_OPTIONS }
     const vidModels = { ...VIDEO_MODEL_OPTIONS }
     updated.forEach(m => {
-      if (m.type === 'image') imgModels[m.id] = `${m.name} (自定义)`
-      if (m.type === 'video') vidModels[m.id] = `${m.name} (自定义)`
+      if (m.type === 'image') imgModels[m.id] = t('{0} (自定义)', [m.name])
+      if (m.type === 'video') vidModels[m.id] = t('{0} (自定义)', [m.name])
     })
     setImageModels(imgModels)
     setVideoModels(vidModels)
@@ -1536,7 +1538,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
       if (p.seconds) setVideoDuration(p.seconds)
       setTab('video')
     }
-    setNotice(`已应用预设「${p.name}」`)
+    setNotice(t('已应用预设「{0}」', [p.name]))
   }, [imageModels, videoModels, selectedImageModel, imageSize, selectedVideoModel])
 
   /**
@@ -1550,7 +1552,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
       ? { kind: 'video', name: trimmed, model: selectedVideoModel, size: videoResolution, ratio: videoAspectRatio, mode: videoMode, seconds: videoDuration }
       : { kind: 'image', name: trimmed, model: selectedImageModel, size: imageSize, ratio: imageRatio }
     setPresets(pushPreset(base))
-    setNotice(`已存为预设「${trimmed}」`)
+    setNotice(t('已存为预设「{0}」', [trimmed]))
   }, [tab, selectedImageModel, imageSize, imageRatio, selectedVideoModel, videoResolution, videoAspectRatio, videoMode, videoDuration])
 
   /** 删除一个预设（内置的也允许删，删了不会被重新种回来）。 */
@@ -1573,7 +1575,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
     setVideoMode('keyframe')
     setFirstFrame(url)
     setLastFrame('')
-    setNotice('已把上一段设为首帧：改写提示词即可生成下一段（当前直接传视频地址，真·抽帧需宿主配合）')
+    setNotice(t('已把上一段设为首帧：改写提示词即可生成下一段（当前直接传视频地址，真·抽帧需宿主配合）'))
   }, [])
 
   // ── T4：画布 → 生成页的跨节点动作 ────────────────────────────────────────
@@ -1587,7 +1589,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
   const handleCanvasWritePrompt = useCallback((text: string, target: 'image' | 'video') => {
     setPrompt(text)
     setTab(target)
-    setNotice('已写到提示词页，可继续修改后生成')
+    setNotice(t('已写到提示词页，可继续修改后生成'))
   }, [])
 
   /**
@@ -1609,7 +1611,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
     }
     setTab('video')
     queue.enqueue('video', jobLabel(params.prompt, 1), params)
-    setNotice('已排队：图生视频任务（可在 dock 的队列里取消）')
+    setNotice(t('已排队：图生视频任务（可在 dock 的队列里取消）'))
   }, [selectedVideoModel, videoDuration, videoResolution, videoAspectRatio])
 
   /**
@@ -1621,7 +1623,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
     setTab('image')
     if (!refImages.includes(url)) setRefImages([...refImages, url])
     if (text.trim()) setPrompt(text)
-    setNotice('已把这张图放进参考图，写好提示词即可生成')
+    setNotice(t('已把这张图放进参考图，写好提示词即可生成'))
   }, [refImages])
 
   /**
@@ -1642,7 +1644,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
       seeds,
       batch: 1,
     })
-    setNotice('已排队：配图任务（可在 dock 的队列里取消）')
+    setNotice(t('已排队：配图任务（可在 dock 的队列里取消）'))
   }, [seedFor, selectedImageModel, imageSize, imageRatio])
 
   /**
@@ -1657,7 +1659,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
     setFirstFrame(url)
     setLastFrame('')
     if (text.trim()) setPrompt(text)
-    setNotice('已把该视频地址设为首帧：确认提示词后生成（真·抽帧需宿主配合）')
+    setNotice(t('已把该视频地址设为首帧：确认提示词后生成（真·抽帧需宿主配合）'))
   }, [])
 
   // ═════════════════════════════════════════════════════════════════════════
@@ -1809,7 +1811,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
         onPromptChange: setPrompt,
         loading,
         loadingText: loadingText || (loading
-          ? (jobs.find((j: JobRecord) => j.status === 'running')?.kind === 'video' ? '视频生成中...' : '生成图片中...')
+          ? (jobs.find((j: JobRecord) => j.status === 'running')?.kind === 'video' ? t('视频生成中...') : t('生成图片中...'))
           : ''),
         progress,
         result,
@@ -1971,22 +1973,22 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
                     setParamsOpen(next)
                     try { localStorage?.setItem(PARAMS_OPEN_KEY, next ? '1' : '0') } catch { /* ignore */ }
                   },
-                  title: paramsOpen ? '收起参数区，让画面更大' : '展开参数区',
-                }, paramsOpen ? '收起参数' : '参数'),
+                  title: paramsOpen ? t('收起参数区，让画面更大') : t('展开参数区'),
+                }, paramsOpen ? t('收起参数') : t('参数')),
                 createElement('button', {
                   className: 'agnes-btn agnes-btn-primary agnes-dock-go',
                   // 生成中**不**禁用：再点一次就是排队（T1 的连点排 N 个）。
                   // 只有「没写提示词」和「提交前校验没过」才拦。
                   disabled: loadingState || !prompt.trim() || blockReason !== '',
                   title: blockReason
-                    || (loadingState ? '场景生成进行中，稍后再排队'
-                      : jobs.some((j: JobRecord) => j.status === 'queued') ? '队列里还有任务，点一下继续排队' : ''),
+                    || (loadingState ? t('场景生成进行中，稍后再排队')
+                      : jobs.some((j: JobRecord) => j.status === 'queued') ? t('队列里还有任务，点一下继续排队') : ''),
                   onClick: tab === 'image' ? handleGenerateImage : handleGenerateVideo,
                   // 文案恒定是「生成」：这个按钮的语义已经变成「入队」，
                   // 生成中的进度在预览区（骨架 + 秒表）里看，按钮不兼职当状态灯
                 }, jobs.some((j: JobRecord) => j.status === 'queued')
-                  ? `生成（${jobs.filter((j: JobRecord) => j.status === 'queued').length} 排队）`
-                  : '生成'),
+                  ? t('生成（{0} 排队）', [jobs.filter((j: JobRecord) => j.status === 'queued').length])
+                  : t('生成')),
               )
             : null,
           createElement(QueueChip, {
@@ -2010,13 +2012,13 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
 
     createElement('div', { className: 'agnes-statusbar' },
       createElement('div', { className: 'agnes-status-dot' }),
-      createElement('span', null, keyStatus === 'missing' ? 'API 未连接（缺 Key）' : 'API 已连接'),
+      createElement('span', null, keyStatus === 'missing' ? t('API 未连接（缺 Key）') : t('API 已连接')),
       keyStatus === 'missing' ? createElement('button', {
         className: 'agnes-statusbar-link',
         onClick: () => setGuideOpen(true),
-      }, '如何配置 Key') : null,
-      project ? createElement('span', null, `${project.scenes.length} 个场景`) : null,
-      result ? createElement('span', null, `已生成 ${result.type === 'image' ? '图片' : '视频'}`) : null,
+      }, t('如何配置 Key')) : null,
+      project ? createElement('span', null, t('{0} 个场景', [project.scenes.length])) : null,
+      result ? createElement('span', null, t('已生成 {0}', [result.type === 'image' ? t('图片') : t('视频')])) : null,
       // 队列状态常驻状态栏：dock 可以横向滑走，这里保证随时看得到
       (() => {
         const running = jobs.filter((j: JobRecord) => j.status === 'running').length
@@ -2024,8 +2026,8 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
         if (running === 0 && queued === 0) return null
         return createElement('span', {
           style: { fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)', fontVariantNumeric: 'tabular-nums' },
-          title: '生成队列（点 dock 右侧的 ⚡ 可逐条取消 / 重试）',
-        }, `${running} 运行 · ${queued} 排队`)
+          title: t('生成队列（点 dock 右侧的 ⚡ 可逐条取消 / 重试）'),
+        }, t('{0} 运行 · {1} 排队', [running, queued]))
       })(),
       (tab === 'image' || tab === 'video') ? createElement('span', {
         style: { marginLeft: 'auto', fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)' },

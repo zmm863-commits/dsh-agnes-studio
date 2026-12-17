@@ -11,6 +11,7 @@
  * 不填就表示"不改"，填了就覆盖。
  */
 import { createElement, useCallback, useEffect, useState } from './react-shim.ts'
+import { t, getLocaleTag } from './i18n.ts'
 import { iconSvg } from './icons.ts'
 import { clearModelCatalog, loadModelCatalog, type ModelCatalog, type ModelOption } from './models-catalog.ts'
 // 「有更新」徽标：模块加载即装标题栏那枚（自愈式 DOM 插入，见 update-badge.tsx），
@@ -113,8 +114,8 @@ function requestJson(url: string, method: 'GET' | 'POST', body?: unknown): Promi
       try { data = JSON.parse(xhr.responseText) as Record<string, unknown> } catch { data = { raw: xhr.responseText.slice(0, 200) } }
       resolve({ status: xhr.status, data })
     }
-    xhr.onerror = () => reject(new Error('网络错误：连不上本机后端'))
-    xhr.ontimeout = () => reject(new Error('请求超时（10s）：本机后端没有响应'))
+    xhr.onerror = () => reject(new Error(t('网络错误：连不上本机后端')))
+    xhr.ontimeout = () => reject(new Error(t('请求超时（10s）：本机后端没有响应')))
     try {
       xhr.send(body === undefined ? undefined : JSON.stringify(body))
     } catch (e) {
@@ -180,9 +181,9 @@ function DefaultsSection(props: {
       })
       const data = await resp.json() as { ok?: boolean; error?: string }
       if (!resp.ok || data.ok !== true) throw new Error(data.error ?? `HTTP ${resp.status}`)
-      props.onSaved('默认模型已保存，所有对应功能立即生效')
+      props.onSaved(t('默认模型已保存，所有对应功能立即生效'))
     } catch (e) {
-      props.onError(e instanceof Error ? e.message : '保存失败')
+      props.onError(e instanceof Error ? e.message : t('保存失败'))
     } finally { setBusy(false) }
   }, [draft, props])
 
@@ -195,33 +196,33 @@ function DefaultsSection(props: {
   ]
 
   return createElement('div', { className: 'agnes-section' },
-    createElement('div', { className: 'agnes-section-title' }, '默认模型（按用途）'),
+    createElement('div', { className: 'agnes-section-title' }, t('默认模型（按用途）')),
     createElement('div', { style: { ...HINT, marginBottom: '10px' } },
       catalog === null
-        ? (props.catalogError === '' ? '正在读取模型清单…' : `读取模型清单失败：${props.catalogError}`)
+        ? (props.catalogError === '' ? t('正在读取模型清单…') : t('读取模型清单失败：{0}', [props.catalogError]))
         : (() => {
             const all = [...catalog.text, ...catalog.image, ...catalog.video]
             const usable = all.filter(o => o.usable !== false).length
             const blocked = all.length - usable
-            return `可选模型：可用 ${usable} 个` +
-              (blocked > 0 ? `、未配置 Key ${blocked} 个（已置灰）` : '') +
-              `；来源：内置 ${catalog.counts.builtin}、自定义 ${catalog.counts.custom}、厂商在线 ${catalog.counts.live}。`
+            return t('可选模型：可用 {0} 个', [usable]) +
+              (blocked > 0 ? t('、未配置 Key {0} 个（已置灰）', [blocked]) : '') +
+              t('；来源：内置 {0}、自定义 {1}、厂商在线 {2}。', [catalog.counts.builtin, catalog.counts.custom, catalog.counts.live])
           })() +
           (catalog.failures.length > 0
-            ? `（${catalog.failures.map(f => f.vendor).join('、')} 没能返回列表，已用内置清单兜底）`
+            ? t('（{0} 没能返回列表，已用内置清单兜底）', [catalog.failures.map(f => f.vendor).join(getLocaleTag() === 'en' ? ', ' : '、')])
             : '')),
     createElement('div', { className: 'agnes-mcfg-row' },
       createElement('button', {
         className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
         disabled: props.refreshing,
         onClick: props.onRefresh,
-      }, props.refreshing ? '刷新中…' : '刷新模型列表'),
+      }, props.refreshing ? t('刷新中…') : t('刷新模型列表')),
     ),
     ...rows.map(row => {
       const list = options(row.key)
       const effective = effectiveOf(row.key)
       return createElement('div', { key: row.key, className: 'agnes-mcfg-row' },
-        createElement('span', { className: 'agnes-mcfg-name', style: { minWidth: '54px' } }, row.label),
+        createElement('span', { className: 'agnes-mcfg-name', style: { minWidth: '54px' } }, t(row.label)),
         createElement('select', {
           className: 'agnes-input',
           value: draft[row.key] ?? '',
@@ -235,7 +236,7 @@ function DefaultsSection(props: {
             })
           },
         },
-          createElement('option', { value: '' }, `跟随默认（${effective === '' ? '未返回' : effective}）`),
+          createElement('option', { value: '' }, t('跟随默认（{0}）', [effective === '' ? t('未返回') : effective])),
           ...list.map(option => createElement('option', {
             key: option.id,
             value: option.id,
@@ -243,11 +244,11 @@ function DefaultsSection(props: {
             disabled: option.usable === false,
           }, option.label)),
         ),
-        createElement('span', { style: { ...HINT, minWidth: '190px' } }, row.hint),
+        createElement('span', { style: { ...HINT, minWidth: '190px' } }, t(row.hint)),
       )
     }),
     createElement('div', { className: 'agnes-mcfg-row' },
-      createElement('button', { className: 'agnes-btn agnes-btn-primary', disabled: busy, onClick: () => { void save() } }, '保存默认模型'),
+      createElement('button', { className: 'agnes-btn agnes-btn-primary', disabled: busy, onClick: () => { void save() } }, t('保存默认模型')),
     ),
   )
 }
@@ -269,7 +270,7 @@ function ComfySection() {
         const data = await resp.json() as { baseUrl?: string; checkpoint?: string; hasToken?: boolean }
         setBaseUrl(data.baseUrl ?? '')
         setCheckpoint(data.checkpoint ?? '')
-        setStatus(data.hasToken === true ? '已保存令牌' : '')
+        setStatus(data.hasToken === true ? t('已保存令牌') : '')
       } catch { /* 读不到就当未配置 */ }
     })()
   }, [])
@@ -284,9 +285,9 @@ function ComfySection() {
       const data = await resp.json() as { ok?: boolean; error?: string }
       if (!resp.ok || data.ok !== true) throw new Error(data.error ?? `HTTP ${resp.status}`)
       setToken('')
-      setStatus('已保存')
+      setStatus(t('已保存'))
     } catch (e) {
-      setError(e instanceof Error ? e.message : '保存失败')
+      setError(e instanceof Error ? e.message : t('保存失败'))
     } finally { setBusy(false) }
   }, [baseUrl, token, checkpoint])
 
@@ -297,31 +298,31 @@ function ComfySection() {
       const data = await resp.json() as { ok?: boolean; detail?: string }
       setStatus(data.detail ?? '')
     } catch (e) {
-      setError(e instanceof Error ? e.message : '连接失败')
+      setError(e instanceof Error ? e.message : t('连接失败'))
     } finally { setBusy(false) }
   }, [])
 
   return createElement('div', { className: 'agnes-section' },
-    createElement('div', { className: 'agnes-section-title' }, 'ComfyUI（可选）'),
+    createElement('div', { className: 'agnes-section-title' }, t('ComfyUI（可选）')),
     createElement('div', { style: HINT },
-      '填了就能用本机的 ComfyUI / 仙宫云实例出图。密钥只存本机，不发给浏览器。'),
+      t('填了就能用本机的 ComfyUI / 仙宫云实例出图。密钥只存本机，不发给浏览器。')),
     error !== '' && createElement('div', { className: 'agnes-mcfg-note' }, error),
     status !== '' && createElement('div', { className: 'agnes-mcfg-note' }, status),
     createElement('div', { className: 'agnes-mcfg-row' },
       createElement('input', {
-        className: 'agnes-input', placeholder: '实例地址，例如 https://xxx.x-gpu.com',
+        className: 'agnes-input', placeholder: t('实例地址，例如 https://xxx.x-gpu.com'),
         value: baseUrl, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setBaseUrl(e.target.value),
       }),
       createElement('input', {
-        className: 'agnes-input', placeholder: '访问令牌（可空）', type: 'password',
+        className: 'agnes-input', placeholder: t('访问令牌（可空）'), type: 'password',
         value: token, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setToken(e.target.value),
       }),
       createElement('input', {
-        className: 'agnes-input', placeholder: '默认 checkpoint 名',
+        className: 'agnes-input', placeholder: t('默认 checkpoint 名'),
         value: checkpoint, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setCheckpoint(e.target.value),
       }),
-      createElement('button', { className: 'agnes-btn agnes-btn-primary', disabled: busy, onClick: () => { void save() } }, '保存'),
-      createElement('button', { className: 'agnes-btn agnes-btn-secondary', disabled: busy, onClick: () => { void probe() } }, '测试'),
+      createElement('button', { className: 'agnes-btn agnes-btn-primary', disabled: busy, onClick: () => { void save() } }, t('保存')),
+      createElement('button', { className: 'agnes-btn agnes-btn-secondary', disabled: busy, onClick: () => { void probe() } }, t('测试')),
     ),
   )
 }
@@ -350,12 +351,12 @@ function KeyPoolSection() {
   if (pools.length === 0) return null
 
   return createElement('div', { className: 'agnes-section' },
-    createElement('div', { className: 'agnes-section-title' }, 'KEY 池'),
-    createElement('div', { style: HINT }, '限流按账号算；多把不同账号的 KEY ≈ 多倍并发。加 <厂商>_API_KEY_2 / _3 即可进池。'),
+    createElement('div', { className: 'agnes-section-title' }, t('KEY 池')),
+    createElement('div', { style: HINT }, t('限流按账号算；多把不同账号的 KEY ≈ 多倍并发。加 <厂商>_API_KEY_2 / _3 即可进池。')),
     ...pools.map(pool => createElement('div', { key: pool.vendor, className: 'agnes-mcfg-dsh' },
-      createElement('span', { className: 'agnes-mcfg-name' }, `${pool.vendor}（${pool.size} 把）`),
+      createElement('span', { className: 'agnes-mcfg-name' }, t('{0}（{1} 把）', [pool.vendor, pool.size])),
       createElement('span', { style: HINT }, pool.keys.map(key =>
-        `${key.masked}${key.available ? '' : `（冷却 ${key.cooldownSec}s）`}`).join(' · ')),
+        `${key.masked}${key.available ? '' : t('（冷却 {0}s）', [key.cooldownSec])}`).join(' · ')),
     )),
   )
 }
@@ -444,7 +445,7 @@ export function ModelConfigPanel(): unknown {
       })
       if (!r.ok) throw new Error(String(r.data.error ?? `HTTP ${r.status}`))
       await reload()
-      flash(`${vendor.label} 已保存`)
+      flash(t('{0} 已保存', [vendor.label]))
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -458,7 +459,7 @@ export function ModelConfigPanel(): unknown {
       const r = await postJson('/agnes-studio/api/model-config/vendor', { vendor: vendor.id, clearKey: true })
       if (!r.ok) throw new Error(String(r.data.error ?? `HTTP ${r.status}`))
       await reload()
-      flash(`${vendor.label} 的密钥已清除（会回退到 DSH 凭据 / .env）`)
+      flash(t('{0} 的密钥已清除（会回退到 DSH 凭据 / .env）', [vendor.label]))
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -497,7 +498,7 @@ export function ModelConfigPanel(): unknown {
       if (!r.ok) throw new Error(String(r.data.error ?? `HTTP ${r.status}`))
       setNewModel({ id: '', name: '', kind: 'text', baseUrl: '', apiKey: '' })
       await reload()
-      flash('自定义模型已加入模型清单')
+      flash(t('自定义模型已加入模型清单'))
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -511,7 +512,7 @@ export function ModelConfigPanel(): unknown {
       const r = await postJson('/agnes-studio/api/model-config/remove', { id })
       if (!r.ok) throw new Error(String(r.data.error ?? `HTTP ${r.status}`))
       await reload()
-      flash('已删除')
+      flash(t('已删除'))
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -523,9 +524,9 @@ export function ModelConfigPanel(): unknown {
   if (notReady) {
     return createElement('div', { className: 'agnes-mcfg' },
       createElement('div', { className: 'agnes-section' },
-        createElement('div', { className: 'agnes-section-title' }, '模型配置'),
+        createElement('div', { className: 'agnes-section-title' }, t('模型配置')),
         createElement('div', { style: HINT },
-          '密钥只存本机、只在宿主进程里使用；网页里永远只看到打码后的形态。'),
+          t('密钥只存本机、只在宿主进程里使用；网页里永远只看到打码后的形态。')),
       ),
     )
   }
@@ -533,8 +534,8 @@ export function ModelConfigPanel(): unknown {
   if (view === null) {
     return createElement('div', { className: 'agnes-mcfg' },
       createElement('div', { className: 'agnes-section' },
-        createElement('div', { className: 'agnes-section-title' }, '模型配置'),
-        createElement('div', { style: { ...HINT, color: '#ff9a9a' } }, error === '' ? '读取中…' : `读取失败：${error}`),
+        createElement('div', { className: 'agnes-section-title' }, t('模型配置')),
+        createElement('div', { style: { ...HINT, color: '#ff9a9a' } }, error === '' ? t('读取中…') : t('读取失败：{0}', [error])),
       ),
     )
   }
@@ -560,13 +561,13 @@ export function ModelConfigPanel(): unknown {
         createElement('span', { className: 'agnes-mcfg-name' }, vendor.label),
         createElement('span', {
           className: `agnes-badge${vendor.configured ? ' agnes-mcfg-ok' : ''}`,
-        }, `${SOURCE_LABEL[vendor.source] ?? vendor.source}${vendor.maskedKey === '' ? '' : ' · ' + vendor.maskedKey}`),
+        }, `${t(SOURCE_LABEL[vendor.source] ?? vendor.source)}${vendor.maskedKey === '' ? '' : ' · ' + vendor.maskedKey}`),
       ),
       createElement('div', { className: 'agnes-mcfg-row' },
         createElement('input', {
           style: { ...inputStyle, flex: '1 1 auto' },
           value: d.baseUrl,
-          placeholder: 'Base URL（含 /v1）',
+          placeholder: t('Base URL（含 /v1）'),
           onChange: (e: Event) => {
             const value = (e.target as HTMLInputElement).value
             setDraft(prev => ({ ...prev, [vendor.id]: { ...prev[vendor.id] ?? { baseUrl: '', apiKey: '' }, baseUrl: value } }))
@@ -576,7 +577,7 @@ export function ModelConfigPanel(): unknown {
           style: { ...inputStyle, flex: '0 0 200px' },
           type: 'password',
           value: d.apiKey,
-          placeholder: vendor.configured ? '留空 = 不修改' : '建议用官方卡片填写（此处仍可用）',
+          placeholder: vendor.configured ? t('留空 = 不修改') : t('建议用官方卡片填写（此处仍可用）'),
           onChange: (e: Event) => {
             const value = (e.target as HTMLInputElement).value
             setDraft(prev => ({ ...prev, [vendor.id]: { ...prev[vendor.id] ?? { baseUrl: '', apiKey: '' }, apiKey: value } }))
@@ -586,18 +587,18 @@ export function ModelConfigPanel(): unknown {
           className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
           disabled: busy,
           onClick: () => { void saveVendor(vendor) },
-        }, '保存'),
+        }, t('保存')),
         createElement('button', {
           className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
           disabled: busy || testing === vendor.id,
           onClick: () => { void testVendor(vendor) },
-        }, testing === vendor.id ? '测试中…' : '测试'),
+        }, testing === vendor.id ? t('测试中…') : t('测试')),
         vendor.configured && vendor.source === 'file'
           ? createElement('button', {
               className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
               disabled: busy,
               onClick: () => { void clearVendorKey(vendor) },
-            }, '清除密钥')
+            }, t('清除密钥'))
           : null,
       ),
       result !== undefined
@@ -610,7 +611,7 @@ export function ModelConfigPanel(): unknown {
   return createElement('div', { className: 'agnes-mcfg' },
     // 有更新时这里会出现一枚「x.y.z 可用」（标题栏与插件详情页各还有一枚）
     createElement('div', { className: 'agnes-mcfg-update' }, createElement(UpdateBadgeMount)),
-    error !== '' ? createElement('div', { style: { ...HINT, color: '#ff9a9a', marginBottom: '10px' } }, `操作失败：${error}`) : null,
+    error !== '' ? createElement('div', { style: { ...HINT, color: '#ff9a9a', marginBottom: '10px' } }, t('操作失败：{0}', [error])) : null,
     notice !== '' ? createElement('div', { style: { ...HINT, color: '#7ee0a8', marginBottom: '10px' } }, notice) : null,
 
     // ── 默认模型（按用途）──
@@ -633,7 +634,7 @@ export function ModelConfigPanel(): unknown {
 
     // ── 厂商 ──
     createElement('div', { className: 'agnes-section' },
-      createElement('div', { className: 'agnes-section-title' }, '厂商密钥与端点'),
+      createElement('div', { className: 'agnes-section-title' }, t('厂商密钥与端点')),
       // T3：填写入口指向 DSH 官方「插件配置」卡片。
       // 措辞上只说「两种方式都有效、建议用官方卡片」——**不出现「迁移」字样**，
       // 也绝不暗示旧配置会被清掉（双写策略见 src/index.ts 的 Config 段注释）。
@@ -641,42 +642,42 @@ export function ModelConfigPanel(): unknown {
         className: 'agnes-mcfg-note',
         style: { marginBottom: '8px' },
       },
-        '填写建议用官方入口：插件 → 插件配置 → dsh-agnes-studio。' +
-        '本页输入框仍然有效（两种方式都有效，保存时会同步到同一处），老配置不会丢。'),
+        t('填写建议用官方入口：插件 → 插件配置 → dsh-agnes-studio。') +
+        t('本页输入框仍然有效（两种方式都有效，保存时会同步到同一处），老配置不会丢。')),
       createElement('div', { style: { ...HINT, marginBottom: '10px' } },
-        '旧存储位置：', view.configPath, '。密钥只存本机、只由宿主进程调用时使用，网页里只会看到打码后的形态。优先级：本页配置 → DSH 凭据 → .env。'),
+        t('旧存储位置：'), view.configPath, t('。密钥只存本机、只由宿主进程调用时使用，网页里只会看到打码后的形态。优先级：本页配置 → DSH 凭据 → .env。')),
       ...view.vendors.map(vendorRow),
     ),
 
     // ── 自定义模型 ──
     createElement('div', { className: 'agnes-section' },
-      createElement('div', { className: 'agnes-section-title' }, '自定义模型'),
+      createElement('div', { className: 'agnes-section-title' }, t('自定义模型')),
       createElement('div', { style: { ...HINT, marginBottom: '10px' } },
-        '任何 OpenAI 兼容端点都可以接进来（中转站、本地 vLLM、自建网关）。加进来后会出现在模型下拉框里，带「（自定义）」后缀。'),
+        t('任何 OpenAI 兼容端点都可以接进来（中转站、本地 vLLM、自建网关）。加进来后会出现在模型下拉框里，带「（自定义）」后缀。')),
       view.customModels.length === 0
-        ? createElement('div', { style: HINT }, '还没有自定义模型。')
+        ? createElement('div', { style: HINT }, t('还没有自定义模型。'))
         : createElement('div', null, ...view.customModels.map(model =>
             createElement('div', { key: model.id, className: 'agnes-mcfg-custom' },
               createElement('span', { className: 'agnes-mcfg-name' }, model.name),
               createElement('span', { style: HINT }, `${model.id} · ${model.kind} · ${model.baseUrl}`),
-              createElement('span', { className: 'agnes-badge' }, model.hasKey ? model.maskedKey : '无密钥'),
+              createElement('span', { className: 'agnes-badge' }, model.hasKey ? model.maskedKey : t('无密钥')),
               createElement('button', {
                 className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
                 disabled: busy,
                 onClick: () => { void removeCustom(model.id) },
-              }, '删除'),
+              }, t('删除')),
             ),
           )),
       createElement('div', { className: 'agnes-mcfg-row', style: { marginTop: '10px' } },
         createElement('input', {
           style: { ...inputStyle, flex: '0 0 160px' },
-          placeholder: '模型 id（如 my-gpt）',
+          placeholder: t('模型 id（如 my-gpt）'),
           value: newModel.id,
           onChange: (e: Event) => setNewModel(prev => ({ ...prev, id: (e.target as HTMLInputElement).value })),
         }),
         createElement('input', {
           style: { ...inputStyle, flex: '0 0 160px' },
-          placeholder: '显示名（可选）',
+          placeholder: t('显示名（可选）'),
           value: newModel.name,
           onChange: (e: Event) => setNewModel(prev => ({ ...prev, name: (e.target as HTMLInputElement).value })),
         }),
@@ -685,20 +686,20 @@ export function ModelConfigPanel(): unknown {
           value: newModel.kind,
           onChange: (e: Event) => setNewModel(prev => ({ ...prev, kind: (e.target as HTMLSelectElement).value as 'text' })),
         },
-          createElement('option', { value: 'text' }, '文本'),
-          createElement('option', { value: 'image' }, '图像'),
-          createElement('option', { value: 'video' }, '视频'),
+          createElement('option', { value: 'text' }, t('文本')),
+          createElement('option', { value: 'image' }, t('图像')),
+          createElement('option', { value: 'video' }, t('视频')),
         ),
         createElement('input', {
           style: { ...inputStyle, flex: '1 1 auto' },
-          placeholder: 'Base URL（含 /v1）',
+          placeholder: t('Base URL（含 /v1）'),
           value: newModel.baseUrl,
           onChange: (e: Event) => setNewModel(prev => ({ ...prev, baseUrl: (e.target as HTMLInputElement).value })),
         }),
         createElement('input', {
           style: { ...inputStyle, flex: '0 0 160px' },
           type: 'password',
-          placeholder: 'API Key（可空）',
+          placeholder: t('API Key（可空）'),
           value: newModel.apiKey,
           onChange: (e: Event) => setNewModel(prev => ({ ...prev, apiKey: (e.target as HTMLInputElement).value })),
         }),
@@ -706,7 +707,7 @@ export function ModelConfigPanel(): unknown {
           className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
           disabled: busy || newModel.id.trim() === '' || newModel.baseUrl.trim() === '',
           onClick: () => { void addCustom() },
-        }, '添加'),
+        }, t('添加')),
       ),
     ),
 
@@ -724,24 +725,24 @@ export function ModelConfigPanel(): unknown {
       }
       const rows = [...merged.entries()]
       return createElement('div', { className: 'agnes-section' },
-        createElement('div', { className: 'agnes-section-title' }, 'DSH 已配置的模型'),
+        createElement('div', { className: 'agnes-section-title' }, t('DSH 已配置的模型')),
         view.dsh.available
           ? createElement('div', null,
               createElement('div', { style: { ...HINT, marginBottom: '8px' } },
-                `DSH 里有 ${rows.length} 个厂商路由（已按「+ 自动识图」归并）。它们由 DSH 自己管密钥，本页只做展示；想在这里用，就把同一把 Key 填到上面。`),
+                t('DSH 里有 {0} 个厂商路由（已按「+ 自动识图」归并）。它们由 DSH 自己管密钥，本页只做展示；想在这里用，就把同一把 Key 填到上面。', [rows.length])),
               ...rows.map(([name, entry]) =>
                 createElement('div', { key: name, className: 'agnes-mcfg-dsh' },
                   createElement('span', { className: 'agnes-mcfg-name' }, name),
                   createElement('span', { style: entry.error !== undefined ? { ...HINT, color: 'var(--ag-warn, #f0b46a)' } : HINT },
                     entry.models.length > 0
-                      ? `${entry.models.length} 个模型：${entry.models.slice(0, 6).join('、')}${entry.models.length > 6 ? '…' : ''}`
+                      ? t('{0} 个模型：{1}{2}', [entry.models.length, entry.models.slice(0, 6).join(getLocaleTag() === 'en' ? ', ' : '、'), entry.models.length > 6 ? '…' : ''])
                       : entry.error !== undefined
-                        ? `读取失败：${entry.error}`
-                        : '适配器没有列出模型（部分厂商不暴露 /models）'),
+                        ? t('读取失败：{0}', [entry.error])
+                        : t('适配器没有列出模型（部分厂商不暴露 /models）')),
                 ),
               ),
             )
-          : createElement('div', { style: HINT }, '宿主没有暴露 llm 服务（或没有配置任何厂商），这里为空。'),
+          : createElement('div', { style: HINT }, t('宿主没有暴露 llm 服务（或没有配置任何厂商），这里为空。')),
       )
     })(),
 
