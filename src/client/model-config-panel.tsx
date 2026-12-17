@@ -17,6 +17,8 @@ import { clearModelCatalog, loadModelCatalog, type ModelCatalog, type ModelOptio
 // 「有更新」徽标：模块加载即装标题栏那枚（自愈式 DOM 插入，见 update-badge.tsx），
 // 页面里那枚由下方 <UpdateBadgeMount/> 挂载。
 import { installTitlebarBadge, UpdateBadgeMount } from './update-badge.tsx'
+import { PLUGIN_VERSION } from './studio.ts'
+import { RELEASE_HISTORY } from './release-history.ts'
 
 installTitlebarBadge()
 
@@ -378,6 +380,10 @@ export function ModelConfigPanel(): unknown {
 
   // 自定义模型表单
   const [newModel, setNewModel] = useState({ id: '', name: '', kind: 'text' as 'text' | 'image' | 'video', baseUrl: '', apiKey: '' })
+
+  // 版本历史折叠态：默认只显示最近 3 个版本，点按钮展开全部（本地 UI 状态，不持久化）。
+  const [historyAll, setHistoryAll] = useState(false)
+  const shownHistory = historyAll ? RELEASE_HISTORY : RELEASE_HISTORY.slice(0, 3)
 
   const refreshCatalog = useCallback(async (force = false) => {
     setRefreshing(true)
@@ -751,5 +757,34 @@ export function ModelConfigPanel(): unknown {
 
     // ── KEY 池 ──
     createElement(KeyPoolSection),
+
+    // ── 版本历史 ──
+    // 数据内置在 release-history.ts（离线可用、CHANGELOG 不在 npm 包里也能看）；
+    // 默认只展开最近 3 个版本，否则设置页会被 17 个版本拉得过长。
+    createElement('div', { className: 'agnes-section', 'data-ag-release-history': '' },
+      createElement('div', { className: 'agnes-section-title' }, t('版本历史')),
+      createElement('div', { style: { ...HINT, marginBottom: '10px' } },
+        t('当前版本 v{0}。按发布时间倒序，默认显示最近 3 个版本。', [PLUGIN_VERSION])),
+      ...shownHistory.map((rel, idx) => createElement('div', {
+        key: rel.version,
+        style: { padding: '8px 0', borderTop: idx === 0 ? 'none' : '1px solid rgba(255,255,255,0.06)' },
+      },
+        createElement('div', { style: { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '8px' } },
+          createElement('span', { style: { fontSize: '12.5px', fontWeight: 600, color: 'var(--ag-text-2, #2a3c5e)' } },
+            'v' + rel.version + (rel.version === PLUGIN_VERSION ? t('（当前）') : '')),
+          createElement('span', { style: { fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)', whiteSpace: 'nowrap' } }, rel.date)),
+        ...rel.highlights.map((line, i) => createElement('div', {
+          key: i,
+          style: { fontSize: '11.5px', lineHeight: '1.55', color: 'var(--ag-text-3, #6e80a3)', marginTop: '2px' },
+        }, '· ' + line)),
+      )),
+      RELEASE_HISTORY.length > 3
+        ? createElement('button', {
+            className: 'agnes-btn agnes-btn-sm agnes-btn-ghost agnes-btn-full',
+            style: { marginTop: '8px' },
+            onClick: () => setHistoryAll(!historyAll),
+          }, historyAll ? t('收起版本历史') : t('展开全部 {0} 个版本', [RELEASE_HISTORY.length]))
+        : null,
+    ),
   )
 }

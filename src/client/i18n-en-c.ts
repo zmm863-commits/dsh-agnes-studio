@@ -425,4 +425,9 @@ export const EN_C: Record<string, string> = {
   '描述你想要生成的图片...\n\n例如：赛博朋克城市街道，雨夜，霓虹灯倒映在湿漉漉的地面，低角度镜头，电影级光照': 'Describe the image you want to generate...\n\ne.g. A cyberpunk city street at night, neon lights reflecting on wet ground, low-angle shot, cinematic lighting',
   '描述你想要生成的视频...\n\n例如：雨后的未来城市街道，霓虹灯倒映在地面，一辆银色跑车缓缓驶过，电影级运镜': 'Describe the video you want to generate...\n\ne.g. A futuristic city street after rain, neon lights reflecting on the ground, a silver sports car driving slowly by, cinematic camera movement',
   '泡泡猫的影视工具 — AI 生图 / 生视频 / 短剧 / 口播 / 画布 / 封面': 'Paopaocat Film Studio — AI images / video / short drama / narration / canvas / covers',
+  '版本历史': 'Version history',
+  '当前版本 v{0}。按发布时间倒序，默认显示最近 3 个版本。': 'Current version v{0}. Newest first; the latest 3 versions are shown by default.',
+  '（当前）': ' (current)',
+  '收起版本历史': 'Collapse version history',
+  '展开全部 {0} 个版本': 'Show all {0} versions',
 }

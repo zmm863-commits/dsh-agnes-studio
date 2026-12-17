@@ -572,14 +572,16 @@ export const WORKSPACE_CSS = `
 }
 [data-dsh-agnes-studio] .agnes-rail::-webkit-scrollbar { display: none; }
 
-/* 每一项：图标在上、小字在下，宽度收紧以便一行放下 16 个 */
+/* 每一项：图标在上、文字在下 —— 原来 9px 被用户嫌小（2026-12-17），提到 12px；
+   17 项在 1280 宽面板里仍要一行放得下：项宽 55px（4 字标签 48px + 左右内边距/边框），
+   不换行、超长才省略。字号与项宽是一对约束，改一个就要回量另一个。 */
 [data-dsh-agnes-studio] .agnes-rail-item {
   flex: 0 0 auto;
-  width: 54px;
+  width: 55px;
   padding: 6px 2px;
-  gap: 2px;
+  gap: 3px;
   border-radius: 12px;
-  font-size: 9px;
+  font-size: 12px;
   transform-origin: 50% 78%;
 }
 [data-dsh-agnes-studio] .agnes-rail-item:hover {
@@ -593,8 +595,8 @@ export const WORKSPACE_CSS = `
   height: 22px;
 }
 [data-dsh-agnes-studio] .agnes-rail-label {
-  font-size: 9px;
-  line-height: 1.05;
+  font-size: 12px;
+  line-height: 1.15;
   letter-spacing: 0;
 }
 
