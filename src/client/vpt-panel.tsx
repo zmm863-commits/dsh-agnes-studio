@@ -7,6 +7,7 @@
 import { iconSvg } from './icons.ts'
 import { createElement, useEffect, useRef, useState } from './react-shim.ts'
 import { copyTextToClipboard } from './file-actions'
+import { t } from './i18n.ts'
 
 const TARGETS: Array<{ id: string; label: string }> = [
   { id: 'general', label: '通用' },
@@ -63,7 +64,7 @@ export function VptPanel(props: VptPanelProps): unknown {
     if (!file) return
     const limit = mode === 'image' ? IMAGE_LIMIT : VIDEO_LIMIT
     if (file.size > limit) {
-      setError(`文件 ${(file.size / 1048576).toFixed(1)}MB 超过 ${limit / 1048576}MB 上限`)
+      setError(t('文件 {0}MB 超过 {1}MB 上限', [(file.size / 1048576).toFixed(1), limit / 1048576]))
       return
     }
     setError('')
@@ -72,7 +73,7 @@ export function VptPanel(props: VptPanelProps): unknown {
     setFileSize(file.size)
     const reader = new FileReader()
     reader.onload = () => setDataUrl(String(reader.result ?? ''))
-    reader.onerror = () => setError('读取文件失败')
+    reader.onerror = () => setError(t('读取文件失败'))
     reader.readAsDataURL(file)
   }
 
@@ -105,7 +106,7 @@ export function VptPanel(props: VptPanelProps): unknown {
     if (!result) return
     const ok = await copyTextToClipboard(result)
     if (ok) setCopied(true)
-    else setError('复制失败，请手动选中')
+    else setError(t('复制失败，请手动选中'))
   }
 
   const seg = (id: 'image' | 'video', label: string) => createElement('button', {
@@ -116,11 +117,11 @@ export function VptPanel(props: VptPanelProps): unknown {
 
   return createElement('div', { className: 'agnes-vpt' },
     createElement('div', { className: 'agnes-section' },
-      createElement('div', { className: 'agnes-section-title' }, '转提示词'),
+      createElement('div', { className: 'agnes-section-title' }, t('转提示词')),
       createElement('p', { className: 'agnes-vpt-lead' },
-        '上传图片或视频，逐帧逆向出可直接用于其它生成模型的提示词。全程走本机代理，文件不离开你的机器。'),
+        t('上传图片或视频，逐帧逆向出可直接用于其它生成模型的提示词。全程走本机代理，文件不离开你的机器。')),
 
-      createElement('div', { className: 'agnes-vpt-row' }, seg('image', '图片'), seg('video', '视频')),
+      createElement('div', { className: 'agnes-vpt-row' }, seg('image', t('图片')), seg('video', t('视频'))),
 
       createElement('input', {
         ref: inputRef,
@@ -143,9 +144,9 @@ export function VptPanel(props: VptPanelProps): unknown {
                   className: 'agnes-vpt-drop-icon',
                   dangerouslySetInnerHTML: { __html: iconSvg(mode === 'image' ? 'image' : 'video', 26) },
                 }),
-                createElement('div', null, `点击选择${mode === 'image' ? '图片' : '视频'}`),
+                createElement('div', null, mode === 'image' ? t('点击选择图片') : t('点击选择视频')),
                 createElement('div', { className: 'agnes-vpt-drop-sub' },
-                  mode === 'image' ? 'PNG / JPG / WebP / GIF，≤10MB' : 'MP4 / WebM / MOV，≤40MB'),
+                  mode === 'image' ? t('PNG / JPG / WebP / GIF，≤10MB') : t('MP4 / WebM / MOV，≤40MB')),
               ),
         fileName ? createElement('div', { className: 'agnes-vpt-file' },
           `${fileName} · ${(fileSize / 1048576).toFixed(1)}MB`) : null,
@@ -153,40 +154,38 @@ export function VptPanel(props: VptPanelProps): unknown {
 
       createElement('div', { className: 'agnes-vpt-opts' },
         createElement('label', { className: 'agnes-vpt-field' },
-          createElement('span', null, '目标格式'),
+          createElement('span', null, t('目标格式')),
           createElement('select', {
             className: 'agnes-select',
             value: target,
             onChange: (e: Event) => setTarget((e.target as HTMLSelectElement).value),
-          }, ...TARGETS.map(t => createElement('option', { key: t.id, value: t.id }, t.label))),
+          }, ...TARGETS.map(opt => createElement('option', { key: opt.id, value: opt.id }, t(opt.label)))),
         ),
         createElement('label', { className: 'agnes-vpt-field' },
-          createElement('span', null, '输出语言'),
+          createElement('span', null, t('输出语言')),
           createElement('select', {
             className: 'agnes-select',
             value: lang,
             onChange: (e: Event) => setLang((e.target as HTMLSelectElement).value as 'zh' | 'en'),
           },
-            createElement('option', { value: 'zh' }, '简体中文'),
+            createElement('option', { value: 'zh' }, t('简体中文')),
             createElement('option', { value: 'en' }, 'English'),
           ),
         ),
         mode === 'video'
           ? createElement('label', { className: 'agnes-vpt-field' },
-              createElement('span', null, '抽帧数'),
+              createElement('span', null, t('抽帧数')),
               createElement('select', {
                 className: 'agnes-select',
                 value: String(frames),
                 onChange: (e: Event) => setFrames(Number((e.target as HTMLSelectElement).value)),
               },
-                createElement('option', { value: '4' }, '4 帧'),
-                createElement('option', { value: '6' }, '6 帧'),
-                createElement('option', { value: '8' }, '8 帧'),
+                ...([4, 6, 8] as const).map(n => createElement('option', { key: n, value: String(n) }, t('{0} 帧', [n]))),
               ),
             )
           : null,
         createElement('label', { className: 'agnes-vpt-field' },
-          createElement('span', null, '视觉模型'),
+          createElement('span', null, t('视觉模型')),
           createElement('select', {
             className: 'agnes-select',
             value: model,
@@ -204,12 +203,12 @@ export function VptPanel(props: VptPanelProps): unknown {
           className: 'agnes-btn agnes-btn-primary',
           disabled: !dataUrl || busy,
           onClick: () => { void submit() },
-        }, busy ? (mode === 'video' ? '抽帧与逆向分析中…' : '分析中…') : '生成提示词'),
+        }, busy ? (mode === 'video' ? t('抽帧与逆向分析中…') : t('分析中…')) : t('生成提示词')),
         result
           ? createElement('button', {
               className: 'agnes-btn agnes-btn-secondary',
               onClick: () => { void copy() },
-            }, copied ? '已复制' : '复制')
+            }, copied ? t('已复制') : t('复制'))
           : null,
       ),
 

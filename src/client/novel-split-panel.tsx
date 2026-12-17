@@ -5,6 +5,7 @@
 
 import { React, useState, useEffect, useCallback, createElement } from './react-shim.ts'
 import { StudioSplit } from './split-layout.tsx'
+import { t } from './i18n.ts'
 
 // ─── 类型定义 ──────────────────────────────────────────────────────────────
 
@@ -45,7 +46,7 @@ async function apiCall<T>(baseUrl: string, method: string, path: string, body?: 
     body: body ? JSON.stringify(body) : undefined,
   })
   const data = await resp.json().catch(() => ({}))
-  if (!resp.ok || data?.error) throw new Error(data?.error || `请求失败（HTTP ${resp.status}）`)
+  if (!resp.ok || data?.error) throw new Error(data?.error || t('请求失败（HTTP {0}）', [resp.status]))
   return data as T
 }
 
@@ -57,8 +58,8 @@ export function NovelSplitPanel() {
   return createElement('div', { className: 'novel-split-page' },
     // 标题
     createElement('div', { className: 'novel-split-header' },
-      createElement('h3', null, '小说工具'),
-      createElement('p', { className: 'novel-split-desc' }, '分批拆分 + 去 AI 味'),
+      createElement('h3', null, t('小说工具')),
+      createElement('p', { className: 'novel-split-desc' }, t('分批拆分 + 去 AI 味')),
     ),
 
     // 页签切换
@@ -66,11 +67,11 @@ export function NovelSplitPanel() {
       createElement('button', {
         className: `novel-split-tab ${activeTab === 'split' ? 'active' : ''}`,
         onClick: () => setActiveTab('split'),
-      }, '分批拆分'),
+      }, t('分批拆分')),
       createElement('button', {
         className: `novel-split-tab ${activeTab === 'deai' ? 'active' : ''}`,
         onClick: () => setActiveTab('deai'),
-      }, '去 AI 味'),
+      }, t('去 AI 味')),
     ),
 
     // 内容
@@ -92,7 +93,7 @@ function SplitPanel() {
   // 启动拆分
   const handleStart = useCallback(async () => {
     if (!sourceText.trim()) {
-      setError('请输入小说内容')
+      setError(t('请输入小说内容'))
       return
     }
 
@@ -120,7 +121,7 @@ function SplitPanel() {
       }
       pollStatus()
     } catch (e) {
-      setError(e instanceof Error ? e.message : '启动失败')
+      setError(e instanceof Error ? e.message : t('启动失败'))
       setLoading(false)
     }
   }, [sourceText, nEps])
@@ -132,28 +133,28 @@ function SplitPanel() {
       await apiCall(API_SPLIT, 'POST', `/stop/${currentTask.id}`)
       setCurrentTask(null)
     } catch (e) {
-      setError(e instanceof Error ? e.message : '停止失败')
+      setError(e instanceof Error ? e.message : t('停止失败'))
     }
   }, [currentTask])
 
   return createElement(StudioSplit, {
-    title: '分批拆分',
-    desc: '按章节真切，再按字数均摊成集；每集写成一个 md 文件。',
+    title: t('分批拆分'),
+    desc: t('按章节真切，再按字数均摊成集；每集写成一个 md 文件。'),
     params: [
       error && createElement('div', { className: 'split-error' }, error),
 
       // 输入区域
       createElement('div', { className: 'split-section' },
-        createElement('h4', null, '小说全文或文件路径'),
+        createElement('h4', null, t('小说全文或文件路径')),
         createElement('div', { className: 'split-form' },
           createElement('textarea', {
             value: sourceText,
             onChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => setSourceText(e.target.value),
-            placeholder: '粘贴小说内容，或直接填 /path/to/novel.txt',
+            placeholder: t('粘贴小说内容，或直接填 /path/to/novel.txt'),
             rows: 8,
           }),
           createElement('label', { className: 'split-label' },
-            '拆分集数',
+            t('拆分集数'),
             createElement('input', { type: 'number', value: nEps, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setNEps(Number(e.target.value)), min: 2, max: 50 }),
           ),
         ),
@@ -165,38 +166,38 @@ function SplitPanel() {
           className: 'split-btn split-btn-primary',
           onClick: handleStart,
           disabled: loading || !sourceText.trim(),
-        }, loading ? '拆分中...' : '开始拆分'),
+        }, loading ? t('拆分中...') : t('开始拆分')),
         currentTask && createElement('button', {
           className: 'split-btn split-btn-danger',
           onClick: handleStop,
-        }, '停止'),
+        }, t('停止')),
       ),
     ],
     children: [
       // 当前任务状态
       currentTask !== null && createElement('div', { className: 'split-status' },
         createElement('div', { className: 'split-status-header' },
-          createElement('span', null, `任务 ${currentTask.id}`),
+          createElement('span', null, t('任务 {0}', [currentTask.id])),
           createElement('span', { className: `split-badge split-badge-${currentTask.status}` },
-            currentTask.status === 'running' ? '拆分中' :
-            currentTask.status === 'completed' ? '已完成' :
-            currentTask.status === 'failed' ? '失败' : '已停止'),
+            currentTask.status === 'running' ? t('拆分中') :
+            currentTask.status === 'completed' ? t('已完成') :
+            currentTask.status === 'failed' ? t('失败') : t('已停止')),
         ),
         createElement('p', null, currentTask.message),
-        createElement('p', null, `已拆 ${currentTask.eps}/${currentTask.n_eps} 集`),
+        createElement('p', null, t('已拆 {0}/{1} 集', [currentTask.eps, currentTask.n_eps])),
       ),
 
       // 拆分结果
       currentTask?.status === 'completed' && createElement('div', { className: 'split-section' },
-        createElement('h4', null, '拆分结果'),
+        createElement('h4', null, t('拆分结果')),
         createElement('div', { className: 'split-result' },
-          createElement('p', null, `共拆分 ${currentTask.n_eps} 集`),
-          createElement('p', null, `总字数：${currentTask.words}`),
+          createElement('p', null, t('共拆分 {0} 集', [currentTask.n_eps])),
+          createElement('p', null, t('总字数：{0}', [currentTask.words])),
         ),
       ),
 
       currentTask === null && createElement('div', { className: 'agnes-empty' },
-        '拆好的每一集都会写成 md 文件。填好右侧参数后点「开始拆分」，进度会显示在这里。'),
+        t('拆好的每一集都会写成 md 文件。填好右侧参数后点「开始拆分」，进度会显示在这里。')),
     ],
   })
 }
@@ -213,7 +214,7 @@ function DeaiPanel() {
   // 启动去 AI 味
   const handleStart = useCallback(async () => {
     if (!inputText.trim()) {
-      setError('请输入文本内容')
+      setError(t('请输入文本内容'))
       return
     }
 
@@ -253,33 +254,33 @@ function DeaiPanel() {
       }
       pollStatus()
     } catch (e) {
-      setError(e instanceof Error ? e.message : '启动失败')
+      setError(e instanceof Error ? e.message : t('启动失败'))
       setLoading(false)
     }
   }, [inputText, op])
 
   return createElement(StudioSplit, {
-    title: '去 AI 味',
-    desc: '分块送文本模型改写，三档强度；结果整段返回。',
+    title: t('去 AI 味'),
+    desc: t('分块送文本模型改写，三档强度；结果整段返回。'),
     params: [
       error && createElement('div', { className: 'deai-error' }, error),
 
       // 输入区域
       createElement('div', { className: 'deai-section' },
-        createElement('h4', null, '待处理文本'),
+        createElement('h4', null, t('待处理文本')),
         createElement('div', { className: 'deai-form' },
           createElement('textarea', {
             value: inputText,
             onChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => setInputText(e.target.value),
-            placeholder: '粘贴需要去 AI 味的文本...',
+            placeholder: t('粘贴需要去 AI 味的文本...'),
             rows: 8,
           }),
           createElement('label', { className: 'deai-label' },
-            '处理模式',
+            t('处理模式'),
             createElement('select', { value: op, onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setOp(e.target.value as 'light' | 'medium' | 'heavy') },
-              createElement('option', { value: 'light' }, '轻度（去除明显 AI 痕迹）'),
-              createElement('option', { value: 'medium' }, '中度（重写更自然）'),
-              createElement('option', { value: 'heavy' }, '重度（彻底重写）'),
+              createElement('option', { value: 'light' }, t('轻度（去除明显 AI 痕迹）')),
+              createElement('option', { value: 'medium' }, t('中度（重写更自然）')),
+              createElement('option', { value: 'heavy' }, t('重度（彻底重写）')),
             ),
           ),
         ),
@@ -291,25 +292,25 @@ function DeaiPanel() {
           className: 'deai-btn deai-btn-primary',
           onClick: handleStart,
           disabled: loading || !inputText.trim(),
-        }, loading ? '处理中...' : '开始处理'),
+        }, loading ? t('处理中...') : t('开始处理')),
       ),
     ],
     children: [
       // 当前任务状态
       currentTask !== null && createElement('div', { className: 'deai-status' },
         createElement('div', { className: 'deai-status-header' },
-          createElement('span', null, `任务 ${currentTask.id}`),
+          createElement('span', null, t('任务 {0}', [currentTask.id])),
           createElement('span', { className: `deai-badge deai-badge-${currentTask.status}` },
-            currentTask.status === 'running' ? '处理中' :
-            currentTask.status === 'completed' ? '已完成' :
-            currentTask.status === 'failed' ? '失败' : '已停止'),
+            currentTask.status === 'running' ? t('处理中') :
+            currentTask.status === 'completed' ? t('已完成') :
+            currentTask.status === 'failed' ? t('失败') : t('已停止')),
         ),
         createElement('p', null, currentTask.message),
       ),
 
       // 处理结果
       currentTask?.status === 'completed' && createElement('div', { className: 'deai-section' },
-        createElement('h4', null, '处理结果'),
+        createElement('h4', null, t('处理结果')),
         createElement('div', { className: 'deai-result' },
           createElement('textarea', {
             value: currentTask.result || '',
@@ -320,7 +321,7 @@ function DeaiPanel() {
       ),
 
       currentTask === null && createElement('div', { className: 'agnes-empty' },
-        '改写结果会整段显示在这里，可直接全选复制。'),
+        t('改写结果会整段显示在这里，可直接全选复制。')),
     ],
   })
 }

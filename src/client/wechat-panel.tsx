@@ -5,6 +5,7 @@
 
 import { React, useState, useCallback, useEffect, createElement } from './react-shim.ts'
 import { StudioSplit } from './split-layout.tsx'
+import { t } from './i18n.ts'
 
 // ─── 类型定义 ──────────────────────────────────────────────────────────────
 
@@ -37,7 +38,7 @@ async function apiCall<T>(baseUrl: string, method: string, path: string, body?: 
     body: body ? JSON.stringify(body) : undefined,
   })
   const data = await resp.json().catch(() => ({}))
-  if (!resp.ok || data?.error) throw new Error(data?.error || `请求失败（HTTP ${resp.status}）`)
+  if (!resp.ok || data?.error) throw new Error(data?.error || t('请求失败（HTTP {0}）', [resp.status]))
   return data as T
 }
 
@@ -49,8 +50,8 @@ export function WechatPanel() {
   return createElement('div', { className: 'wechat-page' },
     // 标题
     createElement('div', { className: 'wechat-header' },
-      createElement('h3', null, '微信公众号 + 本地文件'),
-      createElement('p', { className: 'wechat-desc' }, '公众号文章生成 + 本地文件管理'),
+      createElement('h3', null, t('微信公众号 + 本地文件')),
+      createElement('p', { className: 'wechat-desc' }, t('公众号文章生成 + 本地文件管理')),
     ),
 
     // 页签切换
@@ -58,11 +59,11 @@ export function WechatPanel() {
       createElement('button', {
         className: `wechat-tab ${activeTab === 'wechat' ? 'active' : ''}`,
         onClick: () => setActiveTab('wechat'),
-      }, '微信公众号'),
+      }, t('微信公众号')),
       createElement('button', {
         className: `wechat-tab ${activeTab === 'localfiles' ? 'active' : ''}`,
         onClick: () => setActiveTab('localfiles'),
-      }, '本地文件'),
+      }, t('本地文件')),
     ),
 
     // 内容
@@ -109,7 +110,7 @@ function WechatArticlePanel() {
       setConfigSaved(true)
       setTimeout(() => setConfigSaved(false), 2500)
     } catch (e) {
-      setError(e instanceof Error ? e.message : '保存配置失败')
+      setError(e instanceof Error ? e.message : t('保存配置失败'))
     } finally {
       setSavingConfig(false)
     }
@@ -121,14 +122,14 @@ function WechatArticlePanel() {
       const data = await apiCall<{ articles: WechatArticle[] }>(API_WECHAT, 'GET', '/list')
       setArticles(data.articles)
     } catch (e) {
-      setError(e instanceof Error ? e.message : '加载失败')
+      setError(e instanceof Error ? e.message : t('加载失败'))
     }
   }, [])
 
   // 生成文章
   const handleGenerate = useCallback(async () => {
     if (!title.trim()) {
-      setError('请输入主题')
+      setError(t('请输入主题'))
       return
     }
 
@@ -147,7 +148,7 @@ function WechatArticlePanel() {
       setTitle('')
       setContent('')
     } catch (e) {
-      setError(e instanceof Error ? e.message : '生成失败')
+      setError(e instanceof Error ? e.message : t('生成失败'))
     } finally {
       setLoading(false)
     }
@@ -159,21 +160,21 @@ function WechatArticlePanel() {
       await apiCall(API_WECHAT, 'POST', '/publish', { id })
       await loadArticles()
     } catch (e) {
-      setError(e instanceof Error ? e.message : '发布失败')
+      setError(e instanceof Error ? e.message : t('发布失败'))
     }
   }, [loadArticles])
 
   return createElement(StudioSplit, {
-    title: '公众号文章',
-    desc: '留空正文则由 AI 按主题写；填了正文就按原样存稿。',
+    title: t('公众号文章'),
+    desc: t('留空正文则由 AI 按主题写；填了正文就按原样存稿。'),
     params: [
     error && createElement('div', { className: 'wechat-error' }, error),
 
     // 公众号凭据配置 —— 此前整块缺失，没有任何输入 AppID 的地方
     createElement('div', { className: 'wechat-section' },
-      createElement('h4', null, '公众号配置'),
+      createElement('h4', null, t('公众号配置')),
       createElement('p', { className: 'wechat-desc' },
-        '填写微信公众平台的 AppID / AppSecret（保存在本机插件数据目录，AppSecret 不回传明文）。'),
+        t('填写微信公众平台的 AppID / AppSecret（保存在本机插件数据目录，AppSecret 不回传明文）。')),
       createElement('div', { className: 'wechat-form' },
         createElement('label', { className: 'wechat-label' },
           'AppID',
@@ -181,16 +182,16 @@ function WechatArticlePanel() {
             type: 'text',
             value: appid,
             onChange: (e: React.ChangeEvent<HTMLInputElement>) => setAppid(e.target.value),
-            placeholder: 'wx 开头的 AppID',
+            placeholder: t('wx 开头的 AppID'),
           }),
         ),
         createElement('label', { className: 'wechat-label' },
-          hasSecret ? 'AppSecret（已配置，留空则不修改）' : 'AppSecret',
+          hasSecret ? t('AppSecret（已配置，留空则不修改）') : 'AppSecret',
           createElement('input', {
             type: 'password',
             value: secret,
             onChange: (e: React.ChangeEvent<HTMLInputElement>) => setSecret(e.target.value),
-            placeholder: hasSecret ? '已保存，如需更换请输入新的' : '公众号 AppSecret',
+            placeholder: hasSecret ? t('已保存，如需更换请输入新的') : t('公众号 AppSecret'),
           }),
         ),
         createElement('div', { className: 'wechat-actions' },
@@ -198,33 +199,33 @@ function WechatArticlePanel() {
             className: 'wechat-btn wechat-btn-primary',
             onClick: handleSaveConfig,
             disabled: savingConfig || (!appid.trim() && !secret.trim()),
-          }, savingConfig ? '保存中…' : '保存配置'),
+          }, savingConfig ? t('保存中…') : t('保存配置')),
           hasSecret
-            ? createElement('span', { className: 'wechat-badge wechat-badge-published' }, '凭据已就绪')
-            : createElement('span', { className: 'wechat-badge wechat-badge-draft' }, '尚未配置'),
-          configSaved && createElement('span', { className: 'wechat-badge wechat-badge-published' }, '已保存'),
+            ? createElement('span', { className: 'wechat-badge wechat-badge-published' }, t('凭据已就绪'))
+            : createElement('span', { className: 'wechat-badge wechat-badge-draft' }, t('尚未配置')),
+          configSaved && createElement('span', { className: 'wechat-badge wechat-badge-published' }, t('已保存')),
         ),
       ),
     ),
 
     // 输入区域
     createElement('div', { className: 'wechat-section' },
-      createElement('h4', null, '生成文章'),
+      createElement('h4', null, t('生成文章')),
       createElement('div', { className: 'wechat-form' },
         createElement('label', { className: 'wechat-label' },
-          '标题',
-          createElement('input', { type: 'text', value: title, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setTitle(e.target.value), placeholder: '主题或标题（留空正文则由 AI 写）' }),
+          t('标题'),
+          createElement('input', { type: 'text', value: title, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setTitle(e.target.value), placeholder: t('主题或标题（留空正文则由 AI 写）') }),
         ),
         createElement('label', { className: 'wechat-label' },
-          '作者',
-          createElement('input', { type: 'text', value: author, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setAuthor(e.target.value), placeholder: '作者名称' }),
+          t('作者'),
+          createElement('input', { type: 'text', value: author, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setAuthor(e.target.value), placeholder: t('作者名称') }),
         ),
         createElement('label', { className: 'wechat-label' },
-          '内容',
+          t('内容'),
           createElement('textarea', {
             value: content,
             onChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => setContent(e.target.value),
-            placeholder: '正文（留空则由 AI 按主题写；填了就按原样存稿）',
+            placeholder: t('正文（留空则由 AI 按主题写；填了就按原样存稿）'),
             rows: 8,
           }),
         ),
@@ -232,7 +233,7 @@ function WechatArticlePanel() {
           className: 'wechat-btn wechat-btn-primary',
           onClick: handleGenerate,
           disabled: loading || !title.trim(),
-        }, loading ? '生成中...' : '生成文章'),
+        }, loading ? t('生成中...') : t('生成文章')),
       ),
     ),
 
@@ -240,9 +241,9 @@ function WechatArticlePanel() {
     children: [
     // 文章列表
     createElement('div', { className: 'wechat-section' },
-      createElement('h4', null, '文章列表'),
+      createElement('h4', null, t('文章列表')),
       articles.length === 0
-        ? createElement('p', { className: 'wechat-empty' }, '暂无文章')
+        ? createElement('p', { className: 'wechat-empty' }, t('暂无文章'))
         : createElement('div', { className: 'wechat-article-list' },
             articles.map(article =>
               createElement('div', { key: article.id, className: 'wechat-article-item' },
@@ -250,13 +251,13 @@ function WechatArticlePanel() {
                   createElement('span', { className: 'wechat-article-title' }, article.title),
                   createElement('span', { className: 'wechat-article-author' }, article.author),
                   createElement('span', { className: `wechat-badge wechat-badge-${article.status}` },
-                    article.status === 'published' ? '已发布' : '草稿'),
+                    article.status === 'published' ? t('已发布') : t('草稿')),
                 ),
                 createElement('div', { className: 'wechat-article-actions' },
                   article.status === 'draft' && createElement('button', {
                     className: 'wechat-btn wechat-btn-small',
                     onClick: () => handlePublish(article.id),
-                  }, '发布'),
+                  }, t('发布')),
                 ),
               )
             ),
@@ -280,7 +281,7 @@ function LocalfilesPanel() {
       const data = await apiCall<{ files: LocalFile[] }>(API_LOCALFILES, 'GET', '/list')
       setFiles(data.files)
     } catch (e) {
-      setError(e instanceof Error ? e.message : '加载失败')
+      setError(e instanceof Error ? e.message : t('加载失败'))
     } finally {
       setLoading(false)
     }
@@ -296,7 +297,7 @@ function LocalfilesPanel() {
       await apiCall(API_LOCALFILES, 'POST', '/upload', { filename: file.name, content })
       await loadFiles()
     } catch (err) {
-      setError(err instanceof Error ? err.message : '上传失败')
+      setError(err instanceof Error ? err.message : t('上传失败'))
     }
   }, [loadFiles])
 
@@ -306,7 +307,7 @@ function LocalfilesPanel() {
       await fetch(`${API_LOCALFILES}/file/${name}`, { method: 'DELETE' })
       await loadFiles()
     } catch (err) {
-      setError(err instanceof Error ? err.message : '删除失败')
+      setError(err instanceof Error ? err.message : t('删除失败'))
     }
   }, [loadFiles])
 
@@ -315,10 +316,10 @@ function LocalfilesPanel() {
 
     // 上传区域
     createElement('div', { className: 'localfiles-section' },
-      createElement('h4', null, '上传文件'),
+      createElement('h4', null, t('上传文件')),
       createElement('div', { className: 'localfiles-form' },
         createElement('label', { className: 'localfiles-label' },
-          '选择文件',
+          t('选择文件'),
           createElement('input', { type: 'file', onChange: handleUpload }),
         ),
       ),
@@ -326,9 +327,9 @@ function LocalfilesPanel() {
 
     // 文件列表
     createElement('div', { className: 'localfiles-section' },
-      createElement('h4', null, '文件列表'),
+      createElement('h4', null, t('文件列表')),
       files.length === 0
-        ? createElement('p', { className: 'localfiles-empty' }, '暂无文件')
+        ? createElement('p', { className: 'localfiles-empty' }, t('暂无文件'))
         : createElement('div', { className: 'localfiles-list' },
             files.map(file =>
               createElement('div', { key: file.name, className: 'localfiles-item' },

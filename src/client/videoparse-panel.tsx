@@ -5,6 +5,7 @@
 
 import { React, useState, useCallback, createElement } from './react-shim.ts'
 import { StudioSplit } from './split-layout.tsx'
+import { t } from './i18n.ts'
 
 // ─── 类型定义 ──────────────────────────────────────────────────────────────
 
@@ -69,7 +70,7 @@ async function apiCall<T>(baseUrl: string, method: string, path: string, body?: 
     body: body ? JSON.stringify(body) : undefined,
   })
   const data = await resp.json().catch(() => ({}))
-  if (!resp.ok || data?.error) throw new Error(data?.error || `请求失败（HTTP ${resp.status}）`)
+  if (!resp.ok || data?.error) throw new Error(data?.error || t('请求失败（HTTP {0}）', [resp.status]))
   return data as T
 }
 
@@ -81,8 +82,8 @@ export function VideoparsePanel() {
   return createElement('div', { className: 'videoparse-page' },
     // 标题
     createElement('div', { className: 'videoparse-header' },
-      createElement('h3', null, '视频解析 + VPT'),
-      createElement('p', { className: 'videoparse-desc' }, '视频内容分析 + 视频提示词生成'),
+      createElement('h3', null, t('视频解析 + VPT')),
+      createElement('p', { className: 'videoparse-desc' }, t('视频内容分析 + 视频提示词生成')),
     ),
 
     // 页签切换
@@ -90,11 +91,11 @@ export function VideoparsePanel() {
       createElement('button', {
         className: `videoparse-tab ${activeTab === 'parse' ? 'active' : ''}`,
         onClick: () => setActiveTab('parse'),
-      }, '视频解析'),
+      }, t('视频解析')),
       createElement('button', {
         className: `videoparse-tab ${activeTab === 'vpt' ? 'active' : ''}`,
         onClick: () => setActiveTab('vpt'),
-      }, 'VPT 提示词'),
+      }, t('VPT 提示词')),
     ),
 
     // 内容
@@ -114,7 +115,7 @@ function ParsePanel() {
 
   const handleParse = useCallback(async () => {
     if (!videoFile.trim()) {
-      setError('请输入视频文件路径')
+      setError(t('请输入视频文件路径'))
       return
     }
 
@@ -139,30 +140,30 @@ function ParsePanel() {
       }
       pollStatus()
     } catch (e) {
-      setError(e instanceof Error ? e.message : '解析失败')
+      setError(e instanceof Error ? e.message : t('解析失败'))
       setLoading(false)
     }
   }, [videoFile])
 
   return createElement(StudioSplit, {
-    title: '视频解析',
-    desc: 'ffmpeg 找真实切点，视觉模型读画面；拿不到语音识别就如实标注无台词。',
+    title: t('视频解析'),
+    desc: t('ffmpeg 找真实切点，视觉模型读画面；拿不到语音识别就如实标注无台词。'),
     params: [
     error && createElement('div', { className: 'parse-error' }, error),
 
     // 输入区域
     createElement('div', { className: 'parse-section' },
-      createElement('h4', null, '输入视频'),
+      createElement('h4', null, t('输入视频')),
       createElement('div', { className: 'parse-form' },
         createElement('label', { className: 'parse-label' },
-          '视频文件路径',
+          t('视频文件路径'),
           createElement('input', { type: 'text', value: videoFile, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setVideoFile(e.target.value), placeholder: '/path/to/video.mp4' }),
         ),
         createElement('button', {
           className: 'parse-btn parse-btn-primary',
           onClick: handleParse,
           disabled: loading || !videoFile.trim(),
-        }, loading ? '解析中...' : '开始解析'),
+        }, loading ? t('解析中...') : t('开始解析')),
       ),
     ),
     ],
@@ -170,10 +171,10 @@ function ParsePanel() {
     // 当前任务状态
     currentTask !== null && createElement('div', { className: 'parse-status' },
       createElement('div', { className: 'parse-status-header' },
-        createElement('span', null, `任务 ${currentTask.id}`),
+        createElement('span', null, t('任务 {0}', [currentTask.id])),
         createElement('span', { className: `parse-badge parse-badge-${currentTask.status}` },
-          currentTask.status === 'running' ? '解析中' :
-          currentTask.status === 'completed' ? '已完成' : '失败'),
+          currentTask.status === 'running' ? t('解析中') :
+          currentTask.status === 'completed' ? t('已完成') : t('失败')),
       ),
       createElement('p', null, currentTask.message),
       currentTask.status === 'running' && typeof currentTask.percent === 'number'
@@ -189,39 +190,43 @@ function ParsePanel() {
       if (analysis === undefined) {
         // 老任务（改造前存的）没有分析数据
         return createElement('div', { className: 'parse-section' },
-          createElement('h4', null, '解析结果'),
-          createElement('p', null, '这个任务是旧版本产生的，没有分析数据。重新解析一次即可。'),
+          createElement('h4', null, t('解析结果')),
+          createElement('p', null, t('这个任务是旧版本产生的，没有分析数据。重新解析一次即可。')),
         )
       }
       const header = createElement('div', { className: 'parse-analysis-head' },
-        createElement('span', null, `时长 ${analysis.durationSec.toFixed(1)}s · ${analysis.scenes.length} 个镜头 · ${analysis.segmentation === 'scene-cut' ? '真实切点' : '等分兜底'}`),
+        createElement('span', null, t('时长 {0}s · {1} 个镜头 · {2}', [
+          analysis.durationSec.toFixed(1),
+          analysis.scenes.length,
+          analysis.segmentation === 'scene-cut' ? t('真实切点') : t('等分兜底'),
+        ])),
         createElement('a', {
           className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
           href: `${API_VIDEO}/report/${currentTask.id}`,
           target: '_blank',
           rel: 'noopener noreferrer',
-        }, '导出报告'),
+        }, t('导出报告')),
       )
       return createElement('div', { className: 'parse-section' },
-        createElement('h4', null, '解析结果'),
+        createElement('h4', null, t('解析结果')),
         header,
         analysis.warnings.length > 0 && createElement('div', { className: 'parse-warnings' },
           ...analysis.warnings.map((w, i) => createElement('div', { key: i }, `⚠ ${w}`)),
         ),
         createElement('div', { className: 'parse-digest' },
-          createElement('div', null, createElement('b', null, '整体理解：'), analysis.digest.summary || '—'),
-          analysis.digest.characters.length > 0 ? createElement('div', null, createElement('b', null, '人物：'), analysis.digest.characters.join('、')) : null,
-          analysis.digest.settings.length > 0 ? createElement('div', null, createElement('b', null, '场景：'), analysis.digest.settings.join('、')) : null,
-          createElement('div', null, createElement('b', null, '节奏：'), analysis.digest.pacing || '—', '　', createElement('b', null, '风格：'), analysis.digest.style || '—'),
+          createElement('div', null, createElement('b', null, t('整体理解：')), analysis.digest.summary || '—'),
+          analysis.digest.characters.length > 0 ? createElement('div', null, createElement('b', null, t('人物：')), analysis.digest.characters.join('、')) : null,
+          analysis.digest.settings.length > 0 ? createElement('div', null, createElement('b', null, t('场景：')), analysis.digest.settings.join('、')) : null,
+          createElement('div', null, createElement('b', null, t('节奏：')), analysis.digest.pacing || '—', '　', createElement('b', null, t('风格：')), analysis.digest.style || '—'),
         ),
         typeof analysis.transcript === 'string' && analysis.transcript !== ''
           ? createElement('details', { className: 'parse-transcript' },
-              createElement('summary', null, `台词转写（${analysis.transcript.length} 字）`),
+              createElement('summary', null, t('台词转写（{0} 字）', [analysis.transcript.length])),
               createElement('p', null, analysis.transcript),
             )
           : null,
         createElement('div', { className: 'parse-scenes' },
-          createElement('h5', null, '分镜表'),
+          createElement('h5', null, t('分镜表')),
           ...analysis.scenes.map(scene =>
             createElement('div', { key: scene.index, className: 'parse-scene' },
               createElement('div', { className: 'parse-scene-head' },
@@ -231,9 +236,9 @@ function ParsePanel() {
                 scene.camera !== '' ? createElement('span', { className: 'parse-scene-tag' }, scene.camera) : null,
                 scene.mood !== '' ? createElement('span', { className: 'parse-scene-tag' }, scene.mood) : null,
               ),
-              createElement('p', null, scene.description || '（画面描述为空）'),
+              createElement('p', null, scene.description || t('（画面描述为空）')),
               scene.dialogue !== ''
-                ? createElement('p', { className: 'parse-scene-dialogue' }, `台词：${scene.dialogue}${scene.speaker === '' ? '' : `（${scene.speaker}）`}`)
+                ? createElement('p', { className: 'parse-scene-dialogue' }, t('台词：{0}', [`${scene.dialogue}${scene.speaker === '' ? '' : `（${scene.speaker}）`}`]))
                 : null,
               scene.prompt !== ''
                 ? createElement('p', { className: 'parse-scene-prompt' }, scene.prompt)
@@ -244,7 +249,7 @@ function ParsePanel() {
       )
     })(),
       currentTask === null && createElement('div', { className: 'agnes-empty' },
-        '解析结果会显示在这里：整体理解、分镜表、台词与提示词。'),
+        t('解析结果会显示在这里：整体理解、分镜表、台词与提示词。')),
     ],
   })
 }
@@ -259,7 +264,7 @@ function VptPanel() {
 
   const handleGenerate = useCallback(async () => {
     if (!videoFile.trim()) {
-      setError('请输入视频文件路径')
+      setError(t('请输入视频文件路径'))
       return
     }
 
@@ -272,42 +277,42 @@ function VptPanel() {
         API_VPT, 'POST', '/video',
         { video: videoFile.trim(), frames: 6, target: 'general', lang: 'zh' },
       )
-      if (data.prompt === undefined || data.prompt === '') throw new Error('后端没有返回提示词')
+      if (data.prompt === undefined || data.prompt === '') throw new Error(t('后端没有返回提示词'))
       setCurrentTask({
         id: 'live',
         status: 'completed',
-        message: `已完成：${data.frames ?? 0} 帧 / ${Math.round(data.duration ?? 0)}s`,
+        message: t('已完成：{0} 帧 / {1}s', [data.frames ?? 0, Math.round(data.duration ?? 0)]),
         video_file: videoFile,
         prompt: data.prompt,
         created_at: Date.now(),
         updated_at: Date.now(),
       })
     } catch (e) {
-      setError(e instanceof Error ? e.message : '生成失败')
+      setError(e instanceof Error ? e.message : t('生成失败'))
     } finally {
       setLoading(false)
     }
   }, [videoFile])
 
   return createElement(StudioSplit, {
-    title: 'VPT 提示词',
-    desc: '抽帧后交给视觉模型，直接产出可用的视频提示词。',
+    title: t('VPT 提示词'),
+    desc: t('抽帧后交给视觉模型，直接产出可用的视频提示词。'),
     params: [
     error && createElement('div', { className: 'vpt-error' }, error),
 
     // 输入区域
     createElement('div', { className: 'vpt-section' },
-      createElement('h4', null, '输入视频'),
+      createElement('h4', null, t('输入视频')),
       createElement('div', { className: 'vpt-form' },
         createElement('label', { className: 'vpt-label' },
-          '视频文件路径',
+          t('视频文件路径'),
           createElement('input', { type: 'text', value: videoFile, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setVideoFile(e.target.value), placeholder: '/path/to/video.mp4' }),
         ),
         createElement('button', {
           className: 'vpt-btn vpt-btn-primary',
           onClick: handleGenerate,
           disabled: loading || !videoFile.trim(),
-        }, loading ? '生成中...' : '生成提示词'),
+        }, loading ? t('生成中...') : t('生成提示词')),
       ),
     ),
     ],
@@ -315,17 +320,17 @@ function VptPanel() {
     // 当前任务状态
     currentTask !== null && createElement('div', { className: 'vpt-status' },
       createElement('div', { className: 'vpt-status-header' },
-        createElement('span', null, `任务 ${currentTask.id}`),
+        createElement('span', null, t('任务 {0}', [currentTask.id])),
         createElement('span', { className: `vpt-badge vpt-badge-${currentTask.status}` },
-          currentTask.status === 'running' ? '生成中' :
-          currentTask.status === 'completed' ? '已完成' : '失败'),
+          currentTask.status === 'running' ? t('生成中') :
+          currentTask.status === 'completed' ? t('已完成') : t('失败')),
       ),
       createElement('p', null, currentTask.message),
     ),
 
     // 生成结果
     currentTask?.status === 'completed' && createElement('div', { className: 'vpt-section' },
-      createElement('h4', null, '生成结果'),
+      createElement('h4', null, t('生成结果')),
       createElement('div', { className: 'vpt-result' },
         createElement('textarea', {
           value: currentTask.prompt || '',
@@ -335,7 +340,7 @@ function VptPanel() {
       ),
     ),
     currentTask === null && createElement('div', { className: 'agnes-empty' },
-      '生成的提示词会显示在这里，可直接复制去生视频。'),
+      t('生成的提示词会显示在这里，可直接复制去生视频。')),
     ],
   })
 }

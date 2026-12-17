@@ -8,6 +8,7 @@ import { iconSvg } from './icons.ts'
 import { injectStyles } from './styles.ts'
 import { generateImage } from './studio.ts'
 import { downloadViaFileActions } from './file-actions'
+import { t } from './i18n.ts'
 
 const API_BASE = '/agnes-studio/api'
 
@@ -45,7 +46,7 @@ function fileToBase64(file: File): Promise<string> {
       const i = s.indexOf(',')
       resolve(i >= 0 ? s.slice(i + 1) : s)
     }
-    fr.onerror = () => reject(new Error('读取文件失败'))
+    fr.onerror = () => reject(new Error(t('读取文件失败')))
     fr.readAsDataURL(file)
   })
 }
@@ -90,18 +91,18 @@ export function CoverPanel({ imageModels }: { imageModels: Record<string, string
         body: JSON.stringify({ filename: file.name, content: b64 }),
       })
       const d = await r.json().catch(() => ({}))
-      if (!r.ok || d?.error) throw new Error(d?.error || `解析失败（HTTP ${r.status}）`)
+      if (!r.ok || d?.error) throw new Error(d?.error || t('解析失败（HTTP {0}）', [r.status]))
       setTitle(d.meta.title || '')
       setAuthor(d.meta.author || '')
       setSummary(d.meta.summary || '')
-      setNotice(`已解析 ${file.name}（${d.meta.charCount} 字）`)
+      setNotice(t('已解析 {0}（{1} 字）', [file.name, d.meta.charCount]))
     } catch (e: any) {
-      setError(e?.message || '解析失败')
+      setError(e?.message || t('解析失败'))
     } finally { setParsing(false) }
   }, [])
 
   const handleGenerate = useCallback(async () => {
-    if (!title.trim()) { setError('请先填写或上传解析出书名'); return }
+    if (!title.trim()) { setError(t('请先填写或上传解析出书名')); return }
     setLoading(true); setError(''); setNotice('')
     try {
       const payload = {
@@ -118,7 +119,7 @@ export function CoverPanel({ imageModels }: { imageModels: Record<string, string
         body: JSON.stringify(payload),
       })
       const d = await r.json().catch(() => ({}))
-      if (!r.ok || d?.error) throw new Error(d?.error || `构建提示词失败（HTTP ${r.status}）`)
+      if (!r.ok || d?.error) throw new Error(d?.error || t('构建提示词失败（HTTP {0}）', [r.status]))
 
       const gen = await generateImage({
         prompt: d.prompt,
@@ -129,9 +130,9 @@ export function CoverPanel({ imageModels }: { imageModels: Record<string, string
       })
       const entry: CoverResult = { url: gen.url, prompt: d.prompt, style: styleKey, at: Date.now() }
       persist([entry, ...covers].slice(0, 12))
-      setNotice('封面已生成')
+      setNotice(t('封面已生成'))
     } catch (e: any) {
-      setError(e?.message || '生成失败')
+      setError(e?.message || t('生成失败'))
     } finally { setLoading(false) }
   }, [title, author, summary, styleKey, extra, model, refImage, covers, persist])
 
@@ -147,61 +148,61 @@ export function CoverPanel({ imageModels }: { imageModels: Record<string, string
       // 左：表单
       createElement('div', { className: 'agcv-form' },
         createElement('div', { className: 'agcv-card' },
-          createElement('div', { className: 'agcv-card-title' }, '导入小说（可选）'),
+          createElement('div', { className: 'agcv-card-title' }, t('导入小说（可选）')),
           createElement('label', { className: 'agnes-btn agnes-btn-ghost agnes-btn-full' },
-            parsing ? '解析中…' : '选择 TXT / DOCX 文件',
+            parsing ? t('解析中…') : t('选择 TXT / DOCX 文件'),
             createElement('input', {
               type: 'file', accept: '.txt,.docx,text/plain',
               style: { display: 'none' },
               onChange: (e: any) => handleUpload(e.target.files?.[0]),
             }),
           ),
-          createElement('div', { className: 'agcv-hint' }, '自动提取书名、作者、简介；.docx 无需另存为 txt'),
+          createElement('div', { className: 'agcv-hint' }, t('自动提取书名、作者、简介；.docx 无需另存为 txt')),
         ),
 
         createElement('div', { className: 'agcv-card' },
-          createElement('div', { className: 'agcv-card-title' }, '作品信息'),
+          createElement('div', { className: 'agcv-card-title' }, t('作品信息')),
           createElement('div', { className: 'agcv-field' },
-            createElement('label', null, '书名'),
-            createElement('input', { style: inputStyle, value: title, onChange: (e: any) => setTitle(e.target.value), placeholder: '例如：重生之都市医仙' }),
+            createElement('label', null, t('书名')),
+            createElement('input', { style: inputStyle, value: title, onChange: (e: any) => setTitle(e.target.value), placeholder: t('例如：重生之都市医仙') }),
           ),
           createElement('div', { className: 'agcv-field' },
-            createElement('label', null, '作者'),
-            createElement('input', { style: inputStyle, value: author, onChange: (e: any) => setAuthor(e.target.value), placeholder: '例如：云中客' }),
+            createElement('label', null, t('作者')),
+            createElement('input', { style: inputStyle, value: author, onChange: (e: any) => setAuthor(e.target.value), placeholder: t('例如：云中客') }),
           ),
           createElement('div', { className: 'agcv-field' },
-            createElement('label', null, '作品简介'),
+            createElement('label', null, t('作品简介')),
             createElement('textarea', {
               style: { ...inputStyle, minHeight: '72px', resize: 'vertical' as const },
               value: summary, onChange: (e: any) => setSummary(e.target.value),
-              placeholder: '剧情梗概，影响封面画面',
+              placeholder: t('剧情梗概，影响封面画面'),
             }),
           ),
         ),
 
         createElement('div', { className: 'agcv-card' },
-          createElement('div', { className: 'agcv-card-title' }, '风格与模型'),
+          createElement('div', { className: 'agcv-card-title' }, t('风格与模型')),
           createElement('div', { className: 'agcv-styles' },
             ...styles.map(s => createElement('button', {
               key: s.key,
               className: `agcv-style${styleKey === s.key ? ' active' : ''}`,
               onClick: () => setStyleKey(s.key),
-            }, s.name)),
+            }, t(s.name))),
           ),
           createElement('div', { className: 'agcv-field' },
-            createElement('label', null, '补充描述（可选）'),
-            createElement('input', { style: inputStyle, value: extra, onChange: (e: any) => setExtra(e.target.value), placeholder: '例如：主色调偏暗红，逆光剪影' }),
+            createElement('label', null, t('补充描述（可选）')),
+            createElement('input', { style: inputStyle, value: extra, onChange: (e: any) => setExtra(e.target.value), placeholder: t('例如：主色调偏暗红，逆光剪影') }),
           ),
           createElement('div', { className: 'agcv-field' },
-            createElement('label', null, '图像模型'),
+            createElement('label', null, t('图像模型')),
             createElement('select', { style: inputStyle, value: model, onChange: (e: any) => setModel(e.target.value) },
               ...Object.keys(imageModels).map(k => createElement('option', { key: k, value: k }, k)),
             ),
           ),
           createElement('div', { className: 'agcv-field' },
-            createElement('label', null, '参考图（可选，图生图）'),
+            createElement('label', null, t('参考图（可选，图生图）')),
             createElement('label', { className: 'agnes-btn agnes-btn-ghost agnes-btn-sm' },
-              refImage ? '已选参考图' : '选择参考图',
+              refImage ? t('已选参考图') : t('选择参考图'),
               createElement('input', {
                 type: 'file', accept: 'image/*', style: { display: 'none' },
                 onChange: async (e: any) => {
@@ -223,44 +224,44 @@ export function CoverPanel({ imageModels }: { imageModels: Record<string, string
           disabled: loading,
           onClick: handleGenerate,
           style: { height: '40px' },
-        }, loading ? '生成中…' : '生成封面（3:4）'),
+        }, loading ? t('生成中…') : t('生成封面（3:4）')),
       ),
 
       // 右：预览与历史
       createElement('div', { className: 'agcv-preview' },
         covers[0]
           ? createElement('div', { className: 'agcv-main' },
-              createElement('img', { src: covers[0].url, alt: '封面', className: 'agcv-cover-img' }),
+              createElement('img', { src: covers[0].url, alt: t('封面'), className: 'agcv-cover-img' }),
               createElement('button', {
                 className: 'agnes-btn agnes-btn-secondary agnes-btn-sm',
-                title: '下载封面图片（走官方文件服务，无服务时回退浏览器下载）',
+                title: t('下载封面图片（走官方文件服务，无服务时回退浏览器下载）'),
                 style: { marginTop: '12px' },
                 onClick: () => {
-                  void downloadViaFileActions(covers[0].url, `${title || '封面'}.png`)
+                  void downloadViaFileActions(covers[0].url, `${title || t('封面')}.png`)
                 },
-              }, '下载封面'),
+              }, t('下载封面')),
             )
           : createElement('div', { className: 'agcv-empty' },
               // 3:4 虚线海报框，明确告诉用户"封面会出现在这里"
               createElement('div', { className: 'agcv-poster-slot' },
                 createElement('div', { className: 'agnes-empty-icon', dangerouslySetInnerHTML: { __html: iconSvg('cover', 22) } }),
-                createElement('div', { className: 'agcv-poster-title' }, '封面预览位'),
-                createElement('div', { className: 'agcv-hint' }, '3 : 4 标准比例'),
+                createElement('div', { className: 'agcv-poster-title' }, t('封面预览位')),
+                createElement('div', { className: 'agcv-hint' }, t('3 : 4 标准比例')),
               ),
               createElement('div', { className: 'agcv-slot-row' },
                 ...[1, 2, 3].map(i => createElement('div', { key: i, className: 'agcv-slot-mini' },
                   createElement('span', null, String(i))
                 )),
               ),
-              createElement('div', { className: 'agcv-empty-title', style: { marginTop: '14px' } }, '还没有封面'),
-              createElement('div', { className: 'agcv-hint' }, '上传小说或直接填写书名，点下方按钮生成'),
+              createElement('div', { className: 'agcv-empty-title', style: { marginTop: '14px' } }, t('还没有封面')),
+              createElement('div', { className: 'agcv-hint' }, t('上传小说或直接填写书名，点下方按钮生成')),
             ),
         covers.length > 1
           ? createElement('div', { style: { width: '100%', marginTop: '14px' } },
-              createElement('div', { className: 'agcv-card-title', style: { fontSize: '12px' } }, '历史封面'),
+              createElement('div', { className: 'agcv-card-title', style: { fontSize: '12px' } }, t('历史封面')),
               createElement('div', { className: 'agcv-history' },
                 ...covers.slice(1).map((c, i) => createElement('img', {
-                  key: c.at + '-' + i, src: c.url, alt: '历史封面', className: 'agcv-thumb',
+                  key: c.at + '-' + i, src: c.url, alt: t('历史封面'), className: 'agcv-thumb',
                   onClick: () => persist([c, ...covers.filter(x => x.at !== c.at)]),
                 })),
               ),

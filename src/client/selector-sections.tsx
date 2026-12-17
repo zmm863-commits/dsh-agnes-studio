@@ -10,6 +10,7 @@
  */
 import { createElement } from './react-shim.ts'
 import { getImageSizeOptions, randomSeed, seedRangeFor, type SeedMode } from './studio.ts'
+import { t } from './i18n.ts'
 
 /** 图片宽高比候选。 */
 export const IMAGE_RATIOS = ['1:1', '3:4', '4:3', '16:9', '9:16', '2:3', '3:2', '21:9']
@@ -71,7 +72,7 @@ export function ModelSelector(props: ModelSelectorProps): unknown {
 
   return createElement('div', { className: 'agnes-section' },
     createElement('div', { className: 'agnes-section-title' },
-      kind === 'image' ? '图片模型' : '视频模型',
+      kind === 'image' ? t('图片模型') : t('视频模型'),
     ),
     createElement('select', {
       className: 'agnes-model-select',
@@ -92,8 +93,8 @@ export function ModelSelector(props: ModelSelectorProps): unknown {
     ),
     createElement('div', { className: 'agnes-model-info' },
       free
-        ? createElement('span', { className: 'agnes-model-tag agnes-model-tag-free' }, '免费')
-        : createElement('span', { className: 'agnes-model-tag' }, '付费'),
+        ? createElement('span', { className: 'agnes-model-tag agnes-model-tag-free' }, t('免费'))
+        : createElement('span', { className: 'agnes-model-tag' }, t('付费')),
       createElement('span', { style: { marginLeft: '6px', fontSize: '12px', color: 'var(--ag-text-3, #6e80a3)' } }, displayName),
     ),
   )
@@ -117,7 +118,7 @@ export function SizeSelector(props: SizeSelectorProps): unknown {
   const { sizes, size, onSizeChange, ratio, onRatioChange } = props
 
   return createElement('div', { className: 'agnes-section' },
-    createElement('div', { className: 'agnes-section-title' }, '尺寸'),
+    createElement('div', { className: 'agnes-section-title' }, t('尺寸')),
     createElement('div', { className: 'agnes-size-grid' },
       ...sizes.map(s =>
         createElement('button', {
@@ -127,7 +128,7 @@ export function SizeSelector(props: SizeSelectorProps): unknown {
         }, s.replace('x', '×')),
       ),
     ),
-    createElement('div', { className: 'agnes-section-title', style: { marginTop: '12px' } }, '宽高比'),
+    createElement('div', { className: 'agnes-section-title', style: { marginTop: '12px' } }, t('宽高比')),
     createElement('div', { className: 'agnes-ratio-grid' },
       ...IMAGE_RATIOS.map(r =>
         createElement('button', {
@@ -174,14 +175,14 @@ export function VideoModeSelector(props: VideoModeSelectorProps): unknown {
   } = props
 
   return createElement('div', { className: 'agnes-section' },
-    createElement('div', { className: 'agnes-section-title' }, '生成模式'),
+    createElement('div', { className: 'agnes-section-title' }, t('生成模式')),
     createElement('div', { className: 'agnes-mode-grid' },
       ...VIDEO_MODES.map(m =>
         createElement('button', {
           key: m,
           className: `agnes-mode-btn ${mode === m ? 'active' : ''}`,
           onClick: () => onModeChange(m),
-        }, m === 'text' ? '文生视频' : m === 'keyframe' ? '首尾帧' : '参考图'),
+        }, m === 'text' ? t('文生视频') : m === 'keyframe' ? t('首尾帧') : t('参考图')),
       ),
     ),
     mode === 'keyframe' ? createElement('div', { className: 'agnes-frame-upload' },
@@ -190,23 +191,23 @@ export function VideoModeSelector(props: VideoModeSelectorProps): unknown {
         onClick: () => onUploadFrame('first'),
       },
         firstFrame
-          ? createElement('img', { src: firstFrame, alt: '首帧', style: { width: '100%', height: '100%', objectFit: 'cover' } })
-          : '首帧',
+          ? createElement('img', { src: firstFrame, alt: t('首帧'), style: { width: '100%', height: '100%', objectFit: 'cover' } })
+          : t('首帧'),
       ),
       createElement('div', {
         className: `agnes-frame-item ${lastFrame ? 'has-image' : ''}`,
         onClick: () => onUploadFrame('last'),
       },
         lastFrame
-          ? createElement('img', { src: lastFrame, alt: '尾帧', style: { width: '100%', height: '100%', objectFit: 'cover' } })
-          : '尾帧（可选）',
+          ? createElement('img', { src: lastFrame, alt: t('尾帧'), style: { width: '100%', height: '100%', objectFit: 'cover' } })
+          : t('尾帧（可选）'),
       ),
     ) : null,
     // 提交前校验（T2）：缺首帧就在这里说清楚，生成按钮同时被禁用
     blockReason ? createElement('div', { className: 'agnes-seed-warn' }, blockReason) : null,
 
     createElement('div', { style: { marginTop: '8px' } },
-      createElement('div', { style: FIELD_LABEL_STYLE }, '分辨率'),
+      createElement('div', { style: FIELD_LABEL_STYLE }, t('分辨率')),
       createElement('select', {
         className: 'agnes-select',
         value: resolution,
@@ -225,7 +226,7 @@ export function VideoModeSelector(props: VideoModeSelectorProps): unknown {
      * 数据结构没动。
      */
     createElement('div', { style: { marginTop: '8px' } },
-      createElement('div', { style: FIELD_LABEL_STYLE }, '宽高比'),
+      createElement('div', { style: FIELD_LABEL_STYLE }, t('宽高比')),
       createElement('div', { className: 'agnes-ratio-grid' },
         ...VIDEO_ASPECT_RATIOS.map(r =>
           createElement('button', {
@@ -237,7 +238,7 @@ export function VideoModeSelector(props: VideoModeSelectorProps): unknown {
       ),
     ),
     createElement('div', { style: { marginTop: '8px' } },
-      createElement('div', { style: FIELD_LABEL_STYLE }, '时长 (秒)'),
+      createElement('div', { style: FIELD_LABEL_STYLE }, t('时长 (秒)')),
       createElement('div', { className: 'agnes-ratio-grid' },
         ...VIDEO_DURATIONS.map(d =>
           createElement('button', {
@@ -250,15 +251,15 @@ export function VideoModeSelector(props: VideoModeSelectorProps): unknown {
     ),
     // 运镜 chips（T5）：点一下把这句追加进提示词，不覆盖用户已经写好的正文
     createElement('div', { style: { marginTop: '8px' } },
-      createElement('div', { style: FIELD_LABEL_STYLE }, '运镜（点一下追加到提示词）'),
+      createElement('div', { style: FIELD_LABEL_STYLE }, t('运镜（点一下追加到提示词）')),
       createElement('div', { className: 'agnes-ratio-grid' },
         ...CAMERA_CHIPS.map(c =>
           createElement('button', {
             key: c.label,
             className: 'agnes-ratio-btn agnes-camera-chip',
-            title: `追加：${c.text}`,
+            title: t('追加：{0}', [c.text]),
             onClick: () => { onAppendPrompt?.(c.text) },
-          }, c.label),
+          }, t(c.label)),
         ),
       ),
     ),
@@ -306,19 +307,19 @@ export function SeedSelector(props: SeedSelectorProps): unknown {
   const overRange = seed !== null && (seed < range.min || seed > range.max)
 
   return createElement('div', { className: 'agnes-section' },
-    createElement('div', { className: 'agnes-section-title' }, '种子'),
+    createElement('div', { className: 'agnes-section-title' }, t('种子')),
     createElement('div', { className: 'agnes-seed-modes' },
       ...SEED_MODES.map(m =>
         createElement('button', {
           key: m.id,
           className: `agnes-seed-mode ${mode === m.id ? 'active' : ''}`,
-          title: m.hint,
+          title: t(m.hint),
           onClick: () => {
             onModeChange(m.id)
             // 从 random 切到 fixed/increment 时必须落一个具体值，否则「固定」无从固定
             if (m.id !== 'random' && seed === null) onSeedChange(lastSeed ?? randomSeed(model))
           },
-        }, m.label),
+        }, t(m.label)),
       ),
     ),
     createElement('div', { className: 'agnes-seed-row' },
@@ -327,7 +328,7 @@ export function SeedSelector(props: SeedSelectorProps): unknown {
         type: 'number',
         min: range.min,
         max: range.max,
-        placeholder: mode === 'random' ? '随机' : '种子',
+        placeholder: mode === 'random' ? t('随机') : t('种子'),
         value: seed === null ? '' : String(seed),
         disabled: mode === 'random',
         onChange: (e: Event) => {
@@ -340,7 +341,7 @@ export function SeedSelector(props: SeedSelectorProps): unknown {
       }),
       createElement('button', {
         className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
-        title: '换一个随机种子（会切到「固定」，否则下一次又随机掉了）',
+        title: t('换一个随机种子（会切到「固定」，否则下一次又随机掉了）'),
         onClick: () => {
           onModeChange('fixed')
           onSeedChange(randomSeed(model))
@@ -348,32 +349,32 @@ export function SeedSelector(props: SeedSelectorProps): unknown {
       }, '🎲'),
       lastSeed !== null ? createElement('button', {
         className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
-        title: '复用上一次真正发出去的种子',
+        title: t('复用上一次真正发出去的种子'),
         onClick: () => {
           onModeChange('fixed')
           onSeedChange(lastSeed)
         },
-      }, `上次 ${lastSeed}`) : null,
+      }, t('上次 {0}', [lastSeed])) : null,
     ),
     identical ? createElement('div', { className: 'agnes-seed-warn' },
-      createElement('span', null, `固定种子 + ${batch} 张会出一模一样的图`),
+      createElement('span', null, t('固定种子 + {0} 张会出一模一样的图', [batch])),
       createElement('button', {
         className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
         onClick: () => onModeChange('increment'),
-      }, '改用递增'),
+      }, t('改用递增')),
     ) : null,
     overRange
       ? createElement('div', { className: 'agnes-seed-warn' },
-          `种子需在 ${range.min} ~ ${range.max} 之间（${range.note}），当前值发出去会被厂商拒绝。`,
+          t('种子需在 {0} ~ {1} 之间（{2}），当前值发出去会被厂商拒绝。', [range.min, range.max, range.note]),
           // 直接给一个合法值，比让用户自己算更快
           createElement('button', {
             className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
             onClick: () => onSeedChange(randomSeed(model)),
-          }, '换个合法种子'),
+          }, t('换个合法种子')),
         )
       : null,
     createElement('div', { className: 'agnes-hint' },
-      `厂商未必回显种子，固定种子只保证我们发出去的是同一个值。${` ${range.note}`}`),
+      t('厂商未必回显种子，固定种子只保证我们发出去的是同一个值。{0}', [` ${range.note}`])),
   )
 }
 
@@ -397,18 +398,18 @@ export interface BatchSelectorProps {
 export function BatchSelector(props: BatchSelectorProps): unknown {
   const { batch, onBatchChange } = props
   return createElement('div', { className: 'agnes-section' },
-    createElement('div', { className: 'agnes-section-title' }, '本批张数'),
+    createElement('div', { className: 'agnes-section-title' }, t('本批张数')),
     createElement('div', { className: 'agnes-batch-row' },
       ...BATCH_OPTIONS.map(n =>
         createElement('button', {
           key: n,
           className: `agnes-batch-btn ${batch === n ? 'active' : ''}`,
           onClick: () => onBatchChange(n),
-        }, `${n} 张`),
+        }, t('{0} 张', [n])),
       ),
     ),
     batch > 1
-      ? createElement('div', { className: 'agnes-hint' }, `${batch} 张串行生成，总耗时约为单张的 ${batch} 倍。`)
+      ? createElement('div', { className: 'agnes-hint' }, t('{0} 张串行生成，总耗时约为单张的 {1} 倍。', [batch, batch]))
       : null,
   )
 }

@@ -12,6 +12,7 @@
 import { createElement } from './react-shim.ts'
 import { AGNES_DOCS_URL, AGNES_PLATFORM_URL, PRODUCT_NAME } from './constants.ts'
 import { vendorOf, type KeyStatus } from './studio.ts'
+import { t } from './i18n.ts'
 
 /** 厂商凭据探测结果。 */
 export interface VendorStatus {
@@ -105,29 +106,29 @@ export function SettingsTab(props: SettingsTabProps): unknown {
         createElement('span', { className: 'agnes-badge' }, vendorOf(id)),
         createElement('span', {
           className: builtin ? 'agnes-badge agnes-badge-free' : 'agnes-badge',
-        }, custom ? '自定义' : builtin ? '内置' : '需 Key'),
+        }, custom ? t('自定义') : builtin ? t('内置') : t('需 Key')),
         custom
           ? null
           : createElement('span', {
               className: free ? 'agnes-badge agnes-badge-free' : 'agnes-badge',
-            }, free ? '免费' : '按量'),
+            }, free ? t('免费') : t('按量')),
       )
     })
 
   return createElement('div', { className: 'agnes-settings' },
     createElement('div', { className: 'agnes-setting-group' },
-      createElement('div', { className: 'agnes-setting-group-title' }, 'API Key 状态'),
+      createElement('div', { className: 'agnes-setting-group-title' }, t('API Key 状态')),
       ...Object.entries(vendorStatus).map(([vendor, status]) =>
         createElement('div', { key: vendor, className: 'agnes-setting-row' },
           createElement('span', { className: 'agnes-setting-label' }, vendor.charAt(0).toUpperCase() + vendor.slice(1)),
           createElement('span', {
             className: status.configured ? 'agnes-badge agnes-badge-free' : 'agnes-badge agnes-badge-error',
-          }, status.configured ? '已配置' : '未配置'),
+          }, status.configured ? t('已配置') : t('未配置')),
         ),
       ),
       Object.keys(vendorStatus).length === 0
         ? createElement('div', { className: 'agnes-setting-row' },
-            createElement('span', { className: 'agnes-setting-label', style: { color: 'var(--ag-text-3, #6e80a3)' } }, '暂无厂商信息，点击下方按钮检测'),
+            createElement('span', { className: 'agnes-setting-label', style: { color: 'var(--ag-text-3, #6e80a3)' } }, t('暂无厂商信息，点击下方按钮检测')),
           )
         : null,
       createElement('button', {
@@ -135,13 +136,13 @@ export function SettingsTab(props: SettingsTabProps): unknown {
         style: { marginTop: '8px' },
         disabled: checkingKey,
         onClick: onRecheckKey,
-      }, checkingKey ? '检测中…' : '重新检测 Key'),
+      }, checkingKey ? t('检测中…') : t('重新检测 Key')),
     ),
 
     createElement('div', { className: 'agnes-setting-group' },
-      createElement('div', { className: 'agnes-setting-group-title' }, '配置指南'),
+      createElement('div', { className: 'agnes-setting-group-title' }, t('配置指南')),
       createElement('div', { style: { fontSize: '12px', color: 'var(--ag-text-3, #6e80a3)', lineHeight: '1.6', marginBottom: '8px' } },
-        '所有模型都需要对应厂商的 API Key（插件包里不含任何 Key）。Agnes 的图 / 视频有免费额度，但仍需自己的 AGNES_API_KEY；其余厂商按量计费。Key 可从下方入口获取后配置到 DSH。',
+        t('所有模型都需要对应厂商的 API Key（插件包里不含任何 Key）。Agnes 的图 / 视频有免费额度，但仍需自己的 AGNES_API_KEY；其余厂商按量计费。Key 可从下方入口获取后配置到 DSH。'),
       ),
       createElement('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
         createElement('a', {
@@ -149,50 +150,50 @@ export function SettingsTab(props: SettingsTabProps): unknown {
           href: AGNES_PLATFORM_URL,
           target: '_blank',
           rel: 'noopener noreferrer',
-        }, 'Agnes 平台'),
+        }, t('Agnes 平台')),
         createElement('a', {
           className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
           href: AGNES_DOCS_URL,
           target: '_blank',
           rel: 'noopener noreferrer',
-        }, '文档'),
+        }, t('文档')),
       ),
       createElement('div', { style: { marginTop: '8px' } },
         createElement('button', {
           className: 'agnes-btn agnes-btn-sm agnes-btn-ghost agnes-btn-full',
           onClick: onToggleGuide,
-        }, guideOpen ? '收起 Key 指引' : '首次使用？如何获取 / 配置 Key'),
+        }, guideOpen ? t('收起 Key 指引') : t('首次使用？如何获取 / 配置 Key')),
       ),
     ),
 
     createElement('div', { className: 'agnes-setting-group' },
       createElement('div', { className: 'agnes-setting-group-title' },
-        `可用模型（共 ${nAll + customModels.length} 个）`),
+        t('可用模型（共 {0} 个）', [nAll + customModels.length])),
       createElement('div', { style: { fontSize: '12px', color: 'var(--ag-text-3, #6e80a3)', lineHeight: '1.6' } },
-        `文本 ${nText} 个 · 图像 ${nImage} 个 · 视频 ${nVideo} 个` +
-        (customModels.length > 0 ? ` · 自定义 ${customModels.length} 个` : ''),
+        t('文本 {0} 个 · 图像 {1} 个 · 视频 {2} 个', [nText, nImage, nVideo]) +
+        (customModels.length > 0 ? t(' · 自定义 {0} 个', [customModels.length]) : ''),
       ),
       createElement('div', { style: { fontSize: '12px', color: 'var(--ag-text-3, #6e80a3)', lineHeight: '1.6', margin: '4px 0 10px' } },
-        '「内置」= 插件内置的模型清单（免选型号），仍需你在 DSH 里配好对应厂商的 Key（Agnes 2.5 与 3.0 同属 Agnes 平台，共用一个 Key）；「需 Key」= 需在对应厂商申请后配置到 DSH；「自定义」= 你自己添加的模型。计费另见「免费 / 按量」。',
+        t('「内置」= 插件内置的模型清单（免选型号），仍需你在 DSH 里配好对应厂商的 Key（Agnes 2.5 与 3.0 同属 Agnes 平台，共用一个 Key）；「需 Key」= 需在对应厂商申请后配置到 DSH；「自定义」= 你自己添加的模型。计费另见「免费 / 按量」。'),
       ),
 
-      createElement('div', { style: { fontWeight: 600, fontSize: '12px', margin: '8px 0 6px' } }, `文本模型（${nText}）`),
+      createElement('div', { style: { fontWeight: 600, fontSize: '12px', margin: '8px 0 6px' } }, t('文本模型（{0}）', [nText])),
       ...modelRows(textModels),
 
-      createElement('div', { style: { fontWeight: 600, fontSize: '12px', margin: '14px 0 6px' } }, `图像模型（${nImage}）`),
+      createElement('div', { style: { fontWeight: 600, fontSize: '12px', margin: '14px 0 6px' } }, t('图像模型（{0}）', [nImage])),
       ...modelRows(imageModels),
 
-      createElement('div', { style: { fontWeight: 600, fontSize: '12px', margin: '14px 0 6px' } }, `视频模型（${nVideo}）`),
+      createElement('div', { style: { fontWeight: 600, fontSize: '12px', margin: '14px 0 6px' } }, t('视频模型（{0}）', [nVideo])),
       ...modelRows(videoModels),
     ),
 
     createElement('div', { className: 'agnes-setting-group' },
-      createElement('div', { className: 'agnes-setting-group-title' }, `自定义模型（${customModels.length}）`),
+      createElement('div', { className: 'agnes-setting-group-title' }, t('自定义模型（{0}）', [customModels.length])),
       createElement('button', {
         className: 'agnes-btn agnes-btn-sm agnes-btn-primary',
         style: { marginBottom: '8px' },
         onClick: onOpenAddModel,
-      }, '+ 添加模型'),
+      }, t('+ 添加模型')),
       customModels.length > 0
         ? createElement('div', { className: 'agnes-custom-model-list' },
             ...customModels.map(model =>
@@ -209,21 +210,21 @@ export function SettingsTab(props: SettingsTabProps): unknown {
             ),
           )
         : createElement('div', { style: { fontSize: '12px', color: 'var(--ag-text-3, #6e80a3)', padding: '8px 0' } },
-            '暂无自定义模型。添加后可在模型选择器里直接选用。',
+            t('暂无自定义模型。添加后可在模型选择器里直接选用。'),
           ),
     ),
 
     createElement('div', { className: 'agnes-setting-group' },
-      createElement('div', { className: 'agnes-setting-group-title' }, '关于'),
+      createElement('div', { className: 'agnes-setting-group-title' }, t('关于')),
       createElement('div', { style: { fontSize: '12px', color: 'var(--ag-text-3, #6e80a3)', lineHeight: '1.6' } },
-        createElement('div', null, `版本: ${PRODUCT_NAME}`),
-        createElement('div', null, '支持多家厂商图片/视频生成'),
-        createElement('div', null, '每个模型有独立的尺寸白名单'),
-        createElement('div', null, '可添加自定义 API 兼容模型'),
+        createElement('div', null, t('版本: {0}', [PRODUCT_NAME])),
+        createElement('div', null, t('支持多家厂商图片/视频生成')),
+        createElement('div', null, t('每个模型有独立的尺寸白名单')),
+        createElement('div', null, t('可添加自定义 API 兼容模型')),
         createElement('div', { style: { marginTop: '6px' } },
-          keyStatus === 'ready' ? 'Agnes API Key：已配置'
-            : keyStatus === 'missing' ? 'Agnes API Key：未配置'
-              : 'Agnes API Key：未检测',
+          keyStatus === 'ready' ? t('Agnes API Key：已配置')
+            : keyStatus === 'missing' ? t('Agnes API Key：未配置')
+              : t('Agnes API Key：未检测'),
         ),
       ),
     ),
@@ -246,7 +247,7 @@ export function AddModelModal(props: AddModelModalProps): unknown {
     onClick: (e: Event) => e.stopPropagation(),
   },
     createElement('div', { className: 'agnes-modal-header' },
-      createElement('span', null, '添加自定义模型'),
+      createElement('span', null, t('添加自定义模型')),
       createElement('button', {
         className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
         onClick: onClose,
@@ -254,37 +255,37 @@ export function AddModelModal(props: AddModelModalProps): unknown {
     ),
     createElement('div', { className: 'agnes-modal-body' },
       createElement('div', { className: 'agnes-form-group' },
-        createElement('label', { className: 'agnes-form-label' }, '模型 ID'),
+        createElement('label', { className: 'agnes-form-label' }, t('模型 ID')),
         createElement('input', {
           className: 'agnes-form-input',
           value: draft.id,
           onChange: (e: Event) => onDraftChange({ ...draft, id: (e.target as HTMLInputElement).value }),
-          placeholder: '如 custom-image-1',
+          placeholder: t('如 custom-image-1'),
         }),
       ),
       createElement('div', { className: 'agnes-form-group' },
-        createElement('label', { className: 'agnes-form-label' }, '显示名称'),
+        createElement('label', { className: 'agnes-form-label' }, t('显示名称')),
         createElement('input', {
           className: 'agnes-form-input',
           value: draft.name,
           onChange: (e: Event) => onDraftChange({ ...draft, name: (e.target as HTMLInputElement).value }),
-          placeholder: '如 My Custom Image Model',
+          placeholder: t('如 My Custom Image Model'),
         }),
       ),
       createElement('div', { className: 'agnes-form-group' },
-        createElement('label', { className: 'agnes-form-label' }, '类型'),
+        createElement('label', { className: 'agnes-form-label' }, t('类型')),
         createElement('select', {
           className: 'agnes-form-select',
           value: draft.type,
           onChange: (e: Event) => onDraftChange({ ...draft, type: (e.target as HTMLSelectElement).value as 'text' | 'image' | 'video' }),
         },
-          createElement('option', { value: 'image' }, '图片'),
-          createElement('option', { value: 'video' }, '视频'),
-          createElement('option', { value: 'text' }, '文本'),
+          createElement('option', { value: 'image' }, t('图片')),
+          createElement('option', { value: 'video' }, t('视频')),
+          createElement('option', { value: 'text' }, t('文本')),
         ),
       ),
       createElement('div', { className: 'agnes-form-group' },
-        createElement('label', { className: 'agnes-form-label' }, '接口地址（Base URL）'),
+        createElement('label', { className: 'agnes-form-label' }, t('接口地址（Base URL）')),
         createElement('input', {
           className: 'agnes-form-input',
           value: draft.base_url,
@@ -293,7 +294,7 @@ export function AddModelModal(props: AddModelModalProps): unknown {
         }),
       ),
       createElement('div', { className: 'agnes-form-group' },
-        createElement('label', { className: 'agnes-form-label' }, 'API Key（可选）'),
+        createElement('label', { className: 'agnes-form-label' }, t('API Key（可选）')),
         createElement('input', {
           className: 'agnes-form-input',
           value: draft.api_key,
@@ -307,11 +308,11 @@ export function AddModelModal(props: AddModelModalProps): unknown {
       createElement('button', {
         className: 'agnes-btn agnes-btn-secondary',
         onClick: onClose,
-      }, '取消'),
+      }, t('取消')),
       createElement('button', {
         className: 'agnes-btn agnes-btn-primary',
         onClick: onConfirm,
-      }, '添加'),
+      }, t('添加')),
     ),
   ))
 }
