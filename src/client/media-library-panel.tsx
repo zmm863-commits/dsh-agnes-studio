@@ -48,10 +48,49 @@ export interface MediaLibraryProps {
 
 /** 索引接口地址（与宿主契约逐字一致）。 */
 const INDEX_API = '/agnes-studio/api/media/index'
+/** 1.3.0：质量评分（ffmpeg 本地指标）/ 美学分（视觉模型）接口。 */
+const QUALITY_SCORE_API = '/agnes-studio/api/quality/score'
+const QUALITY_VISION_API = '/agnes-studio/api/quality/vision'
+/** 一次最多评分 16 张：与宿主上限一致，超了宿主回 400。 */
+const MAX_SCORE_ITEMS = 16
 /** 单次请求的条数上限：契约里宿主默认 500、封顶 1000，这里取默认档。 */
 const PAGE_LIMIT = 500
 /** 关键词输入 → 服务端 q 的防抖（毫秒）。 */
 const SEARCH_DEBOUNCE_MS = 400
+
+/** 质量等级中文映射（引擎给英文枚举，界面必须说人话）。 */
+const GRADE_LABEL: Record<string, string> = {
+  excellent: '优秀', good: '良好', fair: '一般', poor: '较差', invalid: '无效',
+}
+/** 人脸同一人判定中文映射。 */
+const FACE_LABEL: Record<string, string> = { yes: '一致', no: '不一致', unknown: '不确定' }
+
+/** 一条产物的质量评分结果（客户端视图态）。 */
+interface QualityEntry {
+  ok: boolean
+  valid: boolean
+  score: number
+  grade: string
+  error?: string
+  best?: boolean
+}
+
+/** 一条产物的美学分结果（客户端视图态）。 */
+interface VisionEntry {
+  error?: string
+  aesthetic?: number
+  notes?: string
+  /** 本次评分是否带了参考图；没带时不显示人脸一致性，避免误导。 */
+  referenceUsed?: boolean
+  samePerson?: string
+  consistency?: number | null
+  warnings?: string[]
+}
+
+/** 与卡片渲染同口径：只有非 video / 非 other 才当图片类条目。 */
+function isImageKind(kind: string): boolean {
+  return kind !== 'video' && kind !== 'other'
+}
 
 /** 一次读取的结果（三态之外再细分失败原因）。 */
 type LoadOutcome =
@@ -148,6 +187,14 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
   /** 一次性提示（复制成功 / 已插入参考图）。 */
   const [notice, setNotice] = useState('')
   const noticeTimer = useRef(null)
+  /** ── 1.3.0 质量评分 / 自动挑最佳 ── */
+  const [qualityBusy, setQualityBusy] = useState(false)
+  const [qualityMap, setQualityMap] = useState({} as Record<string, QualityEntry>)
+  const [qualityError, setQualityError] = useState('')
+  /** ── 1.3.0 美学分 / 人脸一致性（参考图只在本次面板会话内记住）── */
+  const [referenceUrl, setReferenceUrl] = useState('')
+  const [visionBusyRel, setVisionBusyRel] = useState('')
+  const [visionMap, setVisionMap] = useState({} as Record<string, VisionEntry>)
   /** 请求序号：防抖连续触发时，只认最后一次的响应。 */
   const seqRef = useRef(0)
 
@@ -229,9 +276,140 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
     setBroken((prev: Record<string, boolean>) => (prev[rel] === true ? prev : { ...prev, [rel]: true }))
   }
 
+  /** 当前可见条目（剔掉缩略图加载失败的）。工具条批量评分与网格共用同一份。 */
+  const visibleItems = items.filter((it: MediaLibraryItem) => broken[it.rel] !== true)
+  /** 批量评分只打当前可见的图片类条目（最多 16 个，按列表顺序；视频/其它跳过）。 */
+  const scoreTargets = visibleItems.filter((it: MediaLibraryItem) => isImageKind(it.kind)).slice(0, MAX_SCORE_ITEMS)
+
+  /**
+   * 质量评分 / 自动挑最佳：把当前可见图片的媒体 URL 作为 ref 发给宿主。
+   * 注意用 item.url（不是 rel 自己拼）：index 契约里 url 才是可访问地址。
+   */
+  const runQualityScore = async (): Promise<void> => {
+    if (qualityBusy) return
+    if (scoreTargets.length === 0) { flash('当前没有可评分的图片'); return }
+    setQualityBusy(true)
+    setQualityError('')
+    setQualityMap({})
+    try {
+      const resp = await fetch(QUALITY_SCORE_API, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refs: scoreTargets.map((it: MediaLibraryItem) => it.url) }),
+      })
+      const data = await resp.json().catch(() => null) as {
+        ok?: boolean
+        error?: string
+        results?: Array<Record<string, unknown>>
+        top?: Array<Record<string, unknown>>
+      } | null
+      if (!resp.ok || data === null || data.ok !== true) {
+        setQualityError(data?.error || `质量评分失败（HTTP ${resp.status}）`)
+        return
+      }
+      const results = Array.isArray(data.results) ? data.results : []
+      const next: Record<string, QualityEntry> = {}
+      results.forEach((r, i) => {
+        const target = scoreTargets[i]
+        if (target === undefined) return
+        const scoreNum = Number(r.score)
+        next[target.rel] = {
+          ok: r.ok !== false,
+          valid: r.valid !== false,
+          score: Number.isFinite(scoreNum) ? scoreNum : 0,
+          grade: typeof r.grade === 'string' ? r.grade : '',
+          ...(typeof r.error === 'string' && r.error !== '' ? { error: r.error } : {}),
+        }
+      })
+      const top = Array.isArray(data.top) ? data.top : []
+      const bestIdx = top.length > 0 && typeof top[0]?.index === 'number' ? Number(top[0].index) : -1
+      const bestItem = bestIdx >= 0 ? scoreTargets[bestIdx] : undefined
+      if (bestItem !== undefined && next[bestItem.rel] !== undefined) {
+        next[bestItem.rel] = { ...next[bestItem.rel]!, best: true }
+      }
+      setQualityMap(next)
+      flash(bestItem !== undefined
+        ? `已评分 ${results.length} 张，最佳：${baseName(bestItem.rel)}`
+        : '已完成质量评分（没有可用候选图）')
+    } catch (e) {
+      setQualityError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setQualityBusy(false)
+    }
+  }
+
+  /**
+   * 单张美学分：有参考图时一起请求人脸一致性（宿主 engine 只在给了 reference
+   * 时才解读 faces；没给时界面也不显示一致性，避免把 unknown 当结论）。
+   */
+  const runVisionScore = async (item: MediaLibraryItem): Promise<void> => {
+    if (visionBusyRel !== '') return
+    setVisionBusyRel(item.rel)
+    try {
+      const refUsed = referenceUrl !== ''
+      const payload: Record<string, unknown> = { refs: [item.url] }
+      if (refUsed) payload.reference = referenceUrl
+      const resp = await fetch(QUALITY_VISION_API, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      const data = await resp.json().catch(() => null) as Record<string, unknown> | null
+      if (!resp.ok || data === null || data.ok !== true) {
+        const err = data !== null && typeof data.error === 'string' && data.error !== ''
+          ? data.error
+          : `美学评分失败（HTTP ${resp.status}）`
+        setVisionMap((prev: Record<string, VisionEntry>) => ({ ...prev, [item.rel]: { error: err } }))
+        return
+      }
+      const faceSummary = data.faceSummary !== null && typeof data.faceSummary === 'object'
+        ? data.faceSummary as Record<string, unknown>
+        : null
+      const aesthetic = Number(data.aesthetic)
+      setVisionMap((prev: Record<string, VisionEntry>) => ({
+        ...prev,
+        [item.rel]: {
+          aesthetic: Number.isFinite(aesthetic) ? aesthetic : undefined,
+          notes: typeof data.notes === 'string' ? data.notes : '',
+          referenceUsed: refUsed,
+          samePerson: refUsed && faceSummary !== null && typeof faceSummary.samePerson === 'string'
+            ? faceSummary.samePerson
+            : 'unknown',
+          consistency: refUsed && faceSummary !== null && typeof faceSummary.consistency === 'number'
+            ? faceSummary.consistency
+            : null,
+          warnings: Array.isArray(data.warnings) ? (data.warnings as unknown[]).map(String) : [],
+        },
+      }))
+    } catch (e) {
+      setVisionMap((prev: Record<string, VisionEntry>) => ({
+        ...prev, [item.rel]: { error: e instanceof Error ? e.message : String(e) },
+      }))
+    } finally {
+      setVisionBusyRel('')
+    }
+  }
+
+  /** 设 / 取消参考图（同一面板会话内记住；再点同一张即取消）。 */
+  const toggleReference = (item: MediaLibraryItem): void => {
+    if (referenceUrl === item.url) {
+      setReferenceUrl('')
+      flash('已取消参考图')
+      return
+    }
+    setReferenceUrl(item.url)
+    flash(`已设为参考图：${baseName(item.rel)}`)
+  }
+
   /** 一张产物卡片。 */
   const card = (item: MediaLibraryItem): unknown => {
     const inRef = refImages.includes(item.url)
+    const isImg = isImageKind(item.kind)
+    const q = qualityMap[item.rel]
+    const v = visionMap[item.rel]
+    const isRefImage = referenceUrl !== '' && referenceUrl === item.url
     const tip = [item.rel, [fmtSize(item.bytes), fmtTime(item.mtime)].filter(Boolean).join(' · ')]
       .filter(Boolean).join('\n')
     return createElement('div', { key: item.rel, className: 'agnes-lib-card' },
@@ -256,6 +434,47 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
               }),
       ),
       createElement('div', { className: 'agnes-lib-name', title: item.rel }, baseName(item.rel)),
+      // ── 1.3.0 评分徽标（质量分 + 美学分）──
+      (q !== undefined || v !== undefined)
+        ? createElement('div', {
+            className: 'agnes-lib-badges',
+            style: { display: 'flex', flexWrap: 'wrap', gap: '4px', padding: '0 8px 4px', fontSize: '11px', lineHeight: '1.5' },
+          },
+          q !== undefined
+            ? createElement('span', {
+                className: 'agnes-lib-quality',
+                title: q.error
+                  ? `评分失败：${q.error}`
+                  : `质量分 ${q.score}（${GRADE_LABEL[q.grade] || q.grade || '未分级'}）${q.valid ? '' : '：纯色/无效画面，不参与挑图'}`,
+                style: {
+                  padding: '0 6px', borderRadius: '8px',
+                  border: '1px solid var(--ag-line, rgba(255,255,255,0.15))',
+                  color: q.best ? '#2ecc71' : 'var(--ag-text-2, #c3cbe0)',
+                  fontWeight: q.best ? 600 : undefined,
+                },
+              }, q.ok
+                ? `${q.score.toFixed(1)} 分 · ${GRADE_LABEL[q.grade] || q.grade || '未分级'}${q.best ? ' · 最佳' : ''}${q.valid ? '' : ' · 无效'}`
+                : `评分失败：${q.error || '未知原因'}`)
+            : null,
+          v !== undefined
+            ? (v.error
+                ? createElement('span', {
+                    className: 'agnes-lib-vision-badge',
+                    title: v.error,
+                    style: { padding: '0 6px', borderRadius: '8px', border: '1px solid rgba(255,107,107,0.4)', color: '#ff6b6b' },
+                  }, '美学分失败')
+                : createElement('span', {
+                    className: 'agnes-lib-vision-badge',
+                    title: [v.notes, ...(v.warnings || [])].filter(Boolean).join('\n') || '视觉模型美学评审',
+                    style: { padding: '0 6px', borderRadius: '8px', border: '1px solid var(--ag-line, rgba(255,255,255,0.15))', color: 'var(--ag-text-2, #c3cbe0)' },
+                  },
+                  `美学 ${v.aesthetic ?? '—'}` +
+                  (v.referenceUsed
+                    ? ` · 人脸一致性：${FACE_LABEL[v.samePerson || 'unknown'] || '不确定'}${typeof v.consistency === 'number' ? `（${v.consistency}）` : ''}`
+                    : ' · 未设参考图（人脸一致性 unknown）')))
+            : null,
+        )
+        : null,
       createElement('div', { className: 'agnes-lib-card-actions' },
         createElement('button', {
           className: 'agnes-lib-act',
@@ -274,6 +493,22 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
           onClick: () => { setZoom(item); setZoomBroken(false) },
         }, '大图'),
       ),
+      // ── 1.3.0 美学分 / 参考图（只给图片类条目）──
+      isImg
+        ? createElement('div', { className: 'agnes-lib-card-actions' },
+            createElement('button', {
+              className: 'agnes-lib-act',
+              disabled: visionBusyRel !== '',
+              title: '调用视觉模型评估美学分（会产生一次模型调用费用）',
+              onClick: () => { void runVisionScore(item) },
+            }, visionBusyRel === item.rel ? '评分中…' : (v !== undefined ? '重评美学' : '美学分')),
+            createElement('button', {
+              className: 'agnes-lib-act',
+              title: isRefImage ? '取消参考图' : '设为参考图：之后点「美学分」时一起判断人脸一致性',
+              onClick: () => { toggleReference(item) },
+            }, isRefImage ? '取消参考' : '设为参考'),
+          )
+        : null,
     )
   }
 
@@ -294,7 +529,6 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
           onClick: reload,
         }, '重试'))
     }
-    const visible = items.filter((it: MediaLibraryItem) => broken[it.rel] !== true)
     if (items.length === 0) {
       // 空 ≠ 失败：宿主扫描失败按契约返回空数组，这里给一句人话 + 刷新出口
       return createElement('div', { className: 'agnes-lib-state' },
@@ -308,7 +542,7 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
           onClick: reload,
         }, '重新扫描'))
     }
-    if (visible.length === 0) {
+    if (visibleItems.length === 0) {
       return createElement('div', { className: 'agnes-lib-state' },
         createElement('div', { className: 'agnes-lib-state-title' }, '缩略图全部加载失败'),
         createElement('div', { className: 'agnes-lib-state-detail' },
@@ -318,10 +552,13 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
           onClick: reload,
         }, '重试'))
     }
-    return createElement('div', { className: 'agnes-lib-grid' }, ...visible.map(card))
+    return createElement('div', { className: 'agnes-lib-grid' }, ...visibleItems.map(card))
   }
 
-  const hiddenCount = items.length - items.filter((it: MediaLibraryItem) => broken[it.rel] !== true).length
+  const hiddenCount = items.length - visibleItems.length
+  const refLabel = referenceUrl !== ''
+    ? (items.find((it: MediaLibraryItem) => it.url === referenceUrl)?.rel ?? baseName(referenceUrl))
+    : ''
 
   return createElement('div', {
     className: 'agnes-lib',
@@ -338,6 +575,14 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
         `${hiddenCount} 张加载失败已隐藏`) : null,
       notice ? createElement('span', { className: 'agnes-lib-notice' }, notice) : null,
       createElement('div', { className: 'agnes-lib-head-spacer' }),
+      createElement('button', {
+        className: 'agnes-btn agnes-btn-sm agnes-btn-primary',
+        disabled: qualityBusy || scoreTargets.length === 0,
+        title: scoreTargets.length === 0
+          ? '当前没有可评分的图片（只对可见图片评分，最多 16 张）'
+          : `对当前可见图片评分（${scoreTargets.length} 张，最多 16 张）并自动标出最佳`,
+        onClick: () => { void runQualityScore() },
+      }, qualityBusy ? '评分中…' : '质量评分 / 挑最佳'),
       onGoImage ? createElement('button', {
         className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
         title: '切到生图页（参考图已在里面）',
@@ -377,6 +622,26 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
             title: '立即搜索（不等防抖）',
             onClick: applyNow,
           }, '搜索')
+        : null,
+      referenceUrl !== ''
+        ? createElement('span', {
+            className: 'agnes-lib-ref',
+            style: { display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)', minWidth: 0 },
+          },
+          createElement('span', { title: `参考图：${refLabel}`, style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '180px' } },
+            `参考图：${baseName(refLabel)}`),
+          createElement('button', {
+            className: 'agnes-lib-act',
+            title: '取消参考图',
+            onClick: () => { setReferenceUrl(''); flash('已取消参考图') },
+          }, '取消'),
+        )
+        : null,
+      qualityError !== ''
+        ? createElement('span', {
+            className: 'agnes-lib-state-detail',
+            style: { color: '#ff6b6b', fontSize: '11px' },
+          }, qualityError)
         : null,
     ),
 

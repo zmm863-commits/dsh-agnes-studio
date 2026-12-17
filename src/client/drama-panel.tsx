@@ -17,12 +17,15 @@ import {
   type DramaTask, type DramaPreflightReport, type ReworkReason, type VideoResult, type VideoVersion,
   type DramaProjectCandidate, type DramaShot, type DramaAsset,
   type SpecItem, type NormalizeResult, type DeliveryResult,
+  type CropApiResult, type InterpolateResult, type SuperResProbeResult, type SuperResolveResult,
   createDrama, getDramaStatus, stopDrama, resumeDrama, confirmDrama, regenerateDrama,
   generateAllShotVideos, mergeDrama, pollDramaStatus, saveDramaTask, listDramaTasks, deleteDramaTask,
   reviewShot, requestPreflight, loadCostPerSecond, saveCostPerSecond,
   listDramaProjects, bindDramaProject, extractShotFrame, assetAction, voiceAction, updateShotSettings,
   confirmVideoShot, matchedAssetNames,
   requestSpecCheck, normalizeDramaCut, generateDelivery,
+  cropDramaCut, interpolateDramaCut, probeSuperRes, superResolveDramaCut,
+  CROP_PROFILES, PUBLISH_PLATFORM_OPTIONS,
 } from './drama.ts'
 
 // ─── Constants ────────────────────────────────────────────────────────────
@@ -119,6 +122,20 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
   // ── T3 投稿包（封面 + 发布文案）──
   const [delivery, setDelivery] = useTypedState<DeliveryResult | null>(null)
   const [deliveryBusy, setDeliveryBusy] = useTypedState(false)
+  /** 1.3.0：投稿平台多选（默认全选 8 个，与宿主 PUBLISH_PLATFORMS 同 id）。 */
+  const [deliveryPlatforms, setDeliveryPlatforms] = useTypedState<string[]>(
+    () => PUBLISH_PLATFORM_OPTIONS.map((p) => p.id),
+  )
+
+  // ── 1.3.0 成片增强：一版多裁 / 插帧 60fps / 超分可选 ──
+  const [cropBusy, setCropBusy] = useTypedState(false)
+  const [cropResult, setCropResult] = useTypedState<CropApiResult | null>(null)
+  const [interpolating, setInterpolating] = useTypedState(false)
+  const [interpolateResult, setInterpolateResult] = useTypedState<InterpolateResult | null>(null)
+  const [superresProbe, setSuperresProbe] = useTypedState<SuperResProbeResult | null>(null)
+  const [superresBusy, setSuperresBusy] = useTypedState(false)
+  const [superresResult, setSuperresResult] = useTypedState<SuperResolveResult | null>(null)
+  const [postError, setPostError] = useTypedState('')
 
   // Polling ref so we can clean up on unmount
   const stopPollRef = useRef<(() => void) | null>(null)
@@ -134,6 +151,11 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
       })
       .catch(() => setFfStatus(null))
   }, [])
+
+  // 1.3.0：打开面板时探测一次超分可选组件（不联网、不安装；缺了只禁用按钮并显示原因）
+  useEffect(() => {
+    void probeSuperRes().then((p) => { setSuperresProbe(p) })
+  }, [setSuperresProbe])
 
   // ── 轮询：统一入口 ────────────────────────────────────────────────────
   /**
@@ -791,6 +813,11 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
           return
         }
         setFinalCut({ url: r.url || '', duration: r.duration || 0, shots: r.shots || 0 })
+        // 新成片出炉：沿用上一版成片的裁切 / 插帧 / 超分结果会误导，清掉
+        setCropResult(null)
+        setInterpolateResult(null)
+        setSuperresResult(null)
+        setPostError('')
         setNotice(
           `成片已生成：${r.shots} 个镜头，${Number(r.duration || 0).toFixed(1)} 秒` +
             (r.voiced ? `，${r.voiced} 镜配音` : '') +
@@ -894,19 +921,29 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
   // ── T3 投稿包 ────────────────────────────────────────────────────────────
   const handleGenerateDelivery = useCallback(async () => {
     if (!currentTask || deliveryBusy) return
+    if (deliveryPlatforms.length === 0) {
+      setError('至少选择一个投稿平台')
+      return
+    }
     setDeliveryBusy(true)
     setError('')
     setNotice('')
     try {
-      const r = await generateDelivery(currentTask.drama_id)
+      const r = await generateDelivery(currentTask.drama_id, { platforms: deliveryPlatforms })
       // 成功与失败都存下来：失败时 warnings 里有可读原因，界面上不能只剩红条
       setDelivery(r)
       if (!r.ok) {
         setError(r.error || '投稿包生成失败')
         return
       }
+      const platformCopies = Array.isArray(r.platforms) ? r.platforms : []
+      const platformNames = platformCopies
+        .map((p) => PUBLISH_PLATFORM_OPTIONS.find((opt) => opt.id === p.platform)?.name || p.platform)
       setNotice(
         `投稿包已生成：封面 ${(r.covers || []).length} 张${r.copy ? ' + 发布文案' : ''}` +
+          (platformNames.length > 0
+            ? ` + 分平台文案 ${platformNames.length} 个（${platformNames.join('、')}）`
+            : '') +
           ` → dramas/${currentTask.drama_id}/delivery/`,
       )
     } catch (e) {
@@ -914,7 +951,110 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
     } finally {
       setDeliveryBusy(false)
     }
-  }, [currentTask, deliveryBusy, setDelivery, setDeliveryBusy, setNotice, setError])
+  }, [currentTask, deliveryBusy, deliveryPlatforms, setDelivery, setDeliveryBusy, setNotice, setError])
+
+  /** 1.3.0：投稿平台勾选（至少留一个才能生成 —— 空数组会被宿主当成「全部」，与界面不一致）。 */
+  const handleToggleDeliveryPlatform = useCallback((id: string) => {
+    setDeliveryPlatforms((prev: string[]) => (
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    ))
+  }, [setDeliveryPlatforms])
+
+  // ── 1.3.0 成片增强 ────────────────────────────────────────────────────────
+  /** 一版多裁：以成片 URL 作为 ref，默认请求全部 8 个平台规格。 */
+  const handleCrop = useCallback(async () => {
+    if (cropBusy) return
+    const url = finalCut?.url || ''
+    if (url === '') {
+      setPostError('请先合成成片，再做一版多裁')
+      return
+    }
+    setCropBusy(true)
+    setPostError('')
+    setCropResult(null)
+    try {
+      const r = await cropDramaCut(url, { profiles: CROP_PROFILES.map((p) => p.id) })
+      setCropResult(r)
+      if (!r.ok) {
+        setPostError(r.error || '一版多裁失败')
+        return
+      }
+      const outputs = r.outputs || r.report?.outputs || []
+      setNotice(`一版多裁完成：${outputs.filter((o) => o.ok).length} 个平台输出成功 → 成片同目录 crops/`)
+    } catch (e) {
+      setPostError(e instanceof Error ? e.message : '一版多裁失败')
+    } finally {
+      setCropBusy(false)
+    }
+  }, [finalCut, cropBusy, setCropBusy, setPostError, setCropResult, setNotice])
+
+  /** 插帧 60fps：以成片 URL 作为 ref，宿主输出同目录 final-60fps.mp4。 */
+  const handleInterpolate = useCallback(async () => {
+    if (interpolating) return
+    const url = finalCut?.url || ''
+    if (url === '') {
+      setPostError('请先合成成片，再插帧 60fps')
+      return
+    }
+    setInterpolating(true)
+    setPostError('')
+    setInterpolateResult(null)
+    try {
+      const r = await interpolateDramaCut(url, 60)
+      setInterpolateResult(r)
+      if (!r.ok) {
+        setPostError(r.error || '插帧失败')
+        return
+      }
+      setNotice(
+        `插帧完成 → ${r.file || 'final-60fps.mp4'}` +
+          (typeof r.outputFps === 'number' ? `（输出帧率 ${r.outputFps} fps）` : ''),
+      )
+    } catch (e) {
+      setPostError(e instanceof Error ? e.message : '插帧失败')
+    } finally {
+      setInterpolating(false)
+    }
+  }, [finalCut, interpolating, setInterpolating, setPostError, setInterpolateResult, setNotice])
+
+  /**
+   * 超分（可选组件，仅支持图片）：先看探测结果与成片类型。
+   * 短剧成片是视频 —— 不伪造视频超分，直接给出可读提示而不是发一次必然失败的请求。
+   */
+  const handleSuperresolve = useCallback(async () => {
+    if (superresBusy) return
+    const url = finalCut?.url || ''
+    if (url === '') {
+      setPostError('请先合成成片')
+      return
+    }
+    if (superresProbe === null || superresProbe.available !== true) {
+      setPostError(superresProbe?.reason || superresProbe?.error || '未检测到 realesrgan-ncnn-vulkan 可选组件（本机无 GPU）')
+      return
+    }
+    const cleanUrl = url.split('?')[0].split('#')[0]
+    const ext = (cleanUrl.split('.').pop() || '').toLowerCase()
+    if (!['png', 'jpg', 'jpeg', 'webp', 'bmp'].includes(ext)) {
+      setPostError('超分可选组件只支持单张图片：当前成片是视频，不提供视频超分（不伪造结果）')
+      return
+    }
+    setSuperresBusy(true)
+    setPostError('')
+    setSuperresResult(null)
+    try {
+      const r = await superResolveDramaCut(url, 2)
+      setSuperresResult(r)
+      if (!r.ok) {
+        setPostError(r.error || '超分失败')
+        return
+      }
+      setNotice(`超分完成 → ${r.file || '超分图片'}`)
+    } catch (e) {
+      setPostError(e instanceof Error ? e.message : '超分失败')
+    } finally {
+      setSuperresBusy(false)
+    }
+  }, [finalCut, superresBusy, superresProbe, setSuperresBusy, setPostError, setSuperresResult, setNotice])
 
   // 换任务时清空 T2/T3 状态：把上一个任务的规格报告 / 投稿包挂在当前任务
   // 下面，比「没有报告」更误导。
@@ -925,6 +1065,10 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
     setNormalizeArmed(false)
     setNormalizeResult(null)
     setDelivery(null)
+    setCropResult(null)
+    setInterpolateResult(null)
+    setSuperresResult(null)
+    setPostError('')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentTask?.drama_id])
 
@@ -972,6 +1116,12 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
     onNormalize: handleNormalize,
     onCancelNormalize: handleCancelNormalize,
     delivery, deliveryBusy, onGenerateDelivery: handleGenerateDelivery,
+    deliveryPlatforms, onToggleDeliveryPlatform: handleToggleDeliveryPlatform,
+    // 1.3.0 成片增强
+    cropBusy, cropResult, onCrop: handleCrop,
+    interpolating, interpolateResult, onInterpolate: handleInterpolate,
+    superresProbe, superresBusy, superresResult, onSuperresolve: handleSuperresolve,
+    postError,
     imgOpts, vidOpts,
   }
 

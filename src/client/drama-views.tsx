@@ -15,6 +15,7 @@ import { iconSvg } from './icons.ts'
 import {
   type DramaTask, type DramaPreflightReport, type ReworkReason, type DramaProjectCandidate,
   type SpecItem, type NormalizeResult, type DeliveryResult,
+  type CropApiResult, type InterpolateResult, type SuperResProbeResult, type SuperResolveResult,
   createDrama, importScript, getDramaStatus, stopDrama, resumeDrama, confirmDrama,
   regenerateDrama, generateAllShotVideos, mergeDrama, pollDramaStatus, saveDramaTask, listDramaTasks,
   deleteDramaTask,
@@ -113,6 +114,23 @@ export interface DramaViewVars {
   delivery: DeliveryResult | null
   deliveryBusy: boolean
   onGenerateDelivery: () => void | Promise<void>
+  /** 1.3.0：投稿平台多选（默认全选；id 与宿主 PUBLISH_PLATFORMS 一致）。 */
+  deliveryPlatforms: string[]
+  onToggleDeliveryPlatform: (id: string) => void
+
+  // ── 1.3.0 成片增强（一版多裁 / 插帧 60fps / 超分可选）──
+  cropBusy: boolean
+  cropResult: CropApiResult | null
+  onCrop: () => void | Promise<void>
+  interpolating: boolean
+  interpolateResult: InterpolateResult | null
+  onInterpolate: () => void | Promise<void>
+  superresProbe: SuperResProbeResult | null
+  superresBusy: boolean
+  superresResult: SuperResolveResult | null
+  onSuperresolve: () => void | Promise<void>
+  /** 成片增强操作的错误（一版多裁 / 插帧 / 超分的可读失败原因）。 */
+  postError: string
 
   // ── 状态写入 ──
   setPrompt: (value: string) => void
@@ -650,6 +668,10 @@ export function renderCenter(v: DramaViewVars): unknown {
     specReport, specFile, specBusy, specNote, normalizing, normalizeArmed, normalizeResult,
     onRunSpec, onNormalize, onCancelNormalize,
     delivery, deliveryBusy, onGenerateDelivery,
+    deliveryPlatforms, onToggleDeliveryPlatform,
+    // 1.3.0 成片增强
+    cropBusy, cropResult, onCrop, interpolating, interpolateResult, onInterpolate,
+    superresProbe, superresBusy, superresResult, onSuperresolve, postError,
   } = v
 
     if (!currentTask) {
@@ -751,6 +773,9 @@ export function renderCenter(v: DramaViewVars): unknown {
           normalizing, normalizeArmed, normalizeResult,
           onRunSpec, onNormalize, onCancelNormalize,
           delivery, deliveryBusy, onGenerateDelivery,
+          deliveryPlatforms, onToggleDeliveryPlatform,
+          cropBusy, cropResult, onCrop, interpolating, interpolateResult, onInterpolate,
+          superresProbe, superresBusy, superresResult, onSuperresolve, postError,
         }),
       ),
       // Action bar
