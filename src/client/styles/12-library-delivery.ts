@@ -1,19 +1,14 @@
 /**
- * 第 34 层：产物总览页（1.2.0 · T1）+ 历史批次归组角标（1.2.0 · T2）。
+ * 第 12/12 层 — 12-library-delivery
  *
- * 独立成层的原因与 33-host 相同：这两组类名（`agnes-lib-*` / `agnes-batch-*`）
- * 是**本轮新增**的界面，不与任何既有层的选择器重名，放在最后一层不会覆盖
- * 谁的规则；反过来，把它们塞进 31-prod（历史条样式）也会让「历史」那一层
- * 长出一个与历史无关的页面样式，违背按组件分层的初衷。
+ * 职责：产物库与交付：产物总览页 / 历史批次归组角标 / 短剧出厂预检与投稿包。
+ * 合并来源（顺序即层叠顺序，逐字拼接、未重排）：34-media-library.ts + 35-delivery.ts（原第 34、35 层）。
+ * 原层文件已删除；层合并阶段的拼接 CSS 与旧 36 文件结构规范化后逐字节一致
+ * （scripts/style-audit.mjs --verify-exact 曾断言通过，基线见 scripts/style-baseline.css）。
  *
- * 视觉语言全部沿用既有 token（--ag-line / --ag-surface-* / --ag-text-* /
- * --ag-accent），保证新页在暗色玻璃面板里不是一块「外来的白」。
- *
- * ⚠ 注册：本文件需要由 lead 在 `src/client/styles.ts` 里挂上，见交付说明。
+ * 【shadowed 去重】本层没有"同选择器 + 同上下文、同属性"的覆盖冗余（审计为 0），故未删声明。
  */
-
-/** 产物总览页（media-library-panel.tsx）的全部样式。 */
-export const MEDIA_LIBRARY_CSS = `
+export const LIBRARY_DELIVERY_CSS = `
 /* ── 页根：吃掉滚动条，工具条与大图遮罩都钉在页内 ── */
 [data-dsh-agnes-studio] .agnes-lib {
   gap: 0;
@@ -258,10 +253,7 @@ export const MEDIA_LIBRARY_CSS = `
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   word-break: break-all;
 }
-`
 
-/** 历史批次归组：组头角标与组内成员标记（image-video-workspace.tsx · T2）。 */
-export const HISTORY_BATCH_CSS = `
 /* ×N 角标压在组头缩略图的左下角：右上角已经被收藏星（.agnes-history-star）占了 */
 [data-dsh-agnes-studio] .agnes-batch-badge {
   position: absolute;
@@ -303,4 +295,82 @@ export const HISTORY_BATCH_CSS = `
   filter: grayscale(0.2);
 }
 
+
+/* ── 通用卡片（出厂预检 / 投稿包共用）────────────────────────────── */
+[data-dsh-agnes-studio] .agds-panel {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--ag-surface-2, rgba(255, 255, 255, 0.55));
+  border: 1px solid var(--ag-line, rgba(32, 74, 150, 0.15));
+}
+[data-dsh-agnes-studio] .agds-title {
+  color: var(--ag-text, #0c1a33);
+}
+[data-dsh-agnes-studio] .agds-link {
+  color: var(--ag-accent, #2f6fed);
+  text-decoration: none;
+  font-size: 11px;
+}
+[data-dsh-agnes-studio] .agds-link:hover {
+  text-decoration: underline;
+}
+[data-dsh-agnes-studio] .agds-warn {
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(230, 162, 60, 0.12);
+}
+
+/* ── 规格检查表 ──────────────────────────────────────────────────── */
+[data-dsh-agnes-studio] .agds-spec-table {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--ag-text-2, #2a3c5e);
+}
+[data-dsh-agnes-studio] .agds-spec-row {
+  border-bottom: 1px dashed var(--ag-line, rgba(32, 74, 150, 0.12));
+}
+[data-dsh-agnes-studio] .agds-spec-row:last-of-type {
+  border-bottom: none;
+}
+[data-dsh-agnes-studio] .agds-spec-row.ok .agds-spec-value {
+  color: var(--ag-text, #0c1a33);
+}
+[data-dsh-agnes-studio] .agds-spec-row.bad .agds-spec-value {
+  color: var(--ag-danger, #ff6b6b);
+  font-weight: 600;
+}
+[data-dsh-agnes-studio] .agds-spec-row.skip .agds-spec-value {
+  color: var(--ag-text-3, #6e80a3);
+}
+
+/* ── 归一化结果 ──────────────────────────────────────────────────── */
+[data-dsh-agnes-studio] .agds-norm {
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--ag-surface-3, rgba(0, 206, 201, 0.08));
+  border: 1px solid var(--ag-line, rgba(32, 74, 150, 0.15));
+}
+
+/* ── 投稿包：封面预览 ────────────────────────────────────────────── */
+[data-dsh-agnes-studio] .agds-cover-img {
+  object-fit: cover;
+  border: 1px solid var(--ag-line, rgba(32, 74, 150, 0.15));
+}
+[data-dsh-agnes-studio] .agds-cover-meta a {
+  color: var(--ag-accent, #2f6fed);
+  text-decoration: none;
+}
+[data-dsh-agnes-studio] .agds-cover-meta a:hover {
+  text-decoration: underline;
+}
+
+/* ── 投稿包：文案卡 ──────────────────────────────────────────────── */
+[data-dsh-agnes-studio] .agds-copy {
+  color: var(--ag-text-2, #2a3c5e);
+}
+[data-dsh-agnes-studio] .agds-copy-label {
+  text-transform: none;
+}
 `

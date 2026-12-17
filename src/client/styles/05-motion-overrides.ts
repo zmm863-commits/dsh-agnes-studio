@@ -1,10 +1,195 @@
 /**
- * 末期覆盖与禁用态修正
+ * 第 5/12 层 — 05-motion-overrides
  *
- * 层叠顺序：第 12/12 层（顺序即生效顺序，后写的覆盖先写的）。
- * 由原 styles.ts 第 4394-4672 行机械切分而来，内容逐字未改。
+ * 职责：动效与末期覆盖：扫光 / 呼吸辉光 / 选中态 / 无障碍 + 禁用态修正。
+ * 合并来源（顺序即层叠顺序，逐字拼接、未重排）：11-motion.ts + 12-overrides.ts（原第 11、12 层）。
+ * 原层文件已删除；层合并阶段的拼接 CSS 与旧 36 文件结构规范化后逐字节一致
+ * （scripts/style-audit.mjs --verify-exact 曾断言通过，基线见 scripts/style-baseline.css）。
+ *
+ * 【shadowed 去重】本层移除了 1 条被覆盖声明、1 条整规则。依据：同一选择器列表 + 同一上下文（@media/@supports/@layer/@container 链）下，
+ * 同一属性后写胜出、!important 恒胜（不论先后），因此被覆盖的早声明永远不会生效；
+ * 只删这种声明，不改值、不换选择器、不跨上下文推断，最终有效声明集合逐条不变
+ * （scripts/style-audit.mjs --verify scripts/style-baseline.css 校验）。文内 `[去重]` 注释即被删处。
  */
-export const OVERRIDES_CSS = `/* ═══════════════════════════════════════════════════════════════════════
+export const MOTION_OVERRIDES_CSS = `/* ═══════════════════════════════════════════════════════════════════════
+   v8 — 闪光层（边框 / 按钮 / 卡片）
+   ① 旋转渐变描边（@property 驱动 --ag-angle）
+   ② 扫光（sheen）扫过按钮
+   ③ 脉冲辉光（CTA 常驻 + hover 增强）
+   全部动画都受 prefers-reduced-motion 保护。
+   ═══════════════════════════════════════════════════════════════════════ */
+
+@property --ag-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes ag-border-spin {
+  to { --ag-angle: 360deg; }
+}
+
+@keyframes ag-sheen {
+  0%   { transform: translateX(-130%) skewX(-18deg); opacity: 0; }
+  12%  { opacity: 1; }
+  100% { transform: translateX(230%) skewX(-18deg); opacity: 0; }
+}
+
+@keyframes ag-pulse {
+  0%, 100% { box-shadow: 0 12px 30px -14px var(--ag-glow, rgba(34,211,238,0.7)), 0 0 0 0 rgba(34, 211, 238, 0); }
+  50%      { box-shadow: 0 16px 38px -12px var(--ag-glow, rgba(34,211,238,0.9)), 0 0 0 5px rgba(34, 211, 238, 0.10); }
+}
+
+@keyframes ag-glow-breathe {
+  0%, 100% { box-shadow: 0 0 0 1px var(--ag-line-2), 0 18px 44px -26px rgba(0, 0, 0, 0.9); }
+  50%      { box-shadow: 0 0 0 1px var(--ag-accent, #22d3ee), 0 0 26px -8px var(--ag-glow, rgba(34,211,238,0.7)), 0 18px 44px -26px rgba(0,0,0,0.9); }
+}
+
+@keyframes ag-corner-flash {
+  0%, 100% { opacity: 0.45; filter: drop-shadow(0 0 5px var(--ag-glow, rgba(34,211,238,0.5))); }
+  50%      { opacity: 1;    filter: drop-shadow(0 0 12px var(--ag-glow, rgba(34,211,238,0.95))); }
+}
+
+/* ── ① 按钮：扫光 + 旋转描边 + 脉冲 ─────────────────────────────────── */
+
+
+/* 扫光条：默认藏在左边，hover 时扫过；CTA 常驻慢速循环 */
+.agnes-btn::after {
+  content: '';
+  position: absolute;
+  top: -20%;
+  bottom: -20%;
+  left: 0;
+  width: 45%;
+  border-radius: 999px;
+  background: linear-gradient(100deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.42) 45%,
+    rgba(255, 255, 255, 0.75) 50%,
+    rgba(255, 255, 255, 0.42) 55%,
+    rgba(255, 255, 255, 0) 100%);
+  transform: translateX(-130%) skewX(-18deg);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.agnes-btn:not(:disabled):hover::after {
+  animation: ag-sheen 0.85s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+/* 主 CTA：常驻缓慢扫光，让人一眼看到"这就是主操作" */
+.agnes-btn-primary:not(:disabled)::after {
+  animation: ag-sheen 4.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.agnes-btn-primary:not(:disabled) {
+  position: relative;
+  border: 1.5px solid transparent !important;
+  background:
+    linear-gradient(120deg, var(--ag-mod, #22d3ee), var(--ag-mod-2, #8b5cf6)) padding-box,
+    conic-gradient(from var(--ag-angle),
+      rgba(255, 255, 255, 0.15),
+      var(--ag-accent, #22d3ee),
+      rgba(255, 255, 255, 0.9),
+      var(--ag-accent-2, #8b5cf6),
+      rgba(255, 255, 255, 0.15) 100%) border-box !important;
+  animation: ag-border-spin 3.6s linear infinite, ag-pulse 3s ease-in-out infinite;
+}
+
+
+
+/* 次级/幽灵：hover 时描边亮起 + 扫光 */
+.agnes-btn-secondary:not(:disabled):hover
+{
+  box-shadow: 0 0 0 1px var(--ag-accent), 0 0 20px -6px var(--ag-glow, rgba(34,211,238,0.7)) !important;
+}
+
+/* ── ② 卡片：边框呼吸辉光 + HUD 角标闪烁 ───────────────────────────── */
+.agcv-card,
+.agnes-anchor-card,
+.agdp-next,
+.agnes-anchor-side,
+.agcv-preview {
+  transition: box-shadow 0.25s ease, border-color 0.25s ease;
+}
+
+.agcv-card:hover,
+.agnes-anchor-card:hover,
+.agdp-next:hover {
+  border-color: var(--ag-accent) !important;
+  box-shadow:
+    0 0 0 1px var(--ag-accent),
+    0 0 28px -8px var(--ag-glow, rgba(34,211,238,0.75)),
+    0 24px 60px -30px rgba(0, 0, 0, 0.95) !important;
+}
+
+/* HUD 角标：缓慢闪烁，像仪器指示灯 */
+.agcv-card::before,
+.agcv-card::after,
+.agnes-anchor-card::before,
+.agnes-anchor-card::after,
+.agcv-preview::before,
+.agcv-preview::after,
+.agnes-anchor-side::before,
+.agnes-anchor-side::after {
+  animation: ag-corner-flash 3.2s ease-in-out infinite;
+}
+
+/* 主 CTA 所在的强调卡片：边框呼吸 */
+
+
+/* ── ③ 选中态 / 导航 / 面板边 ──────────────────────────────────────── */
+.agnes-size-btn.active,
+.agnes-ratio-btn.active,
+.agnes-mode-btn.active,
+.agcv-style.active {
+  position: relative;
+  overflow: hidden;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35), 0 10px 26px -14px var(--ag-glow, rgba(34,211,238,0.8)) !important;
+}
+
+
+
+/* 画布节点：选中时描边流光 */
+
+
+/* 面板顶边：一道缓慢流动的光带 */
+
+
+@keyframes ag-topflow {
+  0%   { background-position: 0% 50%; }
+  100% { background-position: 200% 50%; }
+}
+
+
+
+/* ── 无障碍：尊重系统"减少动态效果" ──────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  .agnes-btn::after,
+  .agnes-btn-primary:not(:disabled),
+  .agnes-btn-primary:not(:disabled):hover,
+  .agcv-card::before, .agcv-card::after,
+  .agnes-anchor-card::before, .agnes-anchor-card::after,
+  .agcv-preview::before, .agcv-preview::after,
+  .agnes-anchor-side::before, .agnes-anchor-side::after,
+  .agdp-next.primary,
+  .agnes-rail-item.active,
+  .agc-node.active,
+  .agnes-titlebar::after {
+    animation: none !important;
+  }
+}
+
+
+
+.agnes-btn-ghost:not(:disabled):hover {
+  background: #ffffff !important;
+  border-color: var(--ag-line-2) !important;
+  color: var(--ag-t1) !important;
+  box-shadow: 0 0 0 1px var(--ag-accent), 0 0 20px -6px var(--ag-glow, rgba(34,211,238,0.7)) !important;
+}
+/* ═══════════════════════════════════════════════════════════════════════
    v9 — 亮色「炫酷科技」强化
    亮色不再是素白：加彩色环境光、玻璃面板、渐变描边、彩色辉光，
    并把扫光改成在浅底上也看得见的高光。
@@ -104,7 +289,7 @@ export const OVERRIDES_CSS = `/* ═══════════════�
   box-shadow: 0 12px 26px -12px var(--ag-mod), 0 0 0 1px rgba(255,255,255,0.5) inset !important;
 }
 
-[data-ag-theme="light"] .agnes-mode-card.active .agnes-mode-desc { color: rgba(255,255,255,0.92) !important; }
+/* [去重] 整条规则被后续同选择器 + 同上下文规则覆盖（后写胜出），已移除 */
 [data-ag-theme="light"] .agnes-mode-card.active,
 [data-ag-theme="light"] .agnes-mode-card.active > span { color: #ffffff !important; }
 
