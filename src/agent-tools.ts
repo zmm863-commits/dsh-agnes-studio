@@ -21,7 +21,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { basename, join, relative } from 'node:path'
 import { dataRoot } from './ffmpeg.js'
 import { getVendorFromModel } from './vendors.js'
 import { checkOutboundUrl, containedPath } from './http-guard.js'
@@ -415,6 +415,171 @@ function appendHistory(entry: HistoryEntry): void {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
+// 生成结果进对话：把已落盘的图片再存为 DSH 附件（可选增强，全防御式）
+// ═══════════════════════════════════════════════════════════════════════
+
+/**
+ * `ImageBlock.attachment` 的结构面（对齐 DSH 官方 `ImageAttachmentRef`）。
+ *
+ * 只留「展示一张图」必需的字段；`attachmentId` 的 branded 类型在运行时就是
+ * 字符串，这里不 import `@deepseek-ai/dsh-attachment`（新增依赖 + 把附件包打进
+ * bundle，理由同文件头）。
+ */
+interface ImageAttachmentValue {
+  attachmentId: string
+  mediaType: string
+  bytes: number
+  width: number
+  height: number
+  name?: string
+}
+
+/** 附件服务的最小结构面：只用到 `saveImage`（见 dsh-attachment 的 AttachmentStore）。 */
+interface AttachmentServiceLike {
+  saveImage?: (input: {
+    data: Uint8Array
+    mediaType: string
+    name?: string
+  }) => Promise<{
+    attachmentId?: unknown
+    mediaType?: unknown
+    bytes?: unknown
+    width?: unknown
+    height?: unknown
+    name?: unknown
+  } | null | undefined>
+}
+
+/** `ctx.llm` 的最小结构面：只用来查当前路由是否声明 image 输入。 */
+interface LlmServiceLike {
+  resolveModelInfo?: (
+    provider: string,
+    model: string,
+    signal?: AbortSignal,
+  ) => Promise<{ inputModalities?: readonly unknown[] } | null | undefined>
+}
+
+/** 附件服务接受的图片 MIME（见 dsh-attachment 的 ImageMediaType）。 */
+type AttachmentImageMediaType = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
+
+/**
+ * 按文件头识别图片格式，认不出返回 undefined。
+ *
+ * 【为什么不能只看扩展名】b64_json 落盘时一律写成 `.png`，但部分厂商实际回的是
+ * JPEG/WebP；`saveImage` 会校验声明的 mediaType 与字节是否一致，猜错就整条
+ * 附件失败、白丢一次图片卡。文件头只读前 12 字节，代价可以忽略。
+ */
+function sniffImageMediaType(data: Uint8Array): AttachmentImageMediaType | undefined {
+  if (
+    data.length >= 8
+    && data[0] === 0x89 && data[1] === 0x50 && data[2] === 0x4e && data[3] === 0x47
+    && data[4] === 0x0d && data[5] === 0x0a && data[6] === 0x1a && data[7] === 0x0a
+  ) return 'image/png'
+  if (data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return 'image/jpeg'
+  if (
+    data.length >= 6
+    && data[0] === 0x47 && data[1] === 0x49 && data[2] === 0x46 && data[3] === 0x38
+    && (data[4] === 0x37 || data[4] === 0x39) && data[5] === 0x61
+  ) return 'image/gif'
+  if (
+    data.length >= 12
+    && data[0] === 0x52 && data[1] === 0x49 && data[2] === 0x46 && data[3] === 0x46
+    && data[8] === 0x57 && data[9] === 0x45 && data[10] === 0x42 && data[11] === 0x50
+  ) return 'image/webp'
+  return undefined
+}
+
+/** 文件头认不出时按扩展名兜底；bmp/avif 不在附件服务支持范围内，返回 undefined。 */
+function imageMediaTypeFromPath(path: string): AttachmentImageMediaType | undefined {
+  const dot = path.lastIndexOf('.')
+  const ext = dot >= 0 ? path.slice(dot).toLowerCase() : ''
+  if (ext === '.png') return 'image/png'
+  if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg'
+  if (ext === '.webp') return 'image/webp'
+  if (ext === '.gif') return 'image/gif'
+  return undefined
+}
+
+/**
+ * 从调用的 agent 上取当前路由的 provider / model。
+ *
+ * 与官方 `read_image` / `dsh-tool-document` 同一口径：优先会话最近一次请求头
+ * 里的 config，其次 agent.options。全程防御式 —— `requestHeader()` 在精简桩里
+ * 可能不存在或抛错，这里任何异常都当作「路由未知」。
+ */
+function routeFromAgent(agent: unknown): { provider?: string; model?: string } {
+  const candidate = agent as {
+    session?: { requestHeader?: () => { config?: { provider?: unknown; model?: unknown } } | null | undefined }
+    options?: { provider?: unknown; model?: unknown }
+  } | null | undefined
+  let routed: { provider?: unknown; model?: unknown } | undefined
+  try {
+    routed = candidate?.session?.requestHeader?.()?.config
+  } catch {
+    routed = undefined
+  }
+  const pick = (value: unknown): string | undefined =>
+    typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
+  return {
+    provider: pick(routed?.provider) ?? pick(candidate?.options?.provider),
+    model: pick(routed?.model) ?? pick(candidate?.options?.model),
+  }
+}
+
+/**
+ * 把刚落盘的图片存为 DSH 附件，成功返回可放进 image block 的引用。
+ *
+ * 【为什么所有失败都返回 null】图片卡是增强体验，不是工具成功的前提。缺
+ * attachments / llm 服务、当前模型路由不支持 image 输入、附件超限或校验失败、
+ * 甚至读文件失败 —— 一律静默回退为纯文本结果（图片本身早已落盘）。
+ * 官方工具在同样的检查上直接报错，是因为它们的**唯一产物**就是图片；本工具的
+ * 主产物是落盘文件与路径，不能因为「聊天里展示不了」而把生成判定为失败。
+ */
+async function trySaveImageAttachment(
+  ctx: Context,
+  exec: ToolExecLike,
+  absolutePath: string,
+): Promise<ImageAttachmentValue | null> {
+  try {
+    const attachments = optionalService(ctx, 'attachments') as AttachmentServiceLike | undefined
+    if (attachments === undefined || typeof attachments.saveImage !== 'function') return null
+    const llm = optionalService(ctx, 'llm') as LlmServiceLike | undefined
+    if (llm === undefined || typeof llm.resolveModelInfo !== 'function') return null
+
+    const route = routeFromAgent(exec.agent)
+    if (route.provider === undefined || route.model === undefined) return null
+    const info = await llm.resolveModelInfo(route.provider, route.model, exec.signal)
+    const modalities = info?.inputModalities
+    // 严格口径：只有路由**明确声明** image 输入时才发图片块；能力未知按不支持处理
+    // （与 dsh-tool-fs 的 assertImageCapableRoute 一致，避免把图发给看不懂的模型）。
+    if (!Array.isArray(modalities) || !modalities.includes('image')) return null
+
+    const data = readFileSync(absolutePath)
+    const mediaType = sniffImageMediaType(data) ?? imageMediaTypeFromPath(absolutePath)
+    if (mediaType === undefined) return null
+    const ref = await attachments.saveImage({ data, mediaType, name: basename(absolutePath) })
+    if (ref === null || typeof ref !== 'object') return null
+    const attachmentId = typeof ref.attachmentId === 'string' ? ref.attachmentId : ''
+    const bytes = Number(ref.bytes)
+    const width = Number(ref.width)
+    const height = Number(ref.height)
+    if (attachmentId === '' || !Number.isFinite(bytes) || !Number.isFinite(width) || !Number.isFinite(height)) return null
+    const returnedMediaType = typeof ref.mediaType === 'string' && ref.mediaType !== '' ? ref.mediaType : mediaType
+    return {
+      attachmentId,
+      mediaType: returnedMediaType,
+      bytes,
+      width,
+      height,
+      ...(typeof ref.name === 'string' && ref.name !== '' ? { name: ref.name } : {}),
+    }
+  } catch {
+    // 附件是增强，任何失败都不能影响已成功的生成结果
+    return null
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
 // 工具 1：生图（同步，几十秒内出结果）
 // ═══════════════════════════════════════════════════════════════════════
 
@@ -433,6 +598,20 @@ const IMAGE_OUTPUT_SCHEMA = {
     size: { type: 'string', description: '请求的像素尺寸' },
     seed: { type: 'number', description: '请求的种子（厂商未回显时仍是你发出去的值）' },
     viewHint: { type: 'string', description: '在面板哪个页签能看到它' },
+    image: {
+      type: 'object',
+      description: '已持久化为 DSH 附件的图片引用；仅当宿主有附件服务且当前模型路由声明 image 输入时出现，render 据此追加 image 块',
+      properties: {
+        attachmentId: { type: 'string' },
+        mediaType: { type: 'string' },
+        bytes: { type: 'number' },
+        width: { type: 'number' },
+        height: { type: 'number' },
+        name: { type: 'string' },
+      },
+      required: ['attachmentId', 'mediaType', 'bytes', 'width', 'height'],
+      additionalProperties: false,
+    },
   },
   required: ['ok', 'kind', 'path', 'absolutePath', 'model', 'vendor', 'elapsedMs', 'viewHint'],
   additionalProperties: false,
@@ -447,7 +626,12 @@ interface GenerateImageArgs {
   images?: string[]
 }
 
-async function generateImage(host: AgentToolHost, raw: unknown): Promise<Record<string, unknown>> {
+async function generateImage(
+  ctx: Context,
+  host: AgentToolHost,
+  raw: unknown,
+  exec: ToolExecLike,
+): Promise<Record<string, unknown>> {
   const args = asObject(raw)
   const input: GenerateImageArgs = {
     prompt: requiredString(args, 'prompt'),
@@ -528,6 +712,9 @@ async function generateImage(host: AgentToolHost, raw: unknown): Promise<Record<
     viewHint: '打开侧边栏「🎬 泡泡猫的影视工具」→「生图」页签，结果预览与历史条都在那里。',
   }
   if (input.seed !== undefined) view.seed = input.seed
+  // 图片已落盘、已记账；再试一次把它存成聊天附件（失败静默回退纯文本）。
+  const attachment = await trySaveImageAttachment(ctx, exec, saved.absolutePath)
+  if (attachment !== null) view.image = attachment
   return view
 }
 
@@ -1276,6 +1463,14 @@ export function listMediaIndex(opts: MediaIndexOptions = {}): MediaIndexItem[] {
 // 注册
 // ═══════════════════════════════════════════════════════════════════════
 
+/**
+ * render 可返回的 ContentBlock：目前只用到 text 与 image 两种。
+ * image block 的 attachment 形状对齐 DSH 官方 `ImageBlock`。
+ */
+type RenderBlock =
+  | { type: 'text'; text: string }
+  | { type: 'image'; attachment: ImageAttachmentValue }
+
 /** 一条裸 ToolDefinition（DSH 接受原始 JSON Schema 注册，见文件头说明）。 */
 interface RawToolDefinition {
   name: string
@@ -1283,13 +1478,13 @@ interface RawToolDefinition {
   parameters: Record<string, unknown>
   output: {
     schema: Record<string, unknown>
-    render: (args: unknown, value: unknown) => Array<{ type: 'text'; text: string }>
+    render: (args: unknown, value: unknown) => RenderBlock[]
   }
   execute: (args: unknown, exec: ToolExecLike) => Promise<unknown>
 }
 
 /** 把规范值渲染成模型可见的一段中文摘要。 */
-function renderText(value: unknown): Array<{ type: 'text'; text: string }> {
+function renderText(value: unknown): RenderBlock[] {
   if (value === null || typeof value !== 'object') {
     return [{ type: 'text', text: String(value) }]
   }
@@ -1319,7 +1514,35 @@ function renderText(value: unknown): Array<{ type: 'text'; text: string }> {
   if (record.path !== undefined || record.jobId !== undefined) {
     lines.push('', JSON.stringify(value))
   }
-  return [{ type: 'text', text: lines.join('\n') }]
+  const blocks: RenderBlock[] = [{ type: 'text', text: lines.join('\n') }]
+  // 生图结果带了已持久化的附件引用时，文本摘要之外再附一个官方 image 块，
+  // 让图片直接出现在对话里（渲染层不在这里做任何服务调用，纯数据投影）。
+  const rawImage = record.image
+  if (rawImage !== null && typeof rawImage === 'object' && !Array.isArray(rawImage)) {
+    const image = rawImage as Record<string, unknown>
+    const attachmentId = typeof image.attachmentId === 'string' ? image.attachmentId : ''
+    const mediaType = typeof image.mediaType === 'string' ? image.mediaType : ''
+    const bytes = Number(image.bytes)
+    const width = Number(image.width)
+    const height = Number(image.height)
+    if (
+      attachmentId !== '' && mediaType !== ''
+      && Number.isFinite(bytes) && Number.isFinite(width) && Number.isFinite(height)
+    ) {
+      blocks.push({
+        type: 'image',
+        attachment: {
+          attachmentId,
+          mediaType,
+          bytes,
+          width,
+          height,
+          ...(typeof image.name === 'string' && image.name !== '' ? { name: image.name } : {}),
+        },
+      })
+    }
+  }
+  return blocks
 }
 
 /**
@@ -1392,7 +1615,7 @@ export function registerAgentTools(
         required: ['prompt'],
       },
       IMAGE_OUTPUT_SCHEMA,
-      args => generateImage(host, args),
+      (args, exec) => generateImage(ctx, host, args, exec),
     ),
     wrap(
       'agnes_generate_video',

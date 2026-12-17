@@ -26,6 +26,10 @@ export interface UpdateInfo {
   changelogHead: string
   command: string
   changelogNote: string
+  /** 是否支持宿主一键更新（老宿主没这个字段时按 false 处理，只展示可复制的命令）。 */
+  canUpdate?: boolean
+  /** 这次更新信息来自哪条检查通道。 */
+  channel?: 'registry' | 'npm'
 }
 
 /** npm 包页（「去 npm 看看」按钮的目标）。 */
@@ -55,6 +59,8 @@ export function fetchUpdateInfo(): Promise<UpdateInfo | null> {
         changelogHead: String(data.changelogHead ?? ''),
         command: String(data.command ?? ''),
         changelogNote: String(data.changelogNote ?? ''),
+        canUpdate: data.canUpdate === true,
+        channel: data.channel === 'registry' ? 'registry' : 'npm',
       }
     } catch {
       return null
@@ -132,6 +138,73 @@ export function buildUpdateBadge(info: UpdateInfo): HTMLElement {
 
   const actions = document.createElement('span')
   actions.className = 'agnes-upd-actions'
+
+  // 服务端状态行：更新进度 / 成功 / 错误都写在这里（aria-live 让读屏也能听到）。
+  const status = document.createElement('span')
+  status.className = 'agnes-upd-status'
+  status.setAttribute('aria-live', 'polite')
+
+  let applying = false
+  let applied = false
+
+  // 只有宿主明确回报「走 pluginManager registry 一键更新」时才给按钮；
+  // 老宿主 / npm 兜底通道没有 update-apply 能力，保持原有的复制命令路径。
+  let applyBtn: HTMLButtonElement | null = null
+  const runApply = async (): Promise<void> => {
+    const btn = applyBtn
+    if (btn === null || applying || applied) return
+    applying = true
+    btn.disabled = true
+    btn.textContent = '更新中…'
+    status.textContent = '正在更新，请稍候…'
+    try {
+      const resp = await fetch('/agnes-studio/api/update-apply', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ version: info.latest }),
+      })
+      let payload: { ok?: unknown; error?: unknown; message?: unknown } = {}
+      try {
+        payload = await resp.json() as typeof payload
+      } catch {
+        payload = {}
+      }
+      if (resp.ok && payload.ok === true) {
+        applied = true
+        btn.textContent = '已更新，刷新页面后生效'
+        btn.disabled = true
+        status.textContent = '已更新，刷新页面后生效'
+        chip.textContent = '已更新 · 刷新页面'
+        chip.title = `dsh-agnes-studio 已更新到 ${info.latest}，刷新页面后生效`
+        applying = false
+        return
+      }
+      const rawError = typeof payload.error === 'string' ? payload.error.trim() : ''
+      if (resp.status === 404 || resp.status === 501) {
+        // 宿主没有一键更新路由/服务：降级为不可点，并提示改用手动更新命令。
+        btn.disabled = true
+        btn.textContent = '请手动更新'
+        status.textContent = rawError !== '' ? rawError : '当前宿主不支持一键更新，请复制更新命令手动更新。'
+        applying = false
+        return
+      }
+      status.textContent = rawError !== '' ? rawError : `更新失败（HTTP ${resp.status}）`
+      btn.disabled = false
+      btn.textContent = '重试更新'
+      applying = false
+    } catch (error) {
+      status.textContent = `更新失败：${error instanceof Error ? error.message : String(error)}`
+      btn.disabled = false
+      btn.textContent = '重试更新'
+      applying = false
+    }
+  }
+  if (info.canUpdate === true) {
+    applyBtn = button('一键更新', () => { void runApply() }, true)
+    applyBtn.className = 'agnes-upd-btn agnes-upd-btn-primary agnes-upd-apply'
+    actions.appendChild(applyBtn)
+  }
+
   const copied = button('复制更新命令', () => {
     const ok = copyText(info.command || 'dsh plugin add dsh-agnes-studio@latest')
     copied.textContent = ok ? '已复制 ✓' : '复制失败'
@@ -140,7 +213,7 @@ export function buildUpdateBadge(info: UpdateInfo): HTMLElement {
       copied.textContent = '复制更新命令'
       copied.classList.remove('agnes-upd-btn-primary')
     }, 2000)
-  }, true)
+  }, applyBtn === null)
   actions.appendChild(copied)
 
   const link = document.createElement('a')
@@ -157,6 +230,7 @@ export function buildUpdateBadge(info: UpdateInfo): HTMLElement {
   actions.appendChild(cmd)
 
   body.appendChild(actions)
+  body.appendChild(status)
   detail.appendChild(body)
 
   const toggle = (): void => {

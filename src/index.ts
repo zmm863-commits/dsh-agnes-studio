@@ -54,7 +54,10 @@ import {
 } from './vpt-engine.js'
 // agent 工具三件套与更新检查：都只依赖宿主已有的能力，见各自文件头的说明。
 import { agentDir, listMediaIndex, registerAgentTools, saveAgentMedia, type AgentCallOptions, type AgentToolHost } from './agent-tools.js'
-import { describeUpdate, startUpdateCheck, stopUpdateCheck } from './update-check.js'
+import { applyUpdate, describeUpdate, startUpdateCheck, stopUpdateCheck } from './update-check.js'
+// 供冒烟脚本直接从构建产物驱动宿主侧能力（只做本插件自己模块的 re-export）。
+export { registerAgentTools } from './agent-tools.js'
+export { applyUpdate, checkForUpdate, currentVersion, describeUpdate, isNewerVersion } from './update-check.js'
 // 官方「插件配置」卡片的 schema。schemastery 是 devDependency，tsdown 会把它打进
 // bundle（自带一份，不依赖宿主版本），因此这里必须是**静态** import。
 import z from '@deepseek-ai/schemastery'
@@ -750,7 +753,7 @@ export function apply(ctx: Context, config?: Config): void {
   // 首查延后 90s、全程不 await：启动路径上没有任何网络 I/O。
   ctx.effect(
     () => {
-      startUpdateCheck()
+      startUpdateCheck(ctx)
       return () => stopUpdateCheck()
     },
     'dsh-agnes-studio: update check',
@@ -2250,6 +2253,42 @@ export function apply(ctx: Context, config?: Config): void {
             else textResponse(res, 405, 'method not allowed')
           } catch (e) {
             jsonResponse(res, 500, { error: e instanceof Error ? e.message : String(e) })
+          }
+          return
+        }
+
+        // ── 一键更新（POST /agnes-studio/api/update-apply）─────────────────
+        // 客户端徽标上的「一键更新」点它：宿主调用官方 pluginManager.updateBundle。
+        // 版本优先由宿主重新 listVersions 选（客户端 hint 只在缺 listVersions 的
+        // 精简服务上做严格校验兜底）；单飞、无新版本不调用、
+        // 服务不可用/失败一律转成可读 JSON —— 路由本身绝不抛未捕获异常。
+        if (path === '/agnes-studio/api/update-apply') {
+          if (method !== 'POST') {
+            jsonResponse(res, 405, { ok: false, error: 'method not allowed' })
+            return
+          }
+          try {
+            // 读 JSON body 与同文件其它 POST 路由一致；空 body 也放行。
+            // version 只是提示：官方服务有 listVersions 时以宿主重新查询为准。
+            const raw = await readBody(req)
+            let hintVersion: string | undefined
+            if (raw.trim() !== '') {
+              let body: unknown
+              try {
+                body = JSON.parse(raw)
+              } catch {
+                jsonResponse(res, 400, { ok: false, error: '请求体不是合法 JSON' })
+                return
+              }
+              if (body !== null && typeof body === 'object' && !Array.isArray(body)) {
+                const version = (body as Record<string, unknown>).version
+                if (typeof version === 'string' && version.trim() !== '') hintVersion = version.trim()
+              }
+            }
+            const result = await applyUpdate(ctx, hintVersion)
+            jsonResponse(res, result.status, result.body)
+          } catch (e) {
+            jsonResponse(res, 500, { ok: false, error: e instanceof Error ? e.message : String(e) })
           }
           return
         }
