@@ -12,7 +12,7 @@
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, writeFileSync, rmSync, renameSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, dirname } from 'node:path'
+import { join, dirname, delimiter, basename, extname } from 'node:path'
 
 // ─── 路径 ──────────────────────────────────────────────────────────────────
 
@@ -1104,4 +1104,233 @@ export async function applyPictureFixes(
     try { rmSync(trf, { force: true }) } catch { /* ignore */ }
     try { rmSync(temp, { force: true }) } catch { /* ignore */ }
   }
+}
+
+// ─── 1.3.0 W2-B：插帧 60fps（minterpolate）─────────────────────────────────
+
+/**
+ * 光流插帧到更高帧率（默认 60fps）。
+ *
+ * 【为什么先探测滤镜】minterpolate 是编译期选项，发行版 ffmpeg 不一定带；
+ * 缺滤镜时返回可读错误，而不是让 ffmpeg 吐一长串 unknown filter 让人猜。
+ *
+ * 【参数取舍】
+ *  - mci（运动补偿插帧）默认：画面更顺滑，代价是比 blend 慢、快速运动偶有
+ *    鬼影；`mi_mode=blend` 只是前后帧混合，安全但拖影明显，保留为可选项。
+ *  - mc_mode=aobmc + vsbmc=1：双向运动估计 + 可变块大小，本机 5.1.9 实测可用，
+ *    画质优于默认档；速度换质量，属于离线成片增强，可接受。
+ *  - 视频 libx264 / yuv420p / crf18 / medium，与 applyPictureFixes 同一编码档；
+ *    音频优先 `-c:a copy`（插帧不改音频，直通最省时间也不二次损失）。
+ *
+ * 成功后用 probeMedia 回读实际帧率填 outputFps（avgFps 优先，VFR 更准）。
+ * 任何失败都返回 { ok:false, error }，不抛。
+ */
+export async function interpolateFps(
+  input: string,
+  output: string,
+  opts?: { fps?: number; mode?: 'mci' | 'blend'; timeoutMs?: number },
+): Promise<FfmpegResult & { outputFps?: number }> {
+  const fail = (error: string): FfmpegResult & { outputFps?: number } => ({
+    ok: false, error, output: '', stderr: '',
+  })
+  if (!input || !existsSync(input)) return fail(`输入文件不存在：${input || '（空）'}`)
+  if (!output || output.trim() === '') return fail('缺少输出路径')
+  const fps = opts?.fps === undefined ? 60 : Number(opts.fps)
+  // 15~240 是合理工作区间：低于 15 不叫插帧，高于 240 编码器与播放器都吃不下。
+  if (!Number.isFinite(fps) || fps < 15 || fps > 240) {
+    return fail(`目标帧率无效（${String(opts?.fps)}）：需为 15~240 的数字`)
+  }
+  const targetFps = Math.round(fps * 100) / 100
+  if (!(await hasFilter('minterpolate'))) {
+    return fail('本机 ffmpeg 没有 minterpolate 滤镜，无法插帧（请换带 minterpolate 的 ffmpeg 构建）')
+  }
+  const mode = opts?.mode === 'blend' ? 'blend' : 'mci'
+  const vf = mode === 'blend'
+    ? `minterpolate=fps=${targetFps}:mi_mode=blend`
+    : `minterpolate=fps=${targetFps}:mi_mode=mci:mc_mode=aobmc:vsbmc=1`
+  const timeoutMs = Number.isFinite(opts?.timeoutMs) && Number(opts?.timeoutMs) > 0
+    ? Number(opts?.timeoutMs)
+    : 1_800_000
+  const run = await ffmpeg([
+    '-i', input,
+    '-vf', vf,
+    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'medium', '-crf', '18',
+    '-c:a', 'copy',
+    '-movflags', '+faststart',
+    output,
+  ], timeoutMs)
+  if (!run.ok) return { ...run, error: run.error || '插帧编码失败' }
+  if (!existsSync(output) || statSync(output).size === 0) {
+    return fail('插帧编码结束但没有产出文件')
+  }
+  const probe = await probeMedia(output)
+  const outFps = probe.ok ? (probe.avgFps || probe.fps) : 0
+  return {
+    ...run,
+    ...(outFps > 0 ? { outputFps: Math.round(outFps * 100) / 100 } : {}),
+  }
+}
+
+// ─── 1.3.0 W2-B：超分 Real-ESRGAN（可选组件，缺省诚实降级）────────────────
+
+/**
+ * 可选超分组件探测结果。
+ *
+ * 重点：这是**可选组件**探测，插件不下载、不安装任何东西；缺组件时其它
+ * 流程（裁剪 / 插帧 / 投稿包）完全不受影响。
+ */
+export interface SuperResProbe {
+  available: boolean
+  binary?: string
+  variant?: string
+  reason?: string
+  gpu?: boolean
+}
+
+/** 在 PATH（或 Windows PATHEXT）里找可执行文件；找不到返回 undefined。 */
+function findExecutable(name: string): string | undefined {
+  const pathEnv = process.env.PATH || process.env.Path || ''
+  const exts = process.platform === 'win32'
+    ? (process.env.PATHEXT || '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean)
+    : ['']
+  const dirs = pathEnv.split(delimiter).filter((d: string) => d.trim() !== '')
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const candidate = join(dir, name + ext)
+      try {
+        if (existsSync(candidate) && statSync(candidate).isFile()) return candidate
+      } catch { /* 单个 PATH 项不可读不影响继续找 */ }
+    }
+  }
+  return undefined
+}
+
+/**
+ * 启发式判断「本机看起来有没有 GPU/Vulkan」——只做文件存在性检查，不启进程、
+ * 不装驱动，所以它可能误判（有设备节点不代表驱动/Vulkan 一定可用；反过来说
+ * 没设备节点基本跑不了 Vulkan）。真实能不能跑由 realesrgan 二进制自己决定。
+ */
+function detectGpuHeuristic(): boolean {
+  try {
+    if (process.platform === 'linux') {
+      return ['/dev/dri', '/dev/nvidia0', '/dev/nvidiactl'].some(p => existsSync(p))
+    }
+    if (process.platform === 'win32') {
+      return existsSync('C:\\Windows\\System32\\vulkan-1.dll') || findExecutable('nvidia-smi') !== undefined
+    }
+    // macOS 的 realesrgan-ncnn-vulkan 发行版自带 MoltenVK，Apple Silicon 一般可用
+    if (process.platform === 'darwin') return true
+  } catch { /* ignore */ }
+  return false
+}
+
+/**
+ * 探测 Real-ESRGAN 可选组件（不下载、不安装、不联网）。
+ *
+ * 二进制查找顺序：env `DSH_AGNES_REALESRGAN` 指定路径 → PATH 里的
+ * `realesrgan-ncnn-vulkan`（Windows 同时试 .exe）。
+ * `available` 要求「二进制存在 且 本机有 GPU/Vulkan 迹象」——该工具走 Vulkan，
+ * 没有 GPU 时二进制在也跑不起来，如实报 false + 原因，不让用户白等一次崩溃。
+ * `variant` 目前就是二进制文件名（不解析模型目录；模型由二进制自带目录决定）。
+ */
+export async function probeSuperResolution(): Promise<SuperResProbe> {
+  const envPath = String(process.env.DSH_AGNES_REALESRGAN || '').trim()
+  let binary: string | undefined
+  try {
+    if (envPath !== '' && existsSync(envPath) && statSync(envPath).isFile()) binary = envPath
+  } catch { /* ignore */ }
+  if (!binary) {
+    const names = process.platform === 'win32'
+      ? ['realesrgan-ncnn-vulkan.exe', 'realesrgan-ncnn-vulkan']
+      : ['realesrgan-ncnn-vulkan']
+    for (const n of names) {
+      const hit = findExecutable(n)
+      if (hit) { binary = hit; break }
+    }
+  }
+  const gpu = detectGpuHeuristic()
+  if (!binary) {
+    return {
+      available: false,
+      gpu,
+      reason: `未检测到 realesrgan-ncnn-vulkan 可执行文件（已查 PATH 与 DSH_AGNES_REALESRGAN）` +
+        `${gpu ? '' : '，且本机未检测到 GPU/Vulkan 设备'}；这是可选组件，请自行安装后重试，不影响其它流程`,
+    }
+  }
+  if (!gpu) {
+    return {
+      available: false,
+      binary,
+      variant: basename(binary),
+      gpu: false,
+      reason: `已找到 ${basename(binary)}，但本机未检测到 GPU/Vulkan 设备（该工具依赖 Vulkan，通常无法运行）；这是可选组件，不影响其它流程`,
+    }
+  }
+  return { available: true, binary, variant: basename(binary), gpu: true }
+}
+
+/**
+ * 调用 Real-ESRGAN 放大**单张图片**（scale 2 或 4）。
+ *
+ * 【为什么只做图片】realesrgan-ncnn-vulkan 对目录输入可以处理视频帧序列，
+ * 但封装成「视频超分」要拆帧 → 逐帧推理 → 按原帧率重组 → 回封音频/字幕，
+ * 耗时巨大且本插件没有可验证的 GPU 环境。这里不伪造视频超分能力：视频输入
+ * 直接给出可读的降级说明，由调用方决定是否走其它流程。
+ *
+ * 二进制需要模型文件放在它旁边的 models 目录（官方发行包自带）；本函数不下载
+ * 模型。不可用（缺二进制 / 无 GPU）时返回 `unavailable: true` 和可读原因，不抛。
+ */
+export async function superResolve(
+  input: string,
+  output: string,
+  opts?: { scale?: 2 | 4; binary?: string; timeoutMs?: number },
+): Promise<FfmpegResult & { unavailable?: boolean }> {
+  const unavailableMsg = '未检测到 realesrgan-ncnn-vulkan 可选组件（或本机无 GPU/Vulkan）：请自行安装后重试；不影响其它流程'
+  if (!input || !existsSync(input)) {
+    return { ok: false, error: `输入文件不存在：${input || '（空）'}`, output: '', stderr: '' }
+  }
+  if (!output || output.trim() === '') return { ok: false, error: '缺少输出路径', output: '', stderr: '' }
+  if (opts?.scale !== undefined && opts.scale !== 2 && opts.scale !== 4) {
+    return { ok: false, error: `scale 仅支持 2 或 4（收到 ${String(opts.scale)}）`, output: '', stderr: '' }
+  }
+  const ext = extname(input).toLowerCase()
+  const videoExts = new Set(['.mp4', '.mov', '.mkv', '.webm', '.avi', '.flv', '.ts', '.m4v', '.wmv'])
+  if (videoExts.has(ext)) {
+    return {
+      ok: false,
+      error: '超分可选组件当前只支持单张图片放大；视频超分需拆帧逐帧推理再重组并回封音频，本工具不伪造视频 4K 结果，请先走其它流程或自行处理',
+      output: '', stderr: '',
+    }
+  }
+  const imageExts = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp'])
+  if (!imageExts.has(ext)) {
+    return { ok: false, error: `不支持的输入格式（${ext || '无扩展名'}）：仅支持图片 png/jpg/jpeg/webp/bmp`, output: '', stderr: '' }
+  }
+  const probe = await probeSuperResolution()
+  const explicit = typeof opts?.binary === 'string' && opts.binary.trim() !== '' ? opts.binary.trim() : ''
+  const binary = explicit !== '' ? explicit : probe.binary
+  if (!binary || !existsSync(binary)) {
+    return { ok: false, unavailable: true, error: unavailableMsg, output: '', stderr: '' }
+  }
+  if (!probe.gpu) {
+    return { ok: false, unavailable: true, error: `${unavailableMsg}（本机未检测到 GPU/Vulkan 设备）`, output: '', stderr: '' }
+  }
+  const scale = opts?.scale ?? 2
+  try { mkdirSync(dirname(output), { recursive: true }) } catch { /* 目录已存在或由调用方处理 */ }
+  const timeoutMs = Number.isFinite(opts?.timeoutMs) && Number(opts?.timeoutMs) > 0 ? Number(opts?.timeoutMs) : 600_000
+  const r = await exec(binary, [
+    '-i', input,
+    '-o', output,
+    '-s', String(scale),
+    // x4plus 模型支持 -s 2/3/4 三档（2 倍时同样走该模型，速度快于 4 倍）
+    '-n', 'realesrgan-x4plus',
+  ], timeoutMs)
+  if (r.code !== 0) {
+    const why = r.error || r.stderr.split('\n').filter(Boolean).slice(-3).join(' | ') || `退出码 ${r.code}`
+    return { ok: false, error: `real-esrgan 执行失败：${why}`.slice(0, 500), output: r.stdout, stderr: r.stderr }
+  }
+  if (!existsSync(output) || statSync(output).size === 0) {
+    return { ok: false, error: 'real-esrgan 正常退出但没有产出文件', output: r.stdout, stderr: r.stderr }
+  }
+  return { ok: true, output: r.stdout, stderr: r.stderr }
 }
