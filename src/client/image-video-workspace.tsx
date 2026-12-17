@@ -11,6 +11,7 @@
  */
 import { iconSvg } from './icons.ts'
 import { createElement, useState } from './react-shim.ts'
+import { t } from './i18n.ts'
 import { TEXT_MODEL_OPTIONS, medianDuration, type GenHistoryItem, type KeyStatus, type PromptHistoryItem, type SeedMode, type StudioPreset, type StudioProject } from './studio.ts'
 import { DramaPanel } from './drama-panel.tsx'
 import { BatchSelector, ModelSelector, SeedSelector, SizeSelector, VideoModeSelector, type VideoMode } from './selector-sections.tsx'
@@ -275,9 +276,9 @@ function historySummary(item: GenHistoryItem): string {
   const parts: string[] = []
   if (item.size) parts.push(item.type === 'video' ? String(item.size) : String(item.size).replace('x', '×'))
   if (item.ratio) parts.push(item.ratio)
-  if (item.mode && item.mode !== 'text') parts.push(item.mode === 'keyframe' ? '首尾帧' : '参考图')
+  if (item.mode && item.mode !== 'text') parts.push(item.mode === 'keyframe' ? t('首尾帧') : t('参考图'))
   if (item.seconds) parts.push(`${item.seconds}s`)
-  if (typeof item.seed === 'number') parts.push(`种子 ${item.seed}`)
+  if (typeof item.seed === 'number') parts.push(t('种子 {0}', [item.seed]))
   return parts.join(' · ')
 }
 
@@ -287,7 +288,7 @@ function presetSummary(p: StudioPreset): string {
   if (p.model) parts.push(p.model)
   if (p.size) parts.push(String(p.size).replace('x', '×'))
   if (p.ratio) parts.push(p.ratio)
-  if (p.mode && p.mode !== 'text') parts.push(p.mode === 'keyframe' ? '首尾帧' : '参考图')
+  if (p.mode && p.mode !== 'text') parts.push(p.mode === 'keyframe' ? t('首尾帧') : t('参考图'))
   if (p.seconds) parts.push(`${p.seconds}s`)
   return parts.join(' · ')
 }
@@ -409,7 +410,7 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
       className: `agnes-history-thumb${openHistoryId === h.id ? ' active' : ''}`
         + `${isHead ? ' batch-head' : ''}${member ? ' batch-member' : ''}`,
       title: `${h.prompt.length > 80 ? h.prompt.slice(0, 80) + '…' : h.prompt}\n${historySummary(h)}`
-        + (isHead ? `\n同批 ${batchTotal} 张 — 点击展开 / 收起` : ''),
+        + (isHead ? '\n' + t('同批 {0} 张 — 点击展开 / 收起', [batchTotal]) : ''),
       onClick: () => {
         if (isHead && bid) {
           setExpandedBatch(expandedBatch === bid ? null : bid)
@@ -505,7 +506,7 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
                   createElement('button', {
                     className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
                     onClick: () => onCompareChange(null),
-                  }, '✕ 退出对比'),
+                  }, t('✕ 退出对比')),
                 ),
               )
             : loading ? createElement('div', { className: 'agnes-skeleton' },
@@ -524,8 +525,8 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
                     createElement('div', { className: 'agnes-progress-fill' }),
                   ),
               createElement('div', { className: 'agnes-skeleton-meta' },
-                `已用 ${formatMs(elapsedMs)}`,
-                medianMs !== null ? ` · 同类中位 ${formatMs(medianMs)}` : '',
+                t('已用 {0}', [formatMs(elapsedMs)]),
+                medianMs !== null ? t(' · 同类中位 {0}', [formatMs(medianMs)]) : '',
               ),
             )
             // ── 批量出图：大图定稿 + 下方待选小样 ──
@@ -535,7 +536,7 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
                     result
                       ? createElement('img', {
                           src: result.url,
-                          alt: '选中结果',
+                          alt: t('选中结果'),
                           className: 'agnes-preview-img',
                           style: { maxWidth: '100%', maxHeight: '100%' },
                           // T1：本地副本 404 时回落厂商 URL，两边都挂就藏掉（不留破图）
@@ -550,15 +551,15 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
                         // 两个同 key 的元素 React 只渲染一个（真机实测：2 张只显示 1 张）
                         key: `${i}:${item.url}`,
                         className: `agnes-batch-thumb ${i === selectedBatchIndex ? 'active' : ''}`,
-                        title: item.seed !== null ? `种子 ${item.seed}` : `第 ${i + 1} 张`,
+                        title: item.seed !== null ? t('种子 {0}', [item.seed]) : t('第 {0} 张', [i + 1]),
                         onClick: () => onSelectBatchResult(i),
                       },
-                        createElement('img', { src: item.url, alt: `第 ${i + 1} 张` }),
+                        createElement('img', { src: item.url, alt: t('第 {0} 张', [i + 1]) }),
                         createElement('span', { className: 'agnes-batch-thumb-index' }, `#${i + 1}`),
                       ),
                     ),
                     loading
-                      ? createElement('div', { className: 'agnes-batch-pending' }, `正在出第 ${batchResults.length + 1} 张… ${formatMs(elapsedMs)}`)
+                      ? createElement('div', { className: 'agnes-batch-pending' }, t('正在出第 {0} 张… {1}', [batchResults.length + 1, formatMs(elapsedMs)]))
                       : null,
                   ),
                 )
@@ -566,7 +567,7 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
                 result.type === 'image'
                   ? createElement('img', {
                       src: result.url,
-                      alt: '生成结果',
+                      alt: t('生成结果'),
                       className: 'agnes-preview-img',
                       style: { maxWidth: '100%', maxHeight: 'calc(100% - 40px)' },
                       // T1：从历史回看时 url 是本地副本，404 就回落厂商 URL
@@ -583,42 +584,42 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
                   createElement('button', {
                     className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
                     onClick: () => onDownload(result.url, `agnes-${Date.now()}.${result.type === 'image' ? 'png' : 'mp4'}`),
-                  }, '下载'),
+                  }, t('下载')),
                   createElement('button', {
                     className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
-                    title: '复制到剪贴板：有官方文件服务时复制图片（可粘贴为图），否则复制链接文本',
+                    title: t('复制到剪贴板：有官方文件服务时复制图片（可粘贴为图），否则复制链接文本'),
                     onClick: () => { void copyImageViaFileActions(result.url) },
-                  }, '复制链接'),
+                  }, t('复制链接')),
                   // 视频 →「末帧续接下一段」（T5）：把这一段当新任务的首帧
                   result.type === 'video' ? createElement('button', {
                     className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
-                    title: '把这一段设为下一段的首帧（当前直接用视频地址当帧源，真·抽帧需宿主 ffmpeg 配合）',
+                    title: t('把这一段设为下一段的首帧（当前直接用视频地址当帧源，真·抽帧需宿主 ffmpeg 配合）'),
                     onClick: () => onContinueVideo(result.url),
-                  }, '↻ 以此帧续接下一段') : null,
+                  }, t('↻ 以此帧续接下一段')) : null,
                   // 只有图片能当参考图；视频结果是任务产物，不能回灌进 images 参数
                   result.type === 'image' ? createElement('button', {
                     className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
-                    title: refImages.includes(result.url) ? '已在参考图里' : '把它加入参考图，接着做下一张',
+                    title: refImages.includes(result.url) ? t('已在参考图里') : t('把它加入参考图，接着做下一张'),
                     onClick: () => {
                       if (!refImages.includes(result.url)) onRefImagesChange([...refImages, result.url])
                     },
-                  }, refImages.includes(result.url) ? '已加入参考图' : '作为参考图') : null,
+                  }, refImages.includes(result.url) ? t('已加入参考图') : t('作为参考图')) : null,
                   // 和历史里最近一张不同的图对比：A/B 是判断「哪张能用」最快的办法
                   result.type === 'image' && history.some(h => h.type === 'image' && h.url !== result.url)
                     ? createElement('button', {
                         className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
-                        title: '和最近一张历史图叠起来对比',
+                        title: t('和最近一张历史图叠起来对比'),
                         onClick: () => {
                           const other = history.find(h => h.type === 'image' && h.url !== result.url)
                           // T1：历史侧优先本地副本，厂商 URL 24h 过期后对比就废了
                           if (other) onCompareChange([result.url, other.mediaUrl || other.url])
                         },
-                      }, '⇄ 对比最近一张') : null,
+                      }, t('⇄ 对比最近一张')) : null,
                 ),
                 result.type === 'image' && lastDurationMs !== null
                   ? createElement('div', { className: 'agnes-hint' },
-                      `用时 ${formatMs(lastDurationMs)}`,
-                      medianMs !== null ? ` · 同类中位 ${formatMs(medianMs)}` : '',
+                      t('用时 {0}', [formatMs(lastDurationMs)]),
+                      medianMs !== null ? t(' · 同类中位 {0}', [formatMs(medianMs)]) : '',
                     )
                   : null,
               )
@@ -630,12 +631,12 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
                     },
                   }),
                   createElement('div', { className: 'agnes-empty-title' },
-                    tab === 'image' ? 'AI 生图' : tab === 'video' ? 'AI 生视频' : '短剧工作台',
+                    tab === 'image' ? t('AI 生图') : tab === 'video' ? t('AI 生视频') : t('短剧工作台'),
                   ),
                   createElement('div', { className: 'agnes-empty-desc' },
-                    tab === 'image' ? '在右侧输入提示词，选择模型和尺寸，点击生成' :
-                    tab === 'video' ? '在右侧输入提示词，选择模型和模式，描述想要的视频内容' :
-                    '在「短剧」标签页中开始创作',
+                    tab === 'image' ? t('在右侧输入提示词，选择模型和尺寸，点击生成') :
+                    tab === 'video' ? t('在右侧输入提示词，选择模型和模式，描述想要的视频内容') :
+                    t('在「短剧」标签页中开始创作'),
                   ),
                 )
         ),
@@ -650,16 +651,16 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
           className: 'agnes-btn agnes-btn-secondary',
           disabled: loading,
           onClick: onBatchGenerate,
-        }, '批量生成所有场景') : null,
+        }, t('批量生成所有场景')) : null,
         result ? createElement('button', {
           className: 'agnes-btn agnes-btn-ghost',
           onClick: onClearResult,
-        }, '✕ 清除预览') : null,
+        }, t('✕ 清除预览')) : null,
         loading ? createElement('button', {
           className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
           onClick: onCancel,
-          title: '停止等待（平台侧任务可能仍在生成）',
-        }, '停止') : null,
+          title: t('停止等待（平台侧任务可能仍在生成）'),
+        }, t('停止')) : null,
         notice ? createElement('div', {
           style: { marginLeft: 'auto', fontSize: '12px', color: 'var(--ag-text-3, #6e80a3)' },
         }, notice) : null,
@@ -670,9 +671,9 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
           // 只说「失败了」没法排查：给一份脱敏诊断，用户可以整段贴出来
           createElement('button', {
             className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
-            title: '复制一份脱敏的故障信息（不含 Key）',
+            title: t('复制一份脱敏的故障信息（不含 Key）'),
             onClick: onCopyDiag,
-          }, '复制诊断'),
+          }, t('复制诊断')),
         ) : null,
       ) : null,
 
@@ -687,15 +688,15 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
           createElement('input', {
             className: 'agnes-history-search-input',
             type: 'search',
-            placeholder: '搜索提示词 / 模型',
+            placeholder: t('搜索提示词 / 模型'),
             value: historyQuery,
             onChange: (e: Event) => setHistoryQuery((e.target as HTMLInputElement).value),
           }),
           createElement('span', { className: 'agnes-history-filters' },
-            filterChip('全部', historyType === 'all', () => setHistoryType('all')),
-            filterChip('仅图片', historyType === 'image', () => setHistoryType('image')),
-            filterChip('仅视频', historyType === 'video', () => setHistoryType('video')),
-            filterChip(historyStarredOnly ? '★ 仅收藏中' : '★ 仅收藏', historyStarredOnly, () => setHistoryStarredOnly(!historyStarredOnly)),
+            filterChip(t('全部'), historyType === 'all', () => setHistoryType('all')),
+            filterChip(t('仅图片'), historyType === 'image', () => setHistoryType('image')),
+            filterChip(t('仅视频'), historyType === 'video', () => setHistoryType('video')),
+            filterChip(historyStarredOnly ? t('★ 仅收藏中') : t('★ 仅收藏'), historyStarredOnly, () => setHistoryStarredOnly(!historyStarredOnly)),
           ),
         ),
         createElement('div', { className: 'agnes-history-strip' },
@@ -704,7 +705,7 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
         ),
         // 筛选后一条不剩时给一句人话：留白会让用户以为历史被清空了
         visibleHistory.length === 0
-          ? createElement('div', { className: 'agnes-history-empty' }, '没有匹配的历史')
+          ? createElement('div', { className: 'agnes-history-empty' }, t('没有匹配的历史'))
           : null,
         /*
          * 动作菜单：一根 46px 的缩略图塞不下六个动作，所以「点一下选中、下面出动作条」。
@@ -750,23 +751,23 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
             const ms = median !== null
               ? median * runs
               : grp.reduce((s: number, m: GenHistoryItem) => s + (m.durationMs ?? 0), 0)
-            return ms > 0 ? ` · 累计约 ${formatMs(ms)}` : ''
+            return ms > 0 ? t(' · 累计约 {0}', [formatMs(ms)]) : ''
           })()
           return createElement('div', { className: 'agnes-history-actions' },
             createElement('span', { className: 'agnes-history-meta' },
-              active.type === 'image' ? '图片' : '视频',
+              active.type === 'image' ? t('图片') : t('视频'),
               summary ? ` · ${summary}` : '',
               // T2：组头 meta —— 第几张 / 共几张 / 这组参数跑过几次
-              grouped ? ` · 第 ${grpIdx}/${grp.length} 张` : '',
-              grouped ? ` · 已跑 ${active.runs ?? 1} 次` : '',
+              grouped ? t(' · 第 {0}/{1} 张', [grpIdx, grp.length]) : '',
+              grouped ? t(' · 已跑 {0} 次', [active.runs ?? 1]) : '',
               // T2：平铺条目保留 1.1.9 的「已跑 N 次」；组内已由上一行说明，不重复
-              !grouped && (active.runs ?? 1) > 1 ? ` · 重复参数 · 已跑 ${active.runs} 次` : '',
+              !grouped && (active.runs ?? 1) > 1 ? t(' · 重复参数 · 已跑 {0} 次', [active.runs]) : '',
               groupTime,
             ),
             // ── 组级动作：一组一次，省掉逐张点 ──
             refTargets.length > 0 ? createElement('button', {
               className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
-              title: `把这一批 ${refTargets.length} 张图一起加进参考图`,
+              title: t('把这一批 {0} 张图一起加进参考图', [refTargets.length]),
               onClick: () => {
                 if (refMissing === 0) return
                 onRefImagesChange([
@@ -774,56 +775,56 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
                   ...refTargets.filter((u: string) => !refImages.includes(u)),
                 ])
               },
-            }, refMissing === 0 ? '整组已在参考图' : `整组作参考图（+${refMissing}）`) : null,
+            }, refMissing === 0 ? t('整组已在参考图') : t('整组作参考图（+{0}）', [refMissing])) : null,
             grouped ? createElement('button', {
               className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
-              title: allStarred ? '把这一批全部取消收藏' : '把这一批全部收藏',
+              title: allStarred ? t('把这一批全部取消收藏') : t('把这一批全部收藏'),
               onClick: () => {
                 // 逐条走 onStarHistory：它内部重读 localStorage，连续调用不会互相覆盖
                 for (const m of grp) {
                   if (allStarred ? m.starred === true : m.starred !== true) onStarHistory(m.id)
                 }
               },
-            }, allStarred ? '★ 整组取消收藏' : '★ 整组收藏') : null,
+            }, allStarred ? t('★ 整组取消收藏') : t('★ 整组收藏')) : null,
             createElement('button', {
               className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
-              title: '把这条的提示词、模型、尺寸、种子全部回填',
+              title: t('把这条的提示词、模型、尺寸、种子全部回填'),
               onClick: () => onApplyHistory(active, 'all'),
-            }, '↺ 回填参数'),
+            }, t('↺ 回填参数')),
             createElement('button', {
               className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
               onClick: () => onApplyHistory(active, 'prompt'),
-            }, '只用提示词'),
+            }, t('只用提示词')),
             typeof active.seed === 'number' ? createElement('button', {
               className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
               onClick: () => onApplyHistory(active, 'seed'),
-            }, `复用种子 ${active.seed}`) : null,
+            }, t('复用种子 {0}', [active.seed])) : null,
             other ? createElement('button', {
               className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
               // T1：两侧都优先本地副本，厂商 URL 过期后对比就是两张破图
               onClick: () => onCompareChange([active.mediaUrl || active.url, other.mediaUrl || other.url]),
-            }, '⇄ 对比') : null,
+            }, t('⇄ 对比')) : null,
             // InvokeAI 图库把「Use as reference image」做成一级动作：看到满意的图，
             // 下一个动作往往就是拿它改写，而不是重新描述一遍。
             active.type === 'image' ? createElement('button', {
               className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
-              title: '把这张图加进参考图，用来改图或做图生视频',
+              title: t('把这张图加进参考图，用来改图或做图生视频'),
               onClick: () => {
                 if (!refImages.includes(active.url)) onRefImagesChange([...refImages, active.url])
               },
-            }, refImages.includes(active.url) ? '已在参考图' : '作为参考图') : null,
+            }, refImages.includes(active.url) ? t('已在参考图') : t('作为参考图')) : null,
             createElement('button', {
               className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
               onClick: () => onShowHistory(active),
-            }, '回看'),
+            }, t('回看')),
             createElement('button', {
               className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
               onClick: () => onStarHistory(active.id),
-            }, active.starred === true ? '★ 取消收藏' : '☆ 收藏'),
+            }, active.starred === true ? t('★ 取消收藏') : t('☆ 收藏')),
             createElement('button', {
               className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
               onClick: () => onDeleteHistory(active.id),
-            }, '删除'),
+            }, t('删除')),
           )
         })(),
       ) : null,
@@ -842,7 +843,7 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
          * 模态只会挡住参数区。
          */
         isMedia ? createElement('div', { className: 'agnes-prompt-history agnes-preset-row' },
-          createElement('span', { className: 'agnes-hint', style: { marginTop: 0 } }, '预设：'),
+          createElement('span', { className: 'agnes-hint', style: { marginTop: 0 } }, t('预设：')),
           ...visiblePresets.map((p: StudioPreset) =>
             createElement('span', { key: p.id, className: 'agnes-prompt-chip' },
               createElement('button', {
@@ -852,7 +853,7 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
               }, p.name),
               createElement('button', {
                 className: 'agnes-prompt-chip-star',
-                title: `删除预设「${p.name}」（内置的也能删，删了不再回来）`,
+                title: t('删除预设「{0}」（内置的也能删，删了不再回来）', [p.name]),
                 onClick: () => { onDeletePreset(p.id) },
               }, '✕'),
             ),
@@ -862,8 +863,8 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
                 createElement('input', {
                   className: 'agnes-seed-input',
                   value: presetDraft,
-                  placeholder: '预设名',
-                  'aria-label': '预设名',
+                  placeholder: t('预设名'),
+                  'aria-label': t('预设名'),
                   autoFocus: true,
                   onChange: (e: Event) => setPresetDraft((e.target as HTMLInputElement).value),
                   onKeyDown: (e: KeyboardEvent) => {
@@ -874,7 +875,7 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
                 createElement('button', {
                   className: 'agnes-btn agnes-btn-sm agnes-btn-primary',
                   onClick: () => { onSavePreset(presetDraft); setPresetDraft(''); setPresetDraftOpen(false) },
-                }, '存'),
+                }, t('存')),
                 createElement('button', {
                   className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
                   onClick: () => { setPresetDraft(''); setPresetDraftOpen(false) },
@@ -882,33 +883,33 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
               )
             : createElement('button', {
                 className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
-                title: '把当前的模型 / 尺寸 / 比例（视频还含模式与时长）存成一个名字',
+                title: t('把当前的模型 / 尺寸 / 比例（视频还含模式与时长）存成一个名字'),
                 onClick: () => { setPresetDraftOpen(true); setPresetDraft('') },
-              }, '＋ 存为预设'),
+              }, t('＋ 存为预设')),
         ) : null,
 
         isMedia ? createElement('div', { className: 'agnes-section' },
-          createElement('div', { className: 'agnes-section-title' }, '提示词'),
+          createElement('div', { className: 'agnes-section-title' }, t('提示词')),
           createElement('textarea', {
             className: 'agnes-textarea',
             value: prompt,
             onChange: (e: Event) => onPromptChange((e.target as HTMLTextAreaElement).value),
             placeholder: tab === 'image'
-              ? '描述你想要生成的图片...\n\n例如：赛博朋克城市街道，雨夜，霓虹灯倒映在湿漉漉的地面，低角度镜头，电影级光照'
-              : '描述你想要生成的视频...\n\n例如：雨后的未来城市街道，霓虹灯倒映在地面，一辆银色跑车缓慢驶过，电影级运镜',
+              ? t('描述你想要生成的图片...\n\n例如：赛博朋克城市街道，雨夜，霓虹灯倒映在湿漉漉的地面，低角度镜头，电影级光照')
+              : t('描述你想要生成的视频...\n\n例如：雨后的未来城市街道，霓虹灯倒映在地面，一辆银色跑车缓慢驶过，电影级运镜'),
             rows: 5,
           }),
           createElement('div', {
             style: { display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center', marginTop: '8px' },
           },
-            createElement('span', { style: { fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)' } }, '试试：'),
+            createElement('span', { style: { fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)' } }, t('试试：')),
             ...PROMPT_EXAMPLES[tab === 'video' ? 'video' : 'image'].map(ex =>
               createElement('button', {
                 key: ex.short,
                 className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
                 title: ex.text,
                 onClick: () => onPromptChange(ex.text),
-              }, ex.short),
+              }, t(ex.short)),
             ),
           ),
           /*
@@ -917,7 +918,7 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
            * 流水 + 收藏。这里合成一排，★ 的永远排前面。
            */
           promptHistory.length > 0 ? createElement('div', { className: 'agnes-prompt-history' },
-            createElement('span', { className: 'agnes-hint', style: { marginBottom: 0 } }, '最近：'),
+            createElement('span', { className: 'agnes-hint', style: { marginBottom: 0 } }, t('最近：')),
             ...promptHistory.slice(0, 6).map(p =>
               createElement('span', { key: p.text, className: 'agnes-prompt-chip' },
                 createElement('button', {
@@ -927,7 +928,7 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
                 }, (p.starred === true ? '★ ' : '') + (p.text.length > 14 ? `${p.text.slice(0, 14)}…` : p.text)),
                 createElement('button', {
                   className: 'agnes-prompt-chip-star',
-                  title: p.starred === true ? '取消收藏' : '收藏这句',
+                  title: p.starred === true ? t('取消收藏') : t('收藏这句'),
                   onClick: () => onStarPrompt(p.text),
                 }, p.starred === true ? '★' : '☆'),
               ),
@@ -936,13 +937,13 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
         ) : null,
 
         isMedia && currentScene ? createElement('div', { className: 'agnes-section' },
-          createElement('div', { className: 'agnes-section-title' }, `场景 ${selectedScene + 1} 提示词`),
+          createElement('div', { className: 'agnes-section-title' }, t('场景 {0} 提示词', [selectedScene + 1])),
           createElement('textarea', {
             className: 'agnes-textarea',
             value: currentScene.prompt,
             onChange: (e: Event) => onUpdateScenePrompt(selectedScene, (e.target as HTMLTextAreaElement).value),
             onBlur: onSaveScenePrompt,
-            placeholder: `为场景 ${selectedScene + 1} 编写提示词...`,
+            placeholder: t('为场景 {0} 编写提示词...', [selectedScene + 1]),
             rows: 4,
           }),
           createElement('div', { style: { marginTop: '8px', display: 'flex', gap: '6px' } },
@@ -951,7 +952,7 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
               disabled: loading || !currentScene.prompt.trim(),
               onClick: () => onGenerateSceneImage(selectedScene),
               style: { flex: 1 },
-            }, '生成此场景'),
+            }, t('生成此场景')),
             createElement('button', {
               className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
               onClick: () => { if (selectedScene > 0) onSelectScene(selectedScene - 1) },
@@ -1021,7 +1022,7 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
         isMedia ? createElement('div', { className: 'agnes-divider' }) : null,
 
         isMedia ? createElement('div', { className: 'agnes-section' },
-          createElement('div', { className: 'agnes-section-title' }, '参考图片'),
+          createElement('div', { className: 'agnes-section-title' }, t('参考图片')),
           createElement('div', {
             className: 'agnes-ref-chips',
             // 支持把图片直接拖进来（与点「+」选文件等效）
@@ -1038,7 +1039,7 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
           },
             ...refImages.map((url, i) =>
               createElement('div', { key: i, className: 'agnes-ref-chip' },
-                createElement('img', { src: url, alt: `参考 ${i + 1}` }),
+                createElement('img', { src: url, alt: t('参考 {0}', [i + 1]) }),
                 createElement('button', {
                   className: 'agnes-ref-chip-remove',
                   onClick: () => onRefImagesChange(refImages.filter((_, j) => j !== i)),
@@ -1065,9 +1066,9 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
             }, '+'),
           ),
           refImages.length > 0
-            ? createElement('div', { style: HINT_STYLE }, `${refImages.length} 张参考图`)
+            ? createElement('div', { style: HINT_STYLE }, t('{0} 张参考图', [refImages.length]))
             : createElement('div', { style: HINT_STYLE },
-                tab === 'video' && videoMode === 'keyframe' ? '纯文生视频模式（或上传首尾帧）' : '无参考图（纯文生模式）'),
+                tab === 'video' && videoMode === 'keyframe' ? t('纯文生视频模式（或上传首尾帧）') : t('无参考图（纯文生模式）')),
         ) : null,
 
           ),

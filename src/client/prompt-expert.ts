@@ -1,6 +1,7 @@
 /**
  * 提示词专家 — 客户端 API 模块
  */
+import { t } from './i18n.ts'
 
 // ─── 类型定义 ──────────────────────────────────────────────────────────────
 
@@ -41,12 +42,12 @@ export async function generateExpertPrompt(req: {
   })
   if (!resp.ok) {
     const data = await resp.json().catch(() => ({}))
-    throw new Error(data.error || '生成失败')
+    throw new Error(data.error || t('生成失败'))
   }
   const data = await resp.json()
   // If accepted (async), poll for result
   if (data.accepted) {
-    return data.prompt || '生成中...'
+    return data.prompt || t('生成中...')
   }
   return data.prompt || ''
 }

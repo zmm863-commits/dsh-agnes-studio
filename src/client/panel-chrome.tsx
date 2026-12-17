@@ -8,6 +8,7 @@
  * 「导航顺序」只有一个来源（此前两处依赖同一个数组，改一处容易忘另一处）。
  */
 import { createElement, useEffect, useRef, useState } from './react-shim.ts'
+import { t } from './i18n.ts'
 import { iconSvg } from './icons.ts'
 import { AGNES_DOCS_URL, AGNES_PLATFORM_URL, PANEL_SIZE_LABEL, PRODUCT_NAME, type PanelSize } from './constants.ts'
 import { PLUGIN_VERSION, type KeyStatus } from './studio.ts'
@@ -186,7 +187,7 @@ export interface TitlebarProps {
  */
 export function PanelTitlebar(props: TitlebarProps): unknown {
   const { tab, panelSize, onCycleSize, onClose, onDragStart } = props
-  const moduleName = MODULES.find(m => m.id === tab)?.name ?? (tab === 'settings' ? '设置' : '')
+  const moduleName = t(MODULES.find(m => m.id === tab)?.name ?? (tab === 'settings' ? '设置' : ''))
 
   // 显示方式开关跟着 store 走：停靠态时面板是整页，只有标题栏这一处能切回浮层
   // （设置页在 settings-tab.tsx，本轮写作用域不含它，见交付说明「没做什么」）。
@@ -201,7 +202,7 @@ export function PanelTitlebar(props: TitlebarProps): unknown {
       className: 'agnes-titlebar-icon',
       dangerouslySetInnerHTML: { __html: iconSvg('video', 16) },
     }),
-    createElement('span', { className: 'agnes-titlebar-text' }, PRODUCT_NAME),
+    createElement('span', { className: 'agnes-titlebar-text' }, t(PRODUCT_NAME)),
     createElement('span', { className: 'agnes-titlebar-module' }, moduleName),
     createElement('div', { className: 'agnes-titlebar-spacer' }),
     createElement('button', {
@@ -210,16 +211,16 @@ export function PanelTitlebar(props: TitlebarProps): unknown {
       className: 'agnes-size-toggle agnes-mount-toggle',
       'data-ag-mount': mountMode,
       onClick: toggleMountMode,
-      'aria-label': '显示方式：浮层 / 停靠（点击切换）',
+      'aria-label': t('显示方式：浮层 / 停靠（点击切换）'),
       title: mountMode === 'dock'
-        ? '显示方式：停靠 — 面板是 DSH 主区的整页，点击切回浮层'
-        : '显示方式：浮层（默认）— 点击把面板停靠成 DSH 主区整页',
-    }, mountMode === 'dock' ? '停靠' : '浮层'),
+        ? t('显示方式：停靠 — 面板是 DSH 主区的整页，点击切回浮层')
+        : t('显示方式：浮层（默认）— 点击把面板停靠成 DSH 主区整页'),
+    }, mountMode === 'dock' ? t('停靠') : t('浮层')),
     createElement('button', {
       className: 'agnes-size-toggle',
       onClick: onCycleSize,
-      title: `面板尺寸：${PANEL_SIZE_LABEL[panelSize]}（点击切换紧凑 / 标准 / 全屏）`,
-    }, PANEL_SIZE_LABEL[panelSize]),
+      title: t('面板尺寸：{0}（点击切换紧凑 / 标准 / 全屏）', [t(PANEL_SIZE_LABEL[panelSize])]),
+    }, t(PANEL_SIZE_LABEL[panelSize])),
     // 主题切换按钮已移除：本插件只有深色一套皮肤（浅色主题的样式与深色玻璃
     // 面板冲突太多，维护两套成本高于收益）。
     createElement('span', {
@@ -227,12 +228,12 @@ export function PanelTitlebar(props: TitlebarProps): unknown {
       className: 'agnes-badge agnes-badge-version',
       title: `dsh-agnes-studio v${PLUGIN_VERSION}`,
     }, `v${PLUGIN_VERSION}`),
-    createElement('span', { className: 'agnes-badge agnes-badge-free' }, '生图/视频免费'),
+    createElement('span', { className: 'agnes-badge agnes-badge-free' }, t('生图/视频免费')),
     createElement('button', {
       className: 'agnes-titlebar-btn',
       onClick: onClose,
-      title: '关闭',
-      'aria-label': '关闭',
+      title: t('关闭'),
+      'aria-label': t('关闭'),
     }, '✕'),
   )
 }
@@ -254,30 +255,30 @@ export function KeyGuide(props: KeyGuideProps): unknown {
 
   return createElement('div', { className: 'agnes-keyguide' },
     createElement('div', { className: 'agnes-keyguide-head' },
-      createElement('span', { className: 'agnes-keyguide-title' }, '首次使用：需要一个 Agnes API Key'),
+      createElement('span', { className: 'agnes-keyguide-title' }, t('首次使用：需要一个 Agnes API Key')),
       createElement('button', {
         className: 'agnes-keyguide-close',
         onClick: onClose,
-        title: '收起',
-      }, '收起'),
+        title: t('收起'),
+      }, t('收起')),
     ),
     createElement('div', { className: 'agnes-keyguide-steps' },
       createElement('div', { className: 'agnes-keyguide-step' },
         createElement('span', { className: 'agnes-keyguide-num' }, '1'),
-        createElement('span', null, '注册 / 登录 Agnes AI 平台（免费注册）'),
+        createElement('span', null, t('注册 / 登录 Agnes AI 平台（免费注册）')),
       ),
       createElement('div', { className: 'agnes-keyguide-step' },
         createElement('span', { className: 'agnes-keyguide-num' }, '2'),
-        createElement('span', null, '在控制台「API Keys」里创建密钥，复制 sk- 开头的那一串'),
+        createElement('span', null, t('在控制台「API Keys」里创建密钥，复制 sk- 开头的那一串')),
       ),
       createElement('div', { className: 'agnes-keyguide-step' },
         createElement('span', { className: 'agnes-keyguide-num' }, '3'),
         createElement('span', null,
-          '把它填到本机（任选一种）：DSH 设置 → 模型 → 填 API 密钥，名称用 ',
+          t('把它填到本机（任选一种）：DSH 设置 → 模型 → 填 API 密钥，名称用 '),
           createElement('code', null, 'AGNES_API_KEY'),
-          '；或在本机 ',
+          t('；或在本机 '),
           createElement('code', null, '/dsh/.env'),
-          ' 写一行 ',
+          t(' 写一行 '),
           createElement('code', null, 'AGNES_API_KEY=sk-...'),
         ),
       ),
@@ -288,24 +289,24 @@ export function KeyGuide(props: KeyGuideProps): unknown {
         href: AGNES_PLATFORM_URL,
         target: '_blank',
         rel: 'noopener noreferrer',
-      }, '去注册 / 登录'),
+      }, t('去注册 / 登录')),
       createElement('a', {
         className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
         href: AGNES_DOCS_URL,
         target: '_blank',
         rel: 'noopener noreferrer',
-      }, '官方文档'),
+      }, t('官方文档')),
       createElement('button', {
         className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
         disabled: checkingKey,
         onClick: onRecheck,
-      }, checkingKey ? '检测中…' : '重新检测'),
+      }, checkingKey ? t('检测中…') : t('重新检测')),
       keyStatus === 'ready'
-        ? createElement('span', { className: 'agnes-keyguide-ok' }, 'Key 已配置')
+        ? createElement('span', { className: 'agnes-keyguide-ok' }, t('Key 已配置'))
         : null,
     ),
     createElement('div', { className: 'agnes-keyguide-note' },
-      'Key 只保存在本机、只由后端进程用于调用 API，网页里不会出现；免费额度以平台规则为准。',
+      t('Key 只保存在本机、只由后端进程用于调用 API，网页里不会出现；免费额度以平台规则为准。'),
     ),
   )
 }
@@ -363,13 +364,13 @@ export function NavRail(props: NavRailProps): unknown {
       if (drag.current.moved > 4) { drag.current.moved = 0; return }
       onSelect(m.id)
     },
-    title: m.name,
+    title: t(m.name),
   },
     createElement('span', {
       className: 'agnes-rail-icon',
       dangerouslySetInnerHTML: { __html: iconSvg(m.icon, 18) },
     }),
-    createElement('span', { className: 'agnes-rail-label' }, m.name),
+    createElement('span', { className: 'agnes-rail-label' }, t(m.name)),
   )
 
   // 拖动滚动：鼠标按下即抓取，位移超过阈值就当成滑动而不是点击
