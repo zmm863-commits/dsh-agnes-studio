@@ -88,7 +88,7 @@ export function ModelSelector(props: ModelSelectorProps): unknown {
       },
     },
       ...Object.entries(models).map(([id, name]) =>
-        createElement('option', { key: id, value: id }, name),
+        createElement('option', { key: id, value: id }, t(name)),
       ),
     ),
     createElement('div', { className: 'agnes-model-info' },

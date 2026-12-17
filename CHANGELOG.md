@@ -1,5 +1,92 @@
 # 更新日志
 
+## v1.3.0 — 2026-12-17
+
+主题：**第二轮调研 C/D 组 13 条全量交付**（1.2.2 周期文档的未完成项）+ 1.2.2 遗留收尾。
+
+### 一、DSH 官方能力（方向一，5 条）
+
+- **生成结果以图片卡进对话**：`agnes_generate_image` 落盘后，若当前模型路由声明 image
+  输入且 `attachments` 服务可用，就把图保存为持久附件并在工具结果里附一个官方
+  `{ type:'image', attachment }` 块（摘要文本与旧行为逐字不变）。服务缺失、路由不支持、
+  附件超限等一律静默回落纯文本 —— 不影响生成成功。
+- **下载 / 复制走官方 fileActions**：新增 `src/client/file-actions.ts`，下载走
+  `ctx.fileActions.save(source,'download')`（保留 `<a download>` 兜底），图片复制走
+  `copyImage`（兜底仍复制链接文本）；文本复制统一收拢到 `copyTextToClipboard`。
+  涉及图生/视频工作区、产物库、封面、口播、多能宝箱、视频解析、主面板、短剧渲染器。
+- **更新检查接宿主 pluginManager**：优先 `listBundles()`（`update==='registry'`）→
+  `listVersions()`，服务不可用/非 registry 安装时保留 npm dist-tag 兜底；徽标详情里
+  新增「一键更新」按钮（`POST /agnes-studio/api/update-apply` → `updateBundle()`，
+  单飞、版本由宿主重新校验、无新版本不调用、失败可读）。
+- **界面语言跟随 DSH**：新增 `src/client/i18n.ts`（`installI18n` 订阅 `ctx.locale`、
+  `t()` 用中文原文作 key、`useI18n()` 触发重渲染）+ 三分片英文字典
+  （`i18n-en-a/b/c.ts`，共 1463 个 key，跨分片冲突已统一）。无 locale 服务时保持中文。
+  覆盖 16 个页面的界面文案；持久化默认值、协议字段、给模型的提示词按设计不翻译。
+- **视频理解切点密度自适应宫格**：`video-analyzer.ts` 新增 `chooseGridPlan()` ——
+  按平均镜头时长分档（≤4 镜或 ≥8s/镜 走逐镜；4–8s→3×2；2–4s→4×2；<2s→4×3），
+  用 ffmpeg 把多帧拼成宫格图 + 带时间码的格子清单，一次调用覆盖多镜。实测 6 镜/9.12s
+  视频：**旧 18 图/7 调用 → 新 2 图/2 调用**；24 镜/30s：**60 图/25 调用 → 5 图/5 调用**。
+  任一宫格拼接失败自动退回逐帧路径并记 warning。
+
+### 二、画布与样式（方向二，2 条）
+
+- **画布导出 / 导入信封**：`serializeCanvas()` 产出 `{ type:'dsh-agnes-studio/canvas',
+  version:1, source:{app,version,exportedAt}, doc }`；`parseCanvasEnvelope()` 区分
+  非 JSON / 类型不对 / 版本过新（可读提示「画布文件版本较新（vN），当前插件只支持 v1」）/
+  文档不合法，并兼容旧裸 `CanvasDoc`。画布工具栏加「导出」「导入」，导入进撤销栈。
+- **样式层 36 → 12 收敛 + 层叠审计**：原 36 个样式层文件按原层叠顺序合并为 12 层
+  （消除两份「31」层号）；新增 `scripts/style-audit.mjs` + `scripts/style-baseline.css`：
+  合并阶段规范化 CSS 与基线逐字节一致；按「同选择器 + 同上下文 + 同属性」删除 270 条
+  被后写覆盖的 shadowed 声明（每条标 `[去重]` 注释）与 46 条空规则；`--verify` 校验
+  1517 个 (选择器, 上下文) 的最终有效声明集合与基线完全一致。门禁 `--check` 固定预算
+  （跨层重复 87 条只降不升）。令牌清单与主题关系注释写入 `01-tokens.ts` / `styles.ts`。
+
+### 三、质量与下游（方向三，6 条）
+
+- **自动挑图（无参考质量分）**：新 `src/quality-engine.ts`。用 ffmpeg 两趟取
+  blurdetect / blockdetect / signalstats / entropy 指标，合成 0–100 分：
+  锐度 50% + 曝光 20% + 色彩纹理 10% + 洁净度 20%；纯色/均匀图判 `invalid`。
+  `pickBest()` 稳定排序，`scoreImages()` 并发 4。实测：清晰 84.9 / 轻糊 74.4 / 重糊 48.7。
+- **美学分 + 人脸一致性（vision API）**：`scoreAesthetics()` 走注入的视觉模型调用器，
+  严格 JSON 解析、容错 ```json 包裹、本地路径自动读/大图缩到 768px；
+  `aggregateFaces()` 木桶原则（任一不一致→no）。解析失败返回可读 `ok:false`。
+- **一版多裁**：新 `src/crop-engine.ts`，8 个平台保守档（抖音/快手/视频号 1080×1920、
+  小红书 1080×1440、B站 1920×1080、YouTube 1920×1080、YouTube Shorts、方图），
+  `planCrops()` 纯函数 + `renderCrops()` 真 ffmpeg 渲染（cover 裁剪 / 不足黑边 pad，
+  2 并发、音频 copy→AAC 回退、逐项错误可读）。
+- **插帧 60fps**：`ffmpeg.ts` 新增 `interpolateFps()`（`minterpolate`，mci/blend，
+  libx264 crf18，回读输出帧率）；缺滤镜/非法帧率可读报错。
+- **超分（可选组件）**：`probeSuperResolution()` 探测 `realesrgan-ncnn-vulkan` 与
+  GPU/Vulkan；`superResolve()` 仅单张图片，不可用时返回 `unavailable:true` + 可读
+  reason（不下载、不伪造成视频超分）。
+- **多平台投稿包**：`drama-engine.ts` 投稿包在原有封面 ×2 + `publish-copy.txt`
+  基础上新增 8 平台文案（抖音/快手/视频号/小红书/B站/西瓜/YouTube/YouTube Shorts），
+  落盘 `publish-copy.txt`（追加【分平台文案】）与 `publish-copy.json`；平台标题上限
+  按保守档截断并写 notes；模型不可用纯模板降级不阻塞；`platforms` 可由请求限定。
+
+### 四、宿主路由与客户端 UI
+
+- 新增路由：`POST /quality/score`、`POST /quality/vision`、`POST /crop`、
+  `POST /post/interpolate`、`GET /post/superres-probe`、`POST /post/superresolve`；
+  ref 只接受媒体 URL 或 dataRoot 内相对路径（防穿越），不抛栈。
+- 产物库：「质量评分 / 挑最佳」+ 每图「美学分」「设为参考」；短剧成片区：
+  「一版多裁（8 平台）」「插帧 60fps」「超分 ×2（可选）」；投稿包：8 平台多选 +
+  分平台文案回执与 `publish-copy.json` 下载。
+
+### 验证
+
+- 构建与冒烟：`npx tsdown && node build.mjs`，`smoke-host` / `smoke-client` /
+  `smoke-grid` / `smoke-agent-image` / `smoke-update` / `smoke-file-actions` /
+  `smoke-canvas-envelope` / `smoke-quality` / `smoke-post` / `smoke-ui13` 全绿；
+  `style-audit --check` 通过（12 层、shadowed 0、重复选择器 87 预算）。
+- 真机路由（host-harness 真实 HTTP）：`quality/score` 真实图片打分成功；`crop` 4s 成片
+  裁出抖音 1080×1920 与 B站 1920×1080；`post/interpolate` 输出 60fps；`superres-probe`
+  本机返回 `available:false` + 可读原因；产物 URL 可经媒体路由 206 读取。
+- 官方审批（1.2.2 A2 真实触发）：会话内真实调用 `agnes_generate_video` → 审批服务
+  拒绝 → 模型收到可读错误「用户拒绝了本次付费视频提交，任务未提交、未产生费用」，
+  未提交任务、未扣费（本会话审批通道为禁用/自动拒绝，审批卡 UI 未在此会话出现）。
+- 类型检查：历史告警分类不变（TS5097/TS2591/TS2347/TS7006/TS2503 等），无新增非历史类错误。
+
 ## v1.2.2 — 2026-12-16
 
 ### 修复 · 点了浮层「回不去」（三处自愈，同一条症状的三个入口）

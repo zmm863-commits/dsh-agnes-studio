@@ -102,8 +102,8 @@ export function SettingsTab(props: SettingsTabProps): unknown {
       const builtin = id.startsWith('agnes')
       const free = FREE_MODEL_IDS.has(id)
       return createElement('div', { key: id, className: 'agnes-setting-row' },
-        createElement('span', { className: 'agnes-setting-label' }, name),
-        createElement('span', { className: 'agnes-badge' }, vendorOf(id)),
+        createElement('span', { className: 'agnes-setting-label' }, t(name)),
+        createElement('span', { className: 'agnes-badge' }, t(vendorOf(id))),
         createElement('span', {
           className: builtin ? 'agnes-badge agnes-badge-free' : 'agnes-badge',
         }, custom ? t('自定义') : builtin ? t('内置') : t('需 Key')),

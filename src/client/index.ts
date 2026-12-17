@@ -32,7 +32,7 @@ import {
   type MountMode,
 } from './panel-chrome.tsx'
 import { setFileActionsContext } from './file-actions'
-import { installI18n } from './i18n.ts'
+import { installI18n, subscribeI18n, t } from './i18n.ts'
 
 /** Required services. */
 // sessions / uiConversation 是为了「从面板发起创作任务」：
@@ -296,7 +296,7 @@ export function apply(ctx: ClientContext): void {
           name: PANELLIST_SLOT,
           id: PANEL_KEY,
           order: PANELLIST_ORDER,
-          label: () => PRODUCT_NAME,
+          label: () => t(PRODUCT_NAME),
         }, AgnesPanelIcon)))
         return () => { releaseInnerDockSlots() }
       }))
@@ -412,11 +412,22 @@ export function apply(ctx: ClientContext): void {
   entry.type = 'button'
   entry.dataset.dshAgnesStudioEntry = ''
   entry.className = 'agnes-entry'
-  entry.setAttribute('aria-label', '泡泡猫的影视工具')
-  entry.setAttribute('title', '泡泡猫的影视工具 — AI 生图 / 生视频 / 短剧 / 口播 / 画布 / 封面')
+  // 入口文案跟随界面语言（中文原文作 key，见 i18n.ts）；默认中文时与改造前逐字一致。
+  const entryLabel = t('泡泡猫的影视工具')
+  const entryTitle = t('泡泡猫的影视工具 — AI 生图 / 生视频 / 短剧 / 口播 / 画布 / 封面')
+  entry.setAttribute('aria-label', entryLabel)
+  entry.setAttribute('title', entryTitle)
   entry.innerHTML =
     '<span class="agnes-entry-icon">' + SIDEBAR_ICON + '</span>' +
-    '<span class="agnes-entry-label">泡泡猫的影视工具</span>'
+    '<span class="agnes-entry-label">' + entryLabel + '</span>'
+  // 语言切换后这个命令式 DOM 不会自己重建：订阅一次，就地改文案。
+  ctx.effect(() => subscribeI18n(() => {
+    const lab = t('泡泡猫的影视工具')
+    entry.setAttribute('aria-label', lab)
+    entry.setAttribute('title', t('泡泡猫的影视工具 — AI 生图 / 生视频 / 短剧 / 口播 / 画布 / 封面'))
+    const span = entry.querySelector('.agnes-entry-label')
+    if (span !== null) span.textContent = lab
+  }), 'dsh-agnes-studio: entry i18n')
 
   const onEntryClick = (event: MouseEvent): void => {
     event.preventDefault()

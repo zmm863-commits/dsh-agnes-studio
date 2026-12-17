@@ -82,13 +82,13 @@ export function PromptExpertPanel({ textModels, onUseForImage, onUseForVideo }: 
 
       // 专家类型
       createElement('div', { className: 'pe-types' },
-        ...types.map((t: ExpertType) => createElement('button', {
-          key: t.key,
-          className: `pe-type${t.key === selected ? ' active' : ''}`,
-          onClick: () => { setSelected(t.key); setParams({}); setResult(''); setError('') },
+        ...types.map((ty: ExpertType) => createElement('button', {
+          key: ty.key,
+          className: `pe-type${ty.key === selected ? ' active' : ''}`,
+          onClick: () => { setSelected(ty.key); setParams({}); setResult(''); setError('') },
         },
-          createElement('span', { className: 'pe-type-icon', dangerouslySetInnerHTML: { __html: iconSvg(EXPERT_ICONS[t.key] ?? 'expert', 14) } }),
-          createElement('span', null, t.name),
+          createElement('span', { className: 'pe-type-icon', dangerouslySetInnerHTML: { __html: iconSvg(EXPERT_ICONS[ty.key] ?? 'expert', 14) } }),
+          createElement('span', null, t(ty.name)),
         )),
       ),
       types.length === 0 ? createElement('div', { className: 'agnes-empty' }, t('正在读取专家列表…')) : null,
@@ -103,7 +103,7 @@ export function PromptExpertPanel({ textModels, onUseForImage, onUseForVideo }: 
           ),
         ),
         ...currentType.fields.map((f: any) =>
-          createElement('label', { key: f.key, className: 'agnes-field' }, f.label,
+          createElement('label', { key: f.key, className: 'agnes-field' }, t(f.label),
             createElement('select', {
               value: params[f.key] || f.default,
               onChange: (e: Event) => setParams({ ...params, [f.key]: (e.target as HTMLSelectElement).value }),

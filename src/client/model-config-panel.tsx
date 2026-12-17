@@ -445,7 +445,7 @@ export function ModelConfigPanel(): unknown {
       })
       if (!r.ok) throw new Error(String(r.data.error ?? `HTTP ${r.status}`))
       await reload()
-      flash(t('{0} 已保存', [vendor.label]))
+      flash(t('{0} 已保存', [t(vendor.label)]))
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -459,7 +459,7 @@ export function ModelConfigPanel(): unknown {
       const r = await postJson('/agnes-studio/api/model-config/vendor', { vendor: vendor.id, clearKey: true })
       if (!r.ok) throw new Error(String(r.data.error ?? `HTTP ${r.status}`))
       await reload()
-      flash(t('{0} 的密钥已清除（会回退到 DSH 凭据 / .env）', [vendor.label]))
+      flash(t('{0} 的密钥已清除（会回退到 DSH 凭据 / .env）', [t(vendor.label)]))
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -558,7 +558,7 @@ export function ModelConfigPanel(): unknown {
     const result = testResult[vendor.id]
     return createElement('div', { key: vendor.id, className: 'agnes-mcfg-vendor' },
       createElement('div', { className: 'agnes-mcfg-head' },
-        createElement('span', { className: 'agnes-mcfg-name' }, vendor.label),
+        createElement('span', { className: 'agnes-mcfg-name' }, t(vendor.label)),
         createElement('span', {
           className: `agnes-badge${vendor.configured ? ' agnes-mcfg-ok' : ''}`,
         }, `${t(SOURCE_LABEL[vendor.source] ?? vendor.source)}${vendor.maskedKey === '' ? '' : ' · ' + vendor.maskedKey}`),

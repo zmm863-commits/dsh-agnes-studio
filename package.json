@@ -1,7 +1,7 @@
 {
   "name": "dsh-agnes-studio",
-  "version": "1.2.2",
-  "description": "🎬 泡泡猫的影视工具 — 在 DSH 面板里完成生图、生视频、短剧、口播、封面与提示词创作，可使用你已在 DSH 里配好的各厂商 API Key。v1.2.1：适配 DSH 0.3.0-rc.2（版本声明与客户端上下文类型迁移）。v1.2.0：产物总览页、历史批次归组、画布撤销与防成环、成片出厂预检与一键归一化、投稿包（封面+文案）。",
+  "version": "1.3.0",
+  "description": "🎬 泡泡猫的影视工具 — 在 DSH 面板里完成生图、生视频、短剧、口播、封面与提示词创作，可使用你已在 DSH 里配好的各厂商 API Key。v1.3.0（第二轮调研 C/D 组 13 条全量）：界面中英双语跟随 DSH、生成图以图片卡进对话、更新检查接宿主 pluginManager 并可一键更新、下载/复制走官方 fileActions、视频理解切点密度自适应宫格、画布导出/导入信封、样式层 36→12 收敛 + 层叠审计门禁、自动挑图质量分与美学/人脸一致性、一版多裁、插帧 60fps、超分可选探测、多平台投稿包。v1.2.x：产物总览页、历史批次归组、画布撤销与防成环、成片出厂预检与一键归一化、投稿包；适配 DSH 0.3.0-rc.2。",
   "type": "module",
   "license": "MIT",
   "author": "zmm863-commits",
@@ -69,7 +69,7 @@
   "scripts": {
     "build": "tsdown && node build.mjs && node scripts/smoke-host.mjs && node scripts/smoke-client.mjs",
     "bundle": "tsdown && node build.mjs",
-    "test": "node scripts/smoke-host.mjs && node scripts/smoke-client.mjs",
+    "test": "node scripts/smoke-host.mjs && node scripts/smoke-client.mjs && node scripts/smoke-grid.mjs && node scripts/smoke-agent-image.mjs && node scripts/smoke-update.mjs && node scripts/smoke-file-actions.mjs && node scripts/smoke-canvas-envelope.mjs && node scripts/smoke-quality.mjs && node scripts/smoke-post.mjs && node scripts/smoke-ui13.mjs && node scripts/style-audit.mjs --check",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "host:harness": "node scripts/host-harness.mjs"
   },
