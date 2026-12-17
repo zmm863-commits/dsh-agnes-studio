@@ -32,6 +32,7 @@ import {
   type MountMode,
 } from './panel-chrome.tsx'
 import { setFileActionsContext } from './file-actions'
+import { installI18n } from './i18n.ts'
 
 /** Required services. */
 // sessions / uiConversation 是为了「从面板发起创作任务」：
@@ -157,6 +158,9 @@ function sendIntoSession(ctx: ClientContext, sessionId: string, text: string): v
  */
 export function apply(ctx: ClientContext): void {
   setFileActionsContext(ctx)
+  // 界面语言跟随 DSH：注册词典并订阅 locale 变化。拿不到 locale 服务时静默保持
+  // 中文（离线冒烟 / 精简 profile），绝不因它抛错或阻塞面板。
+  ctx.effect(() => installI18n(ctx), 'dsh-agnes-studio: i18n')
   // Styles must exist before the entry row is placed (its own class names).
   injectStyles()
 
