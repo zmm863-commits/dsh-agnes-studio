@@ -486,6 +486,10 @@ check('agent media list tool shipped', hostSource.includes('agnes_list_media'))
 // 更新检查：只在宿主查、失败静默、不阻塞启动
 check('update check is scheduled off the hot path',
   hostSource.includes('unref') && hostSource.includes('dist-tags'))
+// 1.3.0：更新检查优先走宿主 pluginManager，npm dist-tag 只作兜底；徽标支持一键更新
+check('update check prefers pluginManager with npm fallback',
+  hostSource.includes('pluginManager') && hostSource.includes('listVersions') && hostSource.includes('updateBundle'))
+check('one-click update route ships', hostSource.includes('/agnes-studio/api/update-apply'))
 // 配置卡片双写：卡片 → 旧存储，且空值绝不删旧数据
 check('config card mirrors into legacy storage without clearing it',
   hostSource.includes('mirrorCardIntoLegacy'))
