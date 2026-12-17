@@ -18,6 +18,7 @@
  */
 import { createElement, useEffect, useRef, useState } from './react-shim.ts'
 import { injectStyles } from './styles.ts'
+import { copyTextToClipboard } from './file-actions'
 
 /** 契约：`GET /agnes-studio/api/media/index` 返回的 items 元素。 */
 export interface MediaLibraryItem {
@@ -218,16 +219,9 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
 
   /** 复制 rel：粘给 Agent / 写脚本时用得上，比截图可靠。 */
   const copyRel = (item: MediaLibraryItem): void => {
-    // clipboard 在非安全上下文里根本不存在：先问一句再报成功，别骗人
-    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
-      flash('复制失败（当前环境不支持剪贴板）')
-      return
-    }
-    try {
-      void navigator.clipboard.writeText(item.rel)
-        .then(() => { flash('已复制 rel 路径') })
-        .catch(() => { flash('复制失败（浏览器限制）') })
-    } catch { flash('复制失败（浏览器限制）') }
+    // 走统一 helper（内部判空剪贴板并捕获异常），失败不谎报成功
+    void copyTextToClipboard(item.rel)
+      .then((ok) => { flash(ok ? '已复制 rel 路径' : '复制失败（当前环境不支持剪贴板或浏览器限制）') })
   }
 
   /** 缩略图加载失败：藏掉这一项而不是显示破图。 */

@@ -12,9 +12,11 @@ import { injectStyles } from './styles.ts'
 import { generateImage, generateVideo, pollVideoStatus } from './studio.ts'
 import {
   createNode, createStarterDoc, loadCanvas, saveCanvas, clearCanvas, inputsOf, wouldCreateCycle,
+  serializeCanvas, parseCanvasEnvelope,
   KIND_META, NODE_SIZE,
   type CanvasDoc, type CanvasNode, type NodeKind,
 } from './canvas.ts'
+import { downloadViaFileActions } from './file-actions'
 
 const API_BASE = '/agnes-studio/api'
 
@@ -168,6 +170,8 @@ export function CanvasPanel(props: Props) {
   const [flashMsg, setFlashMsg] = useState('')
   // 不带类型参数：shim 的 useRef 是 any，`useRef<any>` 会多吃一条 TS2347
   const flashTimer = useRef(null)
+  /** 隐藏的导入文件选择框（点「导入」时触发 click）。 */
+  const importInputRef = useRef(null)
 
   const wrapRef = useRef<any>(null)
   const dragRef = useRef<any>(null)
@@ -483,6 +487,70 @@ export function CanvasPanel(props: Props) {
     setSelected('')
   }, [commit])
 
+  // ── 导出 / 导入整份画布文件 ──────────────────────────────────────────────
+  // 文件格式是带 type / version / source 的信封（见 canvas.ts 的 serializeCanvas /
+  // parseCanvasEnvelope）；导出不改变画布状态，导入则走 commit 压撤销快照。
+
+  /** 导出：当前文档 → 信封 JSON → Blob 临时 URL 交给官方下载（无服务时 anchor 兜底）。 */
+  const handleExport = useCallback((): void => {
+    try {
+      const envelope = serializeCanvas(docRef.current)
+      const blob = new Blob([JSON.stringify(envelope, null, 2)], { type: 'application/json' })
+      const url = URL.createObjectURL(blob)
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+      // 不在点击回调里 await：下载是否成功由官方服务/浏览器负责，失败也只
+      // 会回退，不该拖住 UI。临时 URL 留 60s 再回收，保证异步下载已完成读取。
+      void downloadViaFileActions(url, `泡泡猫画布-${stamp}.json`, 'application/json')
+      setTimeout(() => { try { URL.revokeObjectURL(url) } catch { /* ignore */ } }, 60_000)
+      flash('已导出画布文件')
+    } catch (e: any) {
+      flash(`导出失败：${e?.message || '未知错误'}`)
+    }
+  }, [flash])
+
+  /** 点「导入」= 触发隐藏 input 的 click（不用 <label for>，避免和按钮样式打架）。 */
+  const triggerImport = useCallback((): void => {
+    importInputRef.current?.click?.()
+  }, [])
+
+  /**
+   * 读文件 → 解析信封 → 成功则整份替换并压撤销快照，失败 flash 可读原因。
+   *
+   * 几条边界：
+   *  - 成功导入是一条真正的可撤销操作：导入前的画布压进 undoPast，Ctrl+Z 能回来；
+   *    撤销栈里的旧快照与导入的文档各自独立（doc 是新解析对象，无引用共享）；
+   *  - 导入后清掉选中节点 / 连线中状态 / 错误条：旧选中 id 在新文档里未必存在，
+   *    留着会让操作条指向不存在的节点；
+   *  - 同一份文件改完再选一次也要能触发 change → 读完立即把 input.value 清空；
+   *  - 导入成功立刻 saveCanvas，不等 400ms 自动保存防抖。
+   */
+  const handleImportFile = useCallback(async (e: any): Promise<void> => {
+    const input = e?.target
+    const file = input?.files?.[0]
+    if (input) input.value = ''
+    if (!file) return
+    try {
+      const text: string = typeof file.text === 'function'
+        ? await file.text()
+        : await new Response(file).text()
+      const parsed = parseCanvasEnvelope(text)
+      if (!parsed.ok) {
+        flash(parsed.error)
+        return
+      }
+      // key 带时间戳：连续两次导入不能被 700ms 合并窗口并成一步，否则撤销会
+      // 跳过中间那份画布（见 pushUndo 的合并规则）。
+      commit(() => parsed.doc, `import:${Date.now()}`)
+      saveCanvas(parsed.doc)
+      setSelected('')
+      setLinkFrom('')
+      setError('')
+      flash(parsed.legacy === true ? '已导入旧版画布文件（格式已自动兼容）' : '已导入画布')
+    } catch (err: any) {
+      flash(`读取画布文件失败：${err?.message || '无法读取文件'}`)
+    }
+  }, [commit, flash])
+
   // ── 选中节点 → 下一步（T4）──────────────────────────────────────────────
 
   /**
@@ -694,6 +762,20 @@ export function CanvasPanel(props: Props) {
           onClick: redo,
         }, '↷ 重做'),
         createElement('span', { className: 'agc-sep' }),
+        // 导出 / 导入整份画布（带类型与版本信封的 .json）
+        createElement('button', {
+          className: 'agnes-btn agnes-btn-secondary agnes-btn-sm',
+          title: '导出当前画布为 .json 文件（带类型与版本，可换机 / 备份）',
+          'data-agc-action': 'export',
+          onClick: handleExport,
+        }, '导出'),
+        createElement('button', {
+          className: 'agnes-btn agnes-btn-secondary agnes-btn-sm',
+          title: '从 .json 文件导入画布（导入前的画布可用 Ctrl+Z 找回）',
+          'data-agc-action': 'import',
+          onClick: triggerImport,
+        }, '导入'),
+        createElement('span', { className: 'agc-sep' }),
         createElement('button', { className: 'agnes-btn agnes-btn-ghost agnes-btn-sm', onClick: resetDoc }, '清空画布'),
       ),
       createElement('div', { className: 'agc-tips' },
@@ -783,5 +865,15 @@ export function CanvasPanel(props: Props) {
       createElement('img', { src: zoomUrl, alt: '放大查看' }),
       createElement('div', { className: 'agc-zoom-hint' }, '点击任意处关闭'),
     ) : null,
+
+    // ── 隐藏的导入文件选择框（由工具栏「导入」按钮触发）──
+    createElement('input', {
+      type: 'file',
+      accept: '.json,application/json',
+      ref: importInputRef,
+      style: { display: 'none' },
+      'data-agc-import-input': '',
+      onChange: handleImportFile,
+    }),
   )
 }

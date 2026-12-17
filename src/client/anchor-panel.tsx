@@ -14,6 +14,7 @@ import {
   type VisualMode, type AnchorStatusPayload, type AnchorSegment,
 } from './anchor.ts'
 import { iconSvg } from './icons.ts'
+import { downloadViaFileActions } from './file-actions'
 
 // 图标用 SVG（icons.ts），不用 emoji：无 emoji 字体的系统上会显示成方框
 const MODES: Array<{ id: VisualMode; icon: string; name: string; desc: string }> = [
@@ -324,9 +325,13 @@ export function AnchorPanel() {
             style: { width: '100%', borderRadius: '10px', background: '#000' },
           }),
           createElement('div', { style: { ...rowStyle, marginTop: '10px' } },
-            createElement('a', {
-              className: 'agnes-btn', href: status.final, download: `口播-${status.anchor_id}.mp4`,
+            createElement('button', {
+              className: 'agnes-btn',
+              title: '下载口播成片（走官方文件服务，无服务时回退浏览器下载）',
               style: { textDecoration: 'none' },
+              onClick: () => {
+                void downloadViaFileActions(status.final, `口播-${status.anchor_id}.mp4`)
+              },
             }, '下载成片'),
             createElement('span', { style: { fontSize: '12px', color: 'var(--ag-text-2, #2a3c5e)' } },
               `${status.segments} 段 · ${Number(status.total_duration || 0).toFixed(1)} 秒`),
