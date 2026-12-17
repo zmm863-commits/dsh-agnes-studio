@@ -10,6 +10,7 @@
 // 厂商端点表与「模型 id → 厂商」推导（纯函数，无 node 依赖，可安全进浏览器包）。
 // 种子范围按厂商区分，所以这里要复用同一套推导，避免两处各写一遍前缀规则。
 import { getVendorFromModel } from '../vendors.ts'
+import { t } from './i18n.ts'
 
 // ─── Model Options ──────────────────────────────────────────────────────────
 
@@ -219,7 +220,7 @@ export async function generateImage(req: ImageGenRequest, signal?: AbortSignal):
   if (data && data[0] && data[0].url) {
     return { url: data[0].url }
   }
-  throw new Error('图片生成失败：未返回 URL')
+  throw new Error(t('图片生成失败：未返回 URL'))
 }
 
 /** Generate video through Host proxy — supports multiple vendors and modes. */
@@ -314,7 +315,7 @@ export async function pollVideoStatus(videoId: string): Promise<{ status: string
     const err = resp.error as unknown
     const msg = typeof err === 'string'
       ? err
-      : String((err as { message?: unknown } | undefined)?.message || '视频生成失败')
+      : String((err as { message?: unknown } | undefined)?.message || t('视频生成失败'))
     return { status: 'failed', error: msg, progress }
   }
   return { status, progress }
@@ -891,9 +892,9 @@ export interface SeedRange {
  */
 export function seedRangeFor(model: string): SeedRange {
   if (getVendorFromModel(model) === 'agnes') {
-    return { min: -1, max: 999, note: 'Agnes 只接受 -1 ~ 999' }
+    return { min: -1, max: 999, note: t('Agnes 只接受 -1 ~ 999') }
   }
-  return { min: 1, max: 2147483646, note: '按 32 位整数下发；厂商若另有上限会直接报错' }
+  return { min: 1, max: 2147483646, note: t('按 32 位整数下发；厂商若另有上限会直接报错') }
 }
 
 /**

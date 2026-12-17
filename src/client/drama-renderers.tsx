@@ -8,6 +8,7 @@
  * 留在 drama-panel.tsx 的只有 DramaPanelProps 与主组件（状态、轮询、确认动作）。
  */
 import { createElement } from './react-shim.ts'
+import { t } from './i18n.ts'
 import {
   type DramaTask, type DramaShot, type VideoResult, type VideoVersion, type ReviewStatus,
   type ReworkReason, type DramaPreflightReport,
@@ -135,20 +136,20 @@ export const REVIEW_LABELS: Record<ReviewStatus, string> = {
 export function formatDuration(seconds: number): string {
   const s = Number(seconds) || 0
   if (s <= 0) return '—'
-  if (s < 60) return s.toFixed(1) + ' 秒'
+  if (s < 60) return t('{0} 秒', [s.toFixed(1)])
   const m = Math.floor(s / 60)
   const rest = Math.round(s - m * 60)
-  return `${m} 分 ${String(rest).padStart(2, '0')} 秒`
+  return t('{0} 分 {1} 秒', [m, String(rest).padStart(2, '0')])
 }
 
 /** 毫秒 → 「48 分钟」/「3 分 20 秒」/「—」 */
 export function formatElapsed(ms: number): string {
   const total = Math.round((Number(ms) || 0) / 1000)
   if (total <= 0) return '—'
-  if (total < 60) return `${total} 秒`
+  if (total < 60) return t('{0} 秒', [total])
   const m = Math.floor(total / 60)
   const rest = total - m * 60
-  return rest > 0 ? `${m} 分 ${rest} 秒` : `${m} 分钟`
+  return rest > 0 ? t('{0} 分 {1} 秒', [m, rest]) : t('{0} 分钟', [m])
 }
 
 /**
@@ -158,8 +159,8 @@ export function formatElapsed(ms: number): string {
  * 显示成 0 会让人以为生成不要钱。
  */
 export function formatCost(estCost: number, priced: boolean): string {
-  if (!priced) return '未设单价（不估算）'
-  return '估算 ¥' + (Number(estCost) || 0).toFixed(2)
+  if (!priced) return t('未设单价（不估算）')
+  return t('估算 ¥{0}', [(Number(estCost) || 0).toFixed(2)])
 }
 
 /** 审核徽标（颜色只走 class，深浅色主题在 31 层统一定义）。 */
@@ -167,7 +168,7 @@ function reviewBadge(status: ReviewStatus, reason?: ReworkReason) {
   return createElement(
     'span',
     { className: 'agdr-badge agdr-badge-' + status },
-    REVIEW_LABELS[status] + (status === 'rework' && reason ? `（${reason}）` : ''),
+    t(REVIEW_LABELS[status]) + (status === 'rework' && reason ? `（${t(reason)}）` : ''),
   )
 }
 
@@ -181,8 +182,8 @@ export function buildModelOptions(
   defaults: { value: string; label: string }[],
 ): { value: string; label: string }[] {
   const entries = Object.entries(record)
-  if (entries.length === 0) return defaults
-  return entries.map(([value, label]) => ({ value, label }))
+  if (entries.length === 0) return defaults.map((d) => ({ ...d, label: t(d.label) }))
+  return entries.map(([value, label]) => ({ value, label: t(label) }))
 }
 
 // ─── Sub-components ───────────────────────────────────────────────────────
@@ -207,7 +208,7 @@ export function renderProgressSteps(task: DramaTask) {
           { className: 'agnes-step-icon' },
           isDone ? '✓' : String(idx + 1),
         ),
-        createElement('span', null, step.label),
+        createElement('span', null, t(step.label)),
       )
     }),
   )
@@ -215,7 +216,8 @@ export function renderProgressSteps(task: DramaTask) {
 
 /** Status bar message area. */
 export function renderStatusMessage(task: DramaTask) {
-  const label = STATUS_LABELS[task.status] || task.status
+  const rawLabel = STATUS_LABELS[task.status] || task.status
+  const label = t(rawLabel)
   const isActive = !TERMINAL.has(task.status)
 
   return createElement(
@@ -236,7 +238,7 @@ export function renderStatusMessage(task: DramaTask) {
       },
     },
     createElement('span', null, label),
-    task.message && task.message !== label
+    task.message && task.message !== rawLabel
       ? createElement(
           'span',
           {
@@ -271,7 +273,7 @@ export function renderTextEditor(opts: {
   onRegenerate: (step: 'story' | 'script') => void
 }) {
   const { task, field, editContent, onEditChange, onConfirm, onRegenerate } = opts
-  const title = field === 'story' ? '故事梗概' : '剧本'
+  const title = field === 'story' ? t('故事梗概') : t('剧本')
   const content = editContent || (field === 'story' ? task.story : task.script) || ''
 
   return createElement(
@@ -294,7 +296,7 @@ export function renderTextEditor(opts: {
           className: 'agnes-btn agnes-btn-primary',
           onClick: () => onConfirm(field, editContent || content),
         },
-        '确认并继续',
+        t('确认并继续'),
       ),
       createElement(
         'button',
@@ -302,7 +304,7 @@ export function renderTextEditor(opts: {
           className: 'agnes-btn agnes-btn-secondary',
           onClick: () => onConfirm(field, editContent || content),
         },
-        '保存编辑',
+        t('保存编辑'),
       ),
       createElement(
         'button',
@@ -313,7 +315,7 @@ export function renderTextEditor(opts: {
             onRegenerate(field)
           },
         },
-        '重新生成',
+        t('重新生成'),
       ),
     ),
   )
@@ -357,11 +359,11 @@ export function renderAssets(task: DramaTask, opts?: AssetRenderOptions) {
     return createElement(
       'div',
       { className: 'agnes-section' },
-      createElement('div', { className: 'agnes-section-title' }, '素材'),
+      createElement('div', { className: 'agnes-section-title' }, t('素材')),
       createElement(
         'div',
         { style: { color: 'var(--ag-text-3, #6e80a3)', fontSize: '13px', padding: '12px 0' } },
-        '素材生成中…',
+        t('素材生成中…'),
       ),
     )
   }
@@ -379,7 +381,7 @@ export function renderAssets(task: DramaTask, opts?: AssetRenderOptions) {
       return createElement(
         'div',
         { key: cat, className: 'agnes-section' },
-        createElement('div', { className: 'agnes-section-title' }, label),
+        createElement('div', { className: 'agnes-section-title' }, t(label)),
         createElement(
           'div',
           {
@@ -437,7 +439,7 @@ export function renderAssets(task: DramaTask, opts?: AssetRenderOptions) {
                 { className: 'agnes-custom-model-name' },
                 asset.name,
                 asset.approved
-                  ? createElement('span', { className: 'agdr-badge agdr-badge-approved', style: { marginLeft: '6px' } }, '已通过')
+                  ? createElement('span', { className: 'agdr-badge agdr-badge-approved', style: { marginLeft: '6px' } }, t('已通过'))
                   : null,
               ),
               createElement(
@@ -450,12 +452,12 @@ export function renderAssets(task: DramaTask, opts?: AssetRenderOptions) {
                 'div',
                 { style: { marginTop: '4px' } },
                 asset.status === 'pending'
-                  ? createElement('span', { className: 'agnes-badge agnes-badge-generating' }, '待生成')
+                  ? createElement('span', { className: 'agnes-badge agnes-badge-generating' }, t('待生成'))
                   : asset.status === 'done'
-                    ? createElement('span', { className: 'agnes-badge agnes-badge-free' }, '完成')
+                    ? createElement('span', { className: 'agnes-badge agnes-badge-free' }, t('完成'))
                     : asset.status === 'error'
-                      ? createElement('span', { className: 'agnes-badge agnes-badge-error' }, '失败')
-                      : createElement('span', { className: 'agnes-badge agnes-badge-generating' }, '生成中'),
+                      ? createElement('span', { className: 'agnes-badge agnes-badge-error' }, t('失败'))
+                      : createElement('span', { className: 'agnes-badge agnes-badge-generating' }, t('生成中')),
               ),
               // 生成失败的原因要说出来：只有一个「失败」徽标时，用户不知道是
               // 提示词问题还是 Key 没配
@@ -471,10 +473,10 @@ export function renderAssets(task: DramaTask, opts?: AssetRenderOptions) {
                       {
                         className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
                         disabled: generating,
-                        title: '用这个素材的提示词生成/重生成一张图（会产生费用）',
+                        title: t('用这个素材的提示词生成/重生成一张图（会产生费用）'),
                         onClick: () => opts.onGenerateAsset(idx),
                       },
-                      generating ? '生成中…' : asset.status === 'done' ? '重生成' : '生成资产图',
+                      generating ? t('生成中…') : asset.status === 'done' ? t('重生成') : t('生成资产图'),
                     ),
                     createElement(
                       'button',
@@ -482,13 +484,13 @@ export function renderAssets(task: DramaTask, opts?: AssetRenderOptions) {
                         className: 'agnes-btn agnes-btn-sm ' + (asset.approved ? 'agnes-btn-ghost' : 'agnes-btn-primary'),
                         disabled: asset.status !== 'done',
                         title: asset.status !== 'done'
-                          ? '先生成出图片才能通过'
+                          ? t('先生成出图片才能通过')
                           : asset.approved
-                            ? '取消通过：不再作为参考图'
-                            : '通过：生成视频时把这张图作为参考图',
+                            ? t('取消通过：不再作为参考图')
+                            : t('通过：生成视频时把这张图作为参考图'),
                         onClick: () => opts.onApproveAsset(idx, !asset.approved),
                       },
-                      asset.approved ? '取消通过' : '✓ 通过',
+                      asset.approved ? t('取消通过') : t('✓ 通过'),
                     ),
                   )
                 : null,
@@ -569,21 +571,21 @@ export function renderReviewSummary(
     createElement(
       'div',
       { className: 'agdr-summary-line' },
-      createElement('span', { className: 'agdr-summary-strong' }, `已通过 ${counts.approved}/${counts.total}`),
-      createElement('span', null, ` · 需重做 ${counts.rework}`),
-      createElement('span', null, ` · 待审 ${counts.pending}`),
-      counts.skipped > 0 ? createElement('span', null, ` · 跳过 ${counts.skipped}`) : null,
+      createElement('span', { className: 'agdr-summary-strong' }, t('已通过 {0}/{1}', [counts.approved, counts.total])),
+      createElement('span', null, t(' · 需重做 {0}', [counts.rework])),
+      createElement('span', null, t(' · 待审 {0}', [counts.pending])),
+      counts.skipped > 0 ? createElement('span', null, t(' · 跳过 {0}', [counts.skipped])) : null,
     ),
     createElement(
       'div',
       { className: 'agdr-summary-line' },
-      createElement('span', null, `抽卡 ${ledger.attempts} 次`),
+      createElement('span', null, t('抽卡 {0} 次', [ledger.attempts])),
       createElement('span', null, ` · ${formatCost(ledger.est_cost, ledger.priced)}`),
-      createElement('span', null, ` · 累计 ${formatElapsed(ledger.elapsed_ms)}`),
+      createElement('span', null, t(' · 累计 {0}', [formatElapsed(ledger.elapsed_ms)])),
       createElement(
         'label',
-        { className: 'agdr-price-wrap', title: '视频单价（元/秒），只用于估算成本；填 0 表示不估算' },
-        createElement('span', null, '单价 ¥/秒'),
+        { className: 'agdr-price-wrap', title: t('视频单价（元/秒），只用于估算成本；填 0 表示不估算') },
+        createElement('span', null, t('单价 ¥/秒')),
         createElement('input', {
           className: 'agnes-input agdr-price',
           type: 'number',
@@ -608,7 +610,7 @@ function renderVersionBar(task: DramaTask, vr: VideoResult, opts: ShotRenderOpti
   return createElement(
     'div',
     { className: 'agdr-versions' },
-    createElement('span', { className: 'agdr-versions-label' }, '版本'),
+    createElement('span', { className: 'agdr-versions-label' }, t('版本')),
     ...versions.map((v: VideoVersion) => {
       const active = v.id === selectedId
       const approved = v.id === vr.approved_version_id
@@ -626,8 +628,8 @@ function renderVersionBar(task: DramaTask, vr: VideoResult, opts: ShotRenderOpti
           // 失败版本没有文件，点开只会得到 404；原因放在 tooltip 里
           disabled: failed,
           title: failed
-            ? (v.note || '这一版生成失败')
-            : `${v.model || '未知模型'} · ${formatDuration(v.duration)}${v.note ? ' · ' + v.note : ''}`,
+            ? (v.note || t('这一版生成失败'))
+            : `${v.model || t('未知模型')} · ${formatDuration(v.duration)}${v.note ? ' · ' + v.note : ''}`,
           onClick: () => opts.onPreview(vr.shot_index, v.id),
         },
         v.id + (approved ? ' ✓' : failed ? ' ✕' : ''),
@@ -650,11 +652,11 @@ export function renderShots(task: DramaTask, opts: ShotRenderOptions) {
     return createElement(
       'div',
       { className: 'agnes-section' },
-      createElement('div', { className: 'agnes-section-title' }, '分镜'),
+      createElement('div', { className: 'agnes-section-title' }, t('分镜')),
       createElement(
         'div',
         { style: { color: 'var(--ag-text-3, #6e80a3)', fontSize: '13px', padding: '12px 0' } },
-        '分镜生成中…',
+        t('分镜生成中…'),
       ),
     )
   }
@@ -665,7 +667,7 @@ export function renderShots(task: DramaTask, opts: ShotRenderOptions) {
     createElement(
       'div',
       { className: 'agnes-section-title' },
-      '分镜 (' + shots.length + ' 个镜头)',
+      t('分镜（{0} 个镜头）', [shots.length]),
     ),
     renderReviewSummary(task, opts),
     ...shots.map((shot, idx) => {
@@ -686,12 +688,12 @@ export function renderShots(task: DramaTask, opts: ShotRenderOptions) {
       )
       const carryDisabled = !prev || !prevApproved || busy || opts.extracting !== null
       const carryTitle = !prev
-        ? '这是第一镜，没有上一镜可承接'
+        ? t('这是第一镜，没有上一镜可承接')
         : !prevApproved
-          ? `上一镜（镜头 ${prev.shot_index}）还没有「已通过」的版本，不能承接它的末帧`
+          ? t('上一镜（镜头 {0}）还没有「已通过」的版本，不能承接它的末帧', [prev.shot_index])
           : busy
-            ? '这一镜正在生成，等它结束再接帧'
-            : `取镜头 ${prev.shot_index} 已通过版本的末帧，设为本镜首帧`
+            ? t('这一镜正在生成，等它结束再接帧')
+            : t('取镜头 {0} 已通过版本的末帧，设为本镜首帧', [prev.shot_index])
 
       // ── 连续性锁 ──
       const lockMiss = (task.lock_misses || []).find((m) => m.shot_index === shot.shot_index)
@@ -720,19 +722,19 @@ export function renderShots(task: DramaTask, opts: ShotRenderOptions) {
           createElement(
             'span',
             { className: 'agdr-shot-title' },
-            '镜头 ' + shot.shot_index,
+            t('镜头 {0}', [shot.shot_index]),
             shot.shot_id
               ? createElement('span', { className: 'agdr-shot-id' }, shot.shot_id)
               : null,
           ),
           reviewBadge(review, vr?.rework_reason),
           busy
-            ? createElement('span', { className: 'agnes-badge agnes-badge-generating' }, '生成中')
+            ? createElement('span', { className: 'agnes-badge agnes-badge-generating' }, t('生成中'))
             : vr?.status === 'completed'
-              ? createElement('span', { className: 'agnes-badge agnes-badge-free' }, '已生成')
+              ? createElement('span', { className: 'agnes-badge agnes-badge-free' }, t('已生成'))
               : vr?.status === 'failed'
-                ? createElement('span', { className: 'agnes-badge agnes-badge-error' }, '失败')
-                : createElement('span', { className: 'agnes-badge agnes-badge-generating' }, '未生成'),
+                ? createElement('span', { className: 'agnes-badge agnes-badge-error' }, t('失败'))
+                : createElement('span', { className: 'agnes-badge agnes-badge-generating' }, t('未生成')),
         ),
         // 版本条
         vr ? renderVersionBar(task, vr, opts, pv?.id) : null,
@@ -755,9 +757,9 @@ export function renderShots(task: DramaTask, opts: ShotRenderOptions) {
           ? createElement(
               'div',
               { className: 'agdr-shot-meta' },
-              `来源 ${shot.source_scene}` +
+              t('来源 {0}', [shot.source_scene]) +
                 (shot.duration_sec ? ` · ${shot.duration_sec}s` : '') +
-                (shot.start_state ? ` · 起点：${shot.start_state}` : ''),
+                (shot.start_state ? t(' · 起点：{0}', [shot.start_state]) : ''),
             )
           : null,
         shot.dialogue ? createElement('div', { className: 'agdr-shot-dialogue' }, shot.dialogue) : null,
@@ -767,7 +769,7 @@ export function renderShots(task: DramaTask, opts: ShotRenderOptions) {
           ? createElement(
               'div',
               { className: 'agdr-refs' },
-              createElement('span', { className: 'agdr-refs-label' }, '参考图'),
+              createElement('span', { className: 'agdr-refs-label' }, t('参考图')),
               ...refs.map((r) =>
                 createElement('span', { key: r, className: 'agdr-ref-chip' }, r),
               ),
@@ -783,13 +785,13 @@ export function renderShots(task: DramaTask, opts: ShotRenderOptions) {
                 'div',
                 null,
                 lockIds.length > 0
-                  ? lockIds.map((id) => `锁未命中：${id}`).join('；')
-                  : `锁未命中：${(lockMiss.faces || []).join('、')}`,
+                  ? lockIds.map((id) => t('锁未命中：{0}', [id])).join('；')
+                  : t('锁未命中：{0}', [(lockMiss.faces || []).join('、')]),
               ),
               createElement(
                 'div',
                 { className: 'agdr-lock-miss-hint' },
-                '这一镜已有的成片没带上《视觉设定.md》的锁面。仍要出新片请强制生成并写明原因。',
+                t('这一镜已有的成片没带上《视觉设定.md》的锁面。仍要出新片请强制生成并写明原因。'),
               ),
               createElement(
                 'div',
@@ -797,7 +799,7 @@ export function renderShots(task: DramaTask, opts: ShotRenderOptions) {
                 createElement('input', {
                   className: 'agnes-input agdr-force-reason',
                   value: opts.forceReasons[shot.shot_index] || '',
-                  placeholder: '强制生成原因（会记录在版本上）',
+                  placeholder: t('强制生成原因（会记录在版本上）'),
                   onChange: (e: Event) =>
                     opts.onForceReasonChange(shot.shot_index, (e.target as HTMLInputElement).value),
                 }),
@@ -806,11 +808,11 @@ export function renderShots(task: DramaTask, opts: ShotRenderOptions) {
                   {
                     className: 'agnes-btn agnes-btn-sm agnes-btn-danger',
                     disabled: busy || !(opts.forceReasons[shot.shot_index] || '').trim(),
-                    title: '跳过锁校验出新片；原因会写进版本记录',
+                    title: t('跳过锁校验出新片；原因会写进版本记录'),
                     onClick: () =>
                       opts.onForceGenerate(shot.shot_index, (opts.forceReasons[shot.shot_index] || '').trim()),
                   },
-                  '强制生成（记录原因）',
+                  t('强制生成（记录原因）'),
                 ),
               ),
             )
@@ -823,9 +825,9 @@ export function renderShots(task: DramaTask, opts: ShotRenderOptions) {
           createElement(
             'span',
             { className: 'agdr-frame-state' },
-            shot.first_frame ? `首帧 ✓ ${shot.first_frame}` : '首帧 —',
+            shot.first_frame ? t('首帧 ✓ {0}', [shot.first_frame]) : t('首帧 —'),
             ' · ',
-            shot.last_frame ? `尾帧 ✓ ${shot.last_frame}` : '尾帧 —',
+            shot.last_frame ? t('尾帧 ✓ {0}', [shot.last_frame]) : t('尾帧 —'),
           ),
           createElement(
             'button',
@@ -835,7 +837,7 @@ export function renderShots(task: DramaTask, opts: ShotRenderOptions) {
               title: carryTitle,
               onClick: () => prev && opts.onExtractFrame(shot.shot_index, 'last', prev.shot_index),
             },
-            '承接上一镜',
+            t('承接上一镜'),
           ),
           createElement(
             'button',
@@ -843,11 +845,11 @@ export function renderShots(task: DramaTask, opts: ShotRenderOptions) {
               className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
               disabled: busy || opts.extracting !== null || !previewUrl,
               title: previewUrl
-                ? '从本镜当前版本抽一帧存为尾帧（供下一镜承接）'
-                : '本镜还没有视频，抽不出尾帧',
+                ? t('从本镜当前版本抽一帧存为尾帧（供下一镜承接）')
+                : t('本镜还没有视频，抽不出尾帧'),
               onClick: () => opts.onExtractFrame(shot.shot_index, 'last'),
             },
-            '存本镜尾帧',
+            t('存本镜尾帧'),
           ),
         ),
 
@@ -866,25 +868,25 @@ export function renderShots(task: DramaTask, opts: ShotRenderOptions) {
               className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
               disabled: opts.voicing === shot.shot_index || !String(shot.dialogue || '').trim(),
               title: String(shot.dialogue || '').trim()
-                ? `给这一镜配音${shot.voice_id ? `（音色 ${shot.voice_id}）` : ''}`
-                : '本镜没有台词，无法配音',
+                ? (shot.voice_id ? t('给这一镜配音（音色 {0}）', [shot.voice_id]) : t('给这一镜配音'))
+                : t('本镜没有台词，无法配音'),
               onClick: () => opts.onVoiceShot(shot.shot_index),
             },
             opts.voicing === shot.shot_index
-              ? '配音中…'
+              ? t('配音中…')
               : shot.audio_file
-                ? `已配音${shot.voice_id ? ` · ${shot.voice_id}` : ''}`
-                : '配音',
+                ? (shot.voice_id ? t('已配音 · {0}', [shot.voice_id]) : t('已配音'))
+                : t('配音'),
           ),
           createElement(
             'label',
-            { className: 'agdr-seed-wrap', title: '留空 = 用任务的全局种子；全局也没设就是随机' },
-            createElement('span', null, '种子'),
+            { className: 'agdr-seed-wrap', title: t('留空 = 用任务的全局种子；全局也没设就是随机') },
+            createElement('span', null, t('种子')),
             createElement('input', {
               className: 'agnes-input agdr-seed',
               type: 'number',
               value: shot.seed === undefined || shot.seed === null ? '' : String(shot.seed),
-              placeholder: task.global_seed !== undefined ? String(task.global_seed) : '随机',
+              placeholder: task.global_seed !== undefined ? String(task.global_seed) : t('随机'),
               onChange: (e: Event) => {
                 const raw = (e.target as HTMLInputElement).value
                 const v = Number(raw)
@@ -900,11 +902,11 @@ export function renderShots(task: DramaTask, opts: ShotRenderOptions) {
               'div',
               { className: 'agdr-shot-ledger' },
               // 成本按「当前单价 × 计费秒数」现算：Host 侧 est_cost 可能按旧单价算过
-              `抽卡 ${vr.attempts || versions.length} 次 · ${formatCost(
+              t('抽卡 {0} 次', [vr.attempts || versions.length]) + ' · ' + formatCost(
                 (Number(vr.billed_seconds) || 0) * (opts.costPerSecond > 0 ? opts.costPerSecond : 0),
                 opts.costPerSecond > 0,
-              )} · 耗时 ${formatElapsed(vr.elapsed_ms)}` +
-                (pv?.req_mode && pv.req_mode !== 'text' ? ` · ${pv.req_mode === 'keyframe' ? '首尾帧模式' : '参考图模式'}` : ''),
+              ) + ' · ' + t('耗时 {0}', [formatElapsed(vr.elapsed_ms)]) +
+                (pv?.req_mode && pv.req_mode !== 'text' ? ' · ' + (pv.req_mode === 'keyframe' ? t('首尾帧模式') : t('参考图模式')) : ''),
             )
           : null,
         // 审核 + 重做
@@ -916,12 +918,12 @@ export function renderShots(task: DramaTask, opts: ShotRenderOptions) {
             {
               className: 'agnes-btn agnes-btn-sm agnes-btn-primary',
               disabled: !canApprove,
-              title: canApprove ? '把当前预览的这一版设为通过' : '还没有可用的视频版本',
+              title: canApprove ? t('把当前预览的这一版设为通过') : t('还没有可用的视频版本'),
               onClick: () => {
                 if (vr) opts.onReview(shot.shot_index, 'approve', undefined, pv?.id)
               },
             },
-            '✓ 通过',
+            t('✓ 通过'),
           ),
           createElement(
             'select',
@@ -929,25 +931,25 @@ export function renderShots(task: DramaTask, opts: ShotRenderOptions) {
               className: 'agnes-select agdr-reason',
               disabled: busy,
               value: review === 'rework' ? (vr?.rework_reason || '') : '',
-              title: '选择退回原因（选中即记录）',
+              title: t('选择退回原因（选中即记录）'),
               onChange: (e: Event) => {
                 const val = (e.target as HTMLSelectElement).value
                 if (!val) return
                 opts.onReview(shot.shot_index, 'rework', val as ReworkReason)
               },
             },
-            createElement('option', { value: '' }, '↺ 退回原因…'),
-            ...REWORK_REASONS.map((r) => createElement('option', { key: r, value: r }, r)),
+            createElement('option', { value: '' }, t('↺ 退回原因…')),
+            ...REWORK_REASONS.map((r) => createElement('option', { key: r, value: r }, t(r))),
           ),
           createElement(
             'button',
             {
               className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
               disabled: busy,
-              title: busy ? '这一镜正在生成，等它结束再重做' : '再生成一个新版本（会产生费用）',
+              title: busy ? t('这一镜正在生成，等它结束再重做') : t('再生成一个新版本（会产生费用）'),
               onClick: () => opts.onGenerate(shot.shot_index),
             },
-            busy ? '生成中…' : versions.length > 0 ? '重做' : '生成视频',
+            busy ? t('生成中…') : versions.length > 0 ? t('重做') : t('生成视频'),
           ),
           // 手滑点错「通过」时的退路，免得只能靠重做来重置
           review !== 'pending'
@@ -956,10 +958,10 @@ export function renderShots(task: DramaTask, opts: ShotRenderOptions) {
                 {
                   className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
                   disabled: busy,
-                  title: '撤销审核结论，回到待审',
+                  title: t('撤销审核结论，回到待审'),
                   onClick: () => opts.onReview(shot.shot_index, 'reset'),
                 },
-                '撤销审核',
+                t('撤销审核'),
               )
             : null,
         ),
@@ -985,12 +987,12 @@ export function renderPreflightReport(
 ) {
   const blocked = report.unapproved.length > 0 && !report.include_unreviewed
   const verdict = report.ok
-    ? '可以合成'
+    ? t('可以合成')
     : blocked
-      ? '被审核门禁拦住（先审核，或显式包含未审镜头）'
+      ? t('被审核门禁拦住（先审核，或显式包含未审镜头）')
       : report.included_shots.length === 0
-        ? '没有可拼接的镜头'
-        : '暂不可合成'
+        ? t('没有可拼接的镜头')
+        : t('暂不可合成')
 
   const row = (label: string, value: string, cls?: string) =>
     createElement(
@@ -1006,38 +1008,38 @@ export function renderPreflightReport(
     createElement(
       'div',
       { className: 'agdr-report-head' },
-      createElement('span', null, '合成前检查'),
+      createElement('span', null, t('合成前检查')),
       createElement('span', { className: 'agdr-report-verdict' }, verdict),
     ),
     row(
-      '镜头',
-      `${report.total_shots} 镜 · 已通过 ${report.approved.length} · 未通过 ${report.unapproved.length} · 缺失 ${report.missing.length}`,
+      t('镜头'),
+      t('{0} 镜 · 已通过 {1} · 未通过 {2} · 缺失 {3}', [report.total_shots, report.approved.length, report.unapproved.length, report.missing.length]),
     ),
     row(
-      '时长',
-      `${formatDuration(report.total_duration)} / 目标 ${formatDuration(report.target_duration)}` +
-        `（将拼接 ${report.included_shots.length} 镜）`,
+      t('时长'),
+      t('{0} / 目标 {1}', [formatDuration(report.total_duration), formatDuration(report.target_duration)]) +
+        t('（将拼接 {0} 镜）', [report.included_shots.length]),
     ),
     row(
-      '视频文件',
-      report.all_have_video ? '全部有视频文件' : `缺 ${report.missing.length} 镜的视频文件`,
+      t('视频文件'),
+      report.all_have_video ? t('全部有视频文件') : t('缺 {0} 镜的视频文件', [report.missing.length]),
       report.all_have_video ? 'agdr-report-value good' : 'agdr-report-value warn',
     ),
-    row('字幕', `字幕条数 ${report.subtitle_count}`),
+    row(t('字幕'), t('字幕条数 {0}', [report.subtitle_count])),
     report.approved.length > 0
-      ? row('已通过', report.approved.map((a) => `镜头 ${a.shot_index}`).join('、'))
+      ? row(t('已通过'), report.approved.map((a) => t('镜头 {0}', [a.shot_index])).join('、'))
       : null,
     report.unapproved.length > 0
       ? row(
-          '未通过',
-          report.unapproved.map((u) => `镜头 ${u.shot_index}（${u.note}）`).join('、'),
+          t('未通过'),
+          report.unapproved.map((u) => t('镜头 {0}（{1}）', [u.shot_index, u.note])).join('、'),
           'agdr-report-value warn',
         )
       : null,
     report.missing.length > 0
       ? row(
-          '缺失',
-          report.missing.map((m) => `镜头 ${m.shot_index}（${m.note}）`).join('、'),
+          t('缺失'),
+          report.missing.map((m) => t('镜头 {0}（{1}）', [m.shot_index, m.note])).join('、'),
           'agdr-report-value warn',
         )
       : null,
@@ -1045,11 +1047,11 @@ export function renderPreflightReport(
     // 合成完再发现就要整条重跑
     (report.lock_misses || []).length > 0
       ? row(
-          '连续性锁',
+          t('连续性锁'),
           (report.lock_misses || [])
             .map(
               (l) =>
-                `镜头 ${l.shot_index}（${l.lock_ids.length > 0 ? l.lock_ids.join('、') : l.faces.join('、')}）`,
+                t('镜头 {0}（{1}）', [l.shot_index, l.lock_ids.length > 0 ? l.lock_ids.join('、') : l.faces.join('、')]),
             )
             .join('、'),
           'agdr-report-value warn',
@@ -1059,7 +1061,7 @@ export function renderPreflightReport(
       'label',
       {
         className: 'agdr-toggle',
-        title: '默认关闭：成片只拼审核通过的镜头',
+        title: t('默认关闭：成片只拼审核通过的镜头'),
       },
       createElement('input', {
         type: 'checkbox',
@@ -1067,14 +1069,14 @@ export function renderPreflightReport(
         disabled: opts.merging,
         onChange: (e: Event) => opts.onToggleIncludeUnreviewed((e.target as HTMLInputElement).checked),
       }),
-      createElement('span', null, '包含未审镜头'),
+      createElement('span', null, t('包含未审镜头')),
       opts.includeUnreviewed
         ? createElement(
             'span',
             { className: 'agdr-risk' },
-            '⚠️ 已开启：未通过 / 需重做的镜头也会进成片，请自行承担风险',
+            t('⚠️ 已开启：未通过 / 需重做的镜头也会进成片，请自行承担风险'),
           )
-        : createElement('span', { className: 'agdr-hint' }, '（默认只拼接「已通过」的镜头）'),
+        : createElement('span', { className: 'agdr-hint' }, t('（默认只拼接「已通过」的镜头）')),
     ),
   )
 }
@@ -1109,11 +1111,11 @@ export function renderSpecTable(items: SpecItem[]) {
         },
         createElement('span', { className: 'agds-spec-name', style: { minWidth: '76px', fontWeight: 600 } }, it.name),
         createElement('span', { className: 'agds-spec-value' }, it.value),
-        createElement('span', { className: 'agds-spec-expected', style: { color: 'var(--ag-text-3, #6e80a3)' } }, `目标 ${it.expected}`),
+        createElement('span', { className: 'agds-spec-expected', style: { color: 'var(--ag-text-3, #6e80a3)' } }, t('目标 {0}', [it.expected])),
         createElement(
           'span',
           { className: 'agds-spec-badge', style: { marginLeft: 'auto', color, fontWeight: 600, whiteSpace: 'nowrap' } },
-          it.skipped ? '跳过' : it.ok ? '通过' : '不达标',
+          it.skipped ? t('跳过') : it.ok ? t('通过') : t('不达标'),
         ),
         it.skipped
           ? createElement(
@@ -1127,8 +1129,8 @@ export function renderSpecTable(items: SpecItem[]) {
     createElement(
       'div',
       { className: 'agds-spec-summary', style: { marginTop: '6px', fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)' } },
-      `${passed} 项通过 · ${bad} 项不达标 · ${skipped} 项跳过` +
-        (skipped > 0 ? '（跳过 = 本机缺检测能力或成片无音轨，不算不达标）' : ''),
+      t('{0} 项通过 · {1} 项不达标 · {2} 项跳过', [passed, bad, skipped]) +
+        (skipped > 0 ? t('（跳过 = 本机缺检测能力或成片无音轨，不算不达标）') : ''),
     ),
   );
 }
@@ -1138,12 +1140,12 @@ function renderNormalizeResult(r: NormalizeResult) {
   return createElement(
     'div',
     { className: 'agds-norm', style: { display: 'flex', flexDirection: 'column', gap: '3px', marginTop: '4px' } },
-    createElement('div', { className: 'agds-norm-ok', style: { color: '#2ecc71', fontWeight: 600, fontSize: '12px' } }, `✅ 已生成 ${r.file || 'final-normalized.mp4'}`),
+    createElement('div', { className: 'agds-norm-ok', style: { color: '#2ecc71', fontWeight: 600, fontSize: '12px' } }, t('✅ 已生成 {0}', [r.file || 'final-normalized.mp4'])),
     ...(r.applied || []).map((a, i) =>
       createElement('div', { key: `a${i}`, className: 'agds-norm-item', style: { fontSize: '11px', color: 'var(--ag-text-2, #2a3c5e)' } }, `· ${a}`),
     ),
     ...(r.skipped || []).map((s, i) =>
-      createElement('div', { key: `s${i}`, className: 'agds-norm-item skip', style: { fontSize: '11px', color: '#8a8a9e' } }, `· 跳过 ${s.item}：${s.reason}`),
+      createElement('div', { key: `s${i}`, className: 'agds-norm-item skip', style: { fontSize: '11px', color: '#8a8a9e' } }, t('· 跳过 {0}：{1}', [s.item, s.reason])),
     ),
     ...(r.warnings || []).map((w, i) =>
       createElement('div', { key: `w${i}`, className: 'agds-norm-item warn', style: { fontSize: '11px', color: '#e6a23c' } }, `⚠ ${w}`),
@@ -1152,10 +1154,10 @@ function renderNormalizeResult(r: NormalizeResult) {
       'div',
       { className: 'agds-links', style: { display: 'flex', gap: '12px', marginTop: '6px', flexWrap: 'wrap' } },
       r.url
-        ? downloadLink(r.url, r.file || 'final-normalized.mp4', '下载归一化成片')
+        ? downloadLink(r.url, r.file || 'final-normalized.mp4', t('下载归一化成片'))
         : null,
       r.report_url
-        ? downloadLink(r.report_url, 'spec-report.json', '下载 spec-report.json')
+        ? downloadLink(r.report_url, 'spec-report.json', t('下载 spec-report.json'))
         : null,
     ),
   );
@@ -1186,7 +1188,7 @@ export function renderSpecSection(opts: {
     createElement(
       'div',
       { className: 'agds-head', style: { display: 'flex', alignItems: 'center', gap: '8px', justifyContent: 'space-between' } },
-      createElement('span', { className: 'agds-title', style: { fontSize: '13px', fontWeight: 600 } }, '出厂预检 2.0（规格 / 响度 / 画质）'),
+      createElement('span', { className: 'agds-title', style: { fontSize: '13px', fontWeight: 600 } }, t('出厂预检 2.0（规格 / 响度 / 画质）')),
       createElement(
         'button',
         {
@@ -1194,16 +1196,16 @@ export function renderSpecSection(opts: {
           disabled: opts.busy || opts.normalizing,
           onClick: opts.onRun,
         },
-        opts.busy ? '检测中…（需解码整条片）' : opts.report ? '重新检测' : '开始检测',
+        opts.busy ? t('检测中…（需解码整条片）') : opts.report ? t('重新检测') : t('开始检测'),
       ),
     ),
-    opts.file ? createElement('div', { className: 'agds-meta', style: { fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)' } }, `检测对象：${opts.file}`) : null,
+    opts.file ? createElement('div', { className: 'agds-meta', style: { fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)' } }, t('检测对象：{0}', [opts.file])) : null,
     opts.report
       ? renderSpecTable(opts.report)
       : createElement(
           'div',
           { className: 'agdr-hint' },
-          '检测会解码整条成片（分辨率 / 帧率 / 色彩 / 码率 / 响度 / 黑场 / 冻结），几秒到几十秒，只读不改文件。',
+          t('检测会解码整条成片（分辨率 / 帧率 / 色彩 / 码率 / 响度 / 黑场 / 冻结），几秒到几十秒，只读不改文件。'),
         ),
     opts.note
       ? createElement('div', { className: 'agds-note', style: { fontSize: '11px', color: 'var(--ag-text-2, #2a3c5e)' } }, opts.note)
@@ -1216,19 +1218,19 @@ export function renderSpecSection(opts: {
         {
           className: 'agnes-btn ' + (opts.armed ? 'agnes-btn-danger' : 'agnes-btn-secondary'),
           disabled: opts.busy || opts.normalizing,
-          title: '把成片二次转码到 1080p / 30fps / bt709 limited / AAC 128k',
+          title: t('把成片二次转码到 1080p / 30fps / bt709 limited / AAC 128k'),
           onClick: opts.onNormalize,
         },
         opts.normalizing
-          ? '归一化中…（重新编码，约 1-3 分钟）'
+          ? t('归一化中…（重新编码，约 1-3 分钟）')
           : opts.armed
-            ? '⚠️ 再点一次：确认重新编码'
-            : '一键归一化（1080p/30fps/bt709）',
+            ? t('⚠️ 再点一次：确认重新编码')
+            : t('一键归一化（1080p/30fps/bt709）'),
       ),
       opts.armed && !opts.normalizing
-        ? createElement('button', { className: 'agnes-btn agnes-btn-ghost', onClick: opts.onCancel }, '取消')
+        ? createElement('button', { className: 'agnes-btn agnes-btn-ghost', onClick: opts.onCancel }, t('取消'))
         : null,
-      createElement('span', { className: 'agdr-hint' }, '二次转码 → final-normalized.mp4 + spec-report.json'),
+      createElement('span', { className: 'agdr-hint' }, t('二次转码 → final-normalized.mp4 + spec-report.json')),
     ),
     opts.result ? renderNormalizeResult(opts.result) : null,
   );
@@ -1238,7 +1240,8 @@ export function renderSpecSection(opts: {
 
 /** 平台 id → 中文名（未知 id 原样显示，不吞信息）。 */
 function platformName(id: string): string {
-  return PUBLISH_PLATFORM_OPTIONS.find((p) => p.id === id)?.name || id
+  const name = PUBLISH_PLATFORM_OPTIONS.find((p) => p.id === id)?.name
+  return name ? t(name) : id
 }
 
 /**
@@ -1263,7 +1266,7 @@ export function renderDeliverySection(opts: {
     createElement(
       'div',
       { className: 'agds-head', style: { display: 'flex', alignItems: 'center', gap: '8px', justifyContent: 'space-between' } },
-      createElement('span', { className: 'agds-title', style: { fontSize: '13px', fontWeight: 600 } }, '投稿包（封面 + 发布文案）'),
+      createElement('span', { className: 'agds-title', style: { fontSize: '13px', fontWeight: 600 } }, t('投稿包（封面 + 发布文案）')),
       createElement(
         'button',
         {
@@ -1271,17 +1274,17 @@ export function renderDeliverySection(opts: {
           disabled: opts.busy || selected.length === 0,
           onClick: opts.onGenerate,
           title: selected.length === 0
-            ? '至少选择一个投稿平台'
-            : '会调用图像模型生成 2 张封面、文本模型写文案（产生费用）',
+            ? t('至少选择一个投稿平台')
+            : t('会调用图像模型生成 2 张封面、文本模型写文案（产生费用）'),
         },
-        opts.busy ? '生成中…（约 1 分钟）' : '一键生成投稿包',
+        opts.busy ? t('生成中…（约 1 分钟）') : t('一键生成投稿包'),
       ),
     ),
     createElement(
       'div',
       { className: 'agdr-hint' },
-      '封面用 cover-engine 提示词链路生成 2 张（9:16 / 16:9），标题由 ffmpeg drawtext 后期叠字；' +
-        '文案走文本模型，模型不可用时自动降级为模板（分集名 + 剧本前 N 字），不阻塞。',
+      t('封面用 cover-engine 提示词链路生成 2 张（9:16 / 16:9），标题由 ffmpeg drawtext 后期叠字；') +
+        t('文案走文本模型，模型不可用时自动降级为模板（分集名 + 剧本前 N 字），不阻塞。'),
     ),
     // 1.3.0：平台多选 —— 默认全选，生成时把所选 id 数组交给宿主；不选不让点，
     // 避免「空数组=宿主按全部生成」和界面显示不一致。
@@ -1291,7 +1294,7 @@ export function renderDeliverySection(opts: {
       createElement(
         'span',
         { style: { color: 'var(--ag-text-3, #6e80a3)' } },
-        `投稿平台（已选 ${selected.length}/${PUBLISH_PLATFORM_OPTIONS.length}）：`,
+        t('投稿平台（已选 {0}/{1}）：', [selected.length, PUBLISH_PLATFORM_OPTIONS.length]),
       ),
       ...PUBLISH_PLATFORM_OPTIONS.map((p) =>
         createElement(
@@ -1302,11 +1305,11 @@ export function renderDeliverySection(opts: {
             checked: selected.includes(p.id),
             onChange: () => { opts.onTogglePlatform(p.id) },
           }),
-          p.name,
+          t(p.name),
         ),
       ),
       selected.length === 0
-        ? createElement('span', { style: { color: '#ff6b6b' } }, '至少选一个平台')
+        ? createElement('span', { style: { color: '#ff6b6b' } }, t('至少选一个平台'))
         : null,
     ),
     ...(d?.warnings || []).map((w, i) =>
@@ -1334,12 +1337,12 @@ export function renderDeliverySection(opts: {
                 'div',
                 { className: 'agds-cover-meta', style: { display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)' } },
                 createElement('span', null, c.name),
-                downloadLink(c.url, c.name, '下载'),
+                downloadLink(c.url, c.name, t('下载')),
               ),
               createElement(
                 'div',
                 { className: c.title_drawn ? 'agds-cover-flag' : 'agds-cover-flag warn', style: { fontSize: '11px', color: c.title_drawn ? '#2ecc71' : '#e6a23c' } },
-                c.title_drawn ? '标题已叠字' : '标题未叠字（原因见上方 ⚠）',
+                c.title_drawn ? t('标题已叠字') : t('标题未叠字（原因见上方 ⚠）'),
               ),
             ),
           ),
@@ -1355,21 +1358,21 @@ export function renderDeliverySection(opts: {
             createElement(
               'span',
               null,
-              `发布文案（${d.copy.source === 'model' ? '文本模型' : '模板降级'}）`,
+              t('发布文案（{0}）', [d.copy.source === 'model' ? t('文本模型') : t('模板降级')]),
             ),
             createElement(
               'span',
               { style: { display: 'inline-flex', gap: '10px', flexWrap: 'wrap' } },
-              downloadLink(d.copy.url, d.copy.file, '下载 publish-copy.txt'),
+              downloadLink(d.copy.url, d.copy.file, t('下载 publish-copy.txt')),
               d.copy_json?.url
-                ? downloadLink(d.copy_json.url, d.copy_json.file || 'publish-copy.json', '下载 publish-copy.json')
+                ? downloadLink(d.copy_json.url, d.copy_json.file || 'publish-copy.json', t('下载 publish-copy.json'))
                 : null,
             ),
           ),
           createElement(
             'div',
             { className: 'agds-copy-label', style: { marginTop: '8px', fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)' } },
-            '标题候选',
+            t('标题候选'),
           ),
           createElement(
             'ol',
@@ -1379,22 +1382,22 @@ export function renderDeliverySection(opts: {
           createElement(
             'div',
             { className: 'agds-copy-label', style: { marginTop: '8px', fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)' } },
-            '简介',
+            t('简介'),
           ),
           createElement(
             'div',
             { className: 'agds-copy-summary', style: { marginTop: '2px', fontSize: '12px', lineHeight: '1.6', whiteSpace: 'pre-wrap' } },
-            d.copy.summary || '（空）',
+            d.copy.summary || t('（空）'),
           ),
           createElement(
             'div',
             { className: 'agds-copy-label', style: { marginTop: '8px', fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)' } },
-            '话题标签',
+            t('话题标签'),
           ),
           createElement(
             'div',
             { className: 'agds-copy-tags', style: { marginTop: '2px', fontSize: '12px', color: '#2f6fed', lineHeight: '1.6' } },
-            d.copy.hashtags.join(' ') || '（空）',
+            d.copy.hashtags.join(' ') || t('（空）'),
           ),
         )
       : null,
@@ -1414,7 +1417,7 @@ export function renderDeliverySection(opts: {
             'div',
             { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', fontSize: '12px', fontWeight: 600, flexWrap: 'wrap' } },
             createElement('span', null,
-              `分平台文案（${d.platforms.length} 个平台：${d.platforms.map((p) => platformName(p.platform)).join('、')}）`),
+              t('分平台文案（{0} 个平台：{1}）', [d.platforms.length, d.platforms.map((p) => platformName(p.platform)).join('、')])),
           ),
           ...d.platforms.map((pc) =>
             createElement(
@@ -1424,7 +1427,7 @@ export function renderDeliverySection(opts: {
                 style: { marginTop: '8px', paddingTop: '6px', borderTop: '1px dashed var(--ag-line, rgba(32,74,150,0.15))' },
               },
               createElement('div', { style: { fontSize: '12px', fontWeight: 600 } },
-                `${platformName(pc.platform)} · ${pc.title || '（无标题）'}`),
+                t('{0} · {1}', [platformName(pc.platform), pc.title || t('（无标题）')])),
               pc.description
                 ? createElement('div', { style: { fontSize: '12px', lineHeight: '1.6', whiteSpace: 'pre-wrap' } }, pc.description)
                 : null,
@@ -1439,7 +1442,7 @@ export function renderDeliverySection(opts: {
         )
       : null,
     d && (d.covers || []).length === 0 && !d.copy && d.ok === false
-      ? createElement('div', { className: 'agds-warn' }, d.error || '投稿包生成失败')
+      ? createElement('div', { className: 'agds-warn' }, d.error || t('投稿包生成失败'))
       : null,
   );
 }
@@ -1474,10 +1477,10 @@ export function renderPostSection(opts: {
   const probe = opts.superresProbe;
   const probeReady = probe !== null && probe.available === true;
   const probeText = probe === null
-    ? '正在探测本机超分组件…'
+    ? t('正在探测本机超分组件…')
     : probeReady
-      ? `✅ 超分组件可用：${probe.binary || probe.variant || 'realesrgan-ncnn-vulkan'}（可选组件，仅支持单张图片）`
-      : `⚪ 超分不可用（可选组件）：${probe.reason || probe.error || '未检测到 realesrgan-ncnn-vulkan 或本机无 GPU'}`;
+      ? t('✅ 超分组件可用：{0}（可选组件，仅支持单张图片）', [probe.binary || probe.variant || 'realesrgan-ncnn-vulkan'])
+      : t('⚪ 超分不可用（可选组件）：{0}', [probe.reason || probe.error || t('未检测到 realesrgan-ncnn-vulkan 或本机无 GPU')]);
 
   return createElement(
     'div',
@@ -1485,13 +1488,13 @@ export function renderPostSection(opts: {
     createElement(
       'div',
       { className: 'agds-head', style: { display: 'flex', alignItems: 'center', gap: '8px', justifyContent: 'space-between' } },
-      createElement('span', { className: 'agds-title', style: { fontSize: '13px', fontWeight: 600 } }, '成片增强（一版多裁 / 插帧 60fps / 超分可选）'),
+      createElement('span', { className: 'agds-title', style: { fontSize: '13px', fontWeight: 600 } }, t('成片增强（一版多裁 / 插帧 60fps / 超分可选）')),
     ),
     createElement(
       'div',
       { className: 'agdr-hint' },
-      '一版多裁按 8 个平台规格输出 crop-<平台>.mp4 到成片同目录 crops/；插帧输出 final-60fps.mp4；' +
-        '超分是本机可选组件（不下载不安装），仅支持单张图片。',
+      t('一版多裁按 8 个平台规格输出 crop-<平台>.mp4 到成片同目录 crops/；插帧输出 final-60fps.mp4；') +
+        t('超分是本机可选组件（不下载不安装），仅支持单张图片。'),
     ),
     createElement(
       'div',
@@ -1501,20 +1504,20 @@ export function renderPostSection(opts: {
         {
           className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
           disabled: !url || opts.cropBusy,
-          title: url ? '把成片按抖音/快手/视频号/小红书/B站/YouTube/Shorts/方形 8 个规格裁剪或补边' : '先合成成片，再做一版多裁',
+          title: url ? t('把成片按抖音/快手/视频号/小红书/B站/YouTube/Shorts/方形 8 个规格裁剪或补边') : t('先合成成片，再做一版多裁'),
           onClick: opts.onCrop,
         },
-        opts.cropBusy ? '裁切中…（多平台转码）' : '一版多裁（8 平台）',
+        opts.cropBusy ? t('裁切中…（多平台转码）') : t('一版多裁（8 平台）'),
       ),
       createElement(
         'button',
         {
           className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
           disabled: !url || opts.interpolating,
-          title: url ? '光流插帧到 60fps（minterpolate，计算较慢）' : '先合成成片，再插帧 60fps',
+          title: url ? t('光流插帧到 60fps（minterpolate，计算较慢）') : t('先合成成片，再插帧 60fps'),
           onClick: opts.onInterpolate,
         },
-        opts.interpolating ? '插帧中…（光流计算，较慢）' : '插帧 60fps',
+        opts.interpolating ? t('插帧中…（光流计算，较慢）') : t('插帧 60fps'),
       ),
       createElement(
         'button',
@@ -1522,11 +1525,11 @@ export function renderPostSection(opts: {
           className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
           disabled: !url || opts.superresBusy || !probeReady,
           title: probeReady
-            ? (url ? '对图片成片超分放大 2 倍（当前成片是视频时会提示不支持）' : '先合成成片')
-            : (probe?.reason || probe?.error || '超分可选组件不可用'),
+            ? (url ? t('对图片成片超分放大 2 倍（当前成片是视频时会提示不支持）') : t('先合成成片'))
+            : (probe?.reason || probe?.error || t('超分可选组件不可用')),
           onClick: opts.onSuperresolve,
         },
-        opts.superresBusy ? '超分中…' : '超分 ×2（可选）',
+        opts.superresBusy ? t('超分中…') : t('超分 ×2（可选）'),
       ),
     ),
     createElement(
@@ -1548,15 +1551,15 @@ export function renderPostSection(opts: {
             'div',
             { style: { color: opts.cropResult.ok ? '#2ecc71' : '#ff6b6b', fontWeight: 600 } },
             opts.cropResult.ok
-              ? `一版多裁：${cropOutputs.filter((o) => o.ok).length} 个平台输出成功（${opts.cropResult.report?.outDir || 'crops/'}）`
-              : `一版多裁失败：${opts.cropResult.error || '未知原因'}`,
+              ? t('一版多裁：{0} 个平台输出成功（{1}）', [cropOutputs.filter((o) => o.ok).length, opts.cropResult.report?.outDir || 'crops/'])
+              : t('一版多裁失败：{0}', [opts.cropResult.error || t('未知原因')]),
           ),
           ...cropOutputs.map((o) =>
             createElement(
               'div',
               { key: `crop-${o.id}`, style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' } },
               createElement('span', null, `${o.ok ? '✅' : '❌'} ${o.name || o.id}${o.ok ? `（${o.width}×${o.height}${o.mode ? ` · ${o.mode}` : ''}）` : ''}`),
-              o.ok && o.url ? downloadLink(o.url, o.file || `crop-${o.id}.mp4`, `下载 ${o.file || `crop-${o.id}.mp4`}`) : null,
+              o.ok && o.url ? downloadLink(o.url, o.file || `crop-${o.id}.mp4`, t('下载 {0}', [o.file || `crop-${o.id}.mp4`])) : null,
               !o.ok && o.error
                 ? createElement('span', { style: { color: '#ff6b6b' } }, o.error)
                 : null,
@@ -1576,16 +1579,16 @@ export function renderPostSection(opts: {
                 'div',
                 { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' } },
                 createElement('span', { style: { color: '#2ecc71', fontWeight: 600 } },
-                  `✅ 插帧完成 → ${opts.interpolateResult.file || 'final-60fps.mp4'}` +
+                  t('✅ 插帧完成 → {0}', [opts.interpolateResult.file || 'final-60fps.mp4']) +
                     (typeof opts.interpolateResult.outputFps === 'number'
-                      ? `（输出帧率 ${opts.interpolateResult.outputFps} fps）`
-                      : '（输出帧率未探测到）')),
+                      ? t('（输出帧率 {0} fps）', [opts.interpolateResult.outputFps])
+                      : t('（输出帧率未探测到）'))),
                 opts.interpolateResult.url
-                  ? downloadLink(opts.interpolateResult.url, opts.interpolateResult.file || 'final-60fps.mp4', '下载插帧成片')
+                  ? downloadLink(opts.interpolateResult.url, opts.interpolateResult.file || 'final-60fps.mp4', t('下载插帧成片'))
                   : null,
               )
             : createElement('div', { style: { color: '#ff6b6b' } },
-                `插帧失败：${opts.interpolateResult.error || '未知原因'}`),
+                t('插帧失败：{0}', [opts.interpolateResult.error || t('未知原因')])),
         )
       : null,
     opts.superresResult
@@ -1596,13 +1599,13 @@ export function renderPostSection(opts: {
             ? createElement(
                 'div',
                 { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' } },
-                createElement('span', { style: { color: '#2ecc71', fontWeight: 600 } }, `✅ 超分完成 → ${opts.superresResult.file || '超分图片'}`),
+                createElement('span', { style: { color: '#2ecc71', fontWeight: 600 } }, t('✅ 超分完成 → {0}', [opts.superresResult.file || t('超分图片')])),
                 opts.superresResult.url
-                  ? downloadLink(opts.superresResult.url, opts.superresResult.file || 'superres.png', '下载超分图片')
+                  ? downloadLink(opts.superresResult.url, opts.superresResult.file || 'superres.png', t('下载超分图片'))
                   : null,
               )
             : createElement('div', { style: { color: '#ff6b6b' } },
-                `${opts.superresResult.unavailable ? '超分组件不可用' : '超分失败'}：${opts.superresResult.error || '未知原因'}`),
+                t('{0}：{1}', [opts.superresResult.unavailable ? t('超分组件不可用') : t('超分失败'), opts.superresResult.error || t('未知原因')])),
         )
       : null,
   );
@@ -1688,24 +1691,24 @@ export function renderFinalCut(
             'div',
             { className: 'agdp-next-title' },
             notStarted
-              ? '下一步：生成镜头视频'
+              ? t('下一步：生成镜头视频')
               : generating
-                ? '镜头生成中…'
+                ? t('镜头生成中…')
                 : pending > 0
-                  ? `还有 ${pending} 镜没生成`
+                  ? t('还有 {0} 镜没生成', [pending])
                   : failed > 0
-                    ? `有 ${failed} 镜生成失败`
+                    ? t('有 {0} 镜生成失败', [failed])
                     : counts.rework > 0
-                      ? `有 ${counts.rework} 镜需要重做`
-                      : '镜头已就绪，可以合成成片',
+                      ? t('有 {0} 镜需要重做', [counts.rework])
+                      : t('镜头已就绪，可以合成成片'),
           ),
           createElement(
             'div',
             { className: 'agdp-next-sub' },
-            `镜头进度：${done}/${results.length} 已生成` +
-              ` · 已通过 ${counts.approved}/${counts.total}` +
-              (failed > 0 ? ` · ${failed} 个失败` : '') +
-              (generating ? ' · 生成中…' : ''),
+            t('镜头进度：{0}/{1} 已生成', [done, results.length]) +
+              t(' · 已通过 {0}/{1}', [counts.approved, counts.total]) +
+              (failed > 0 ? t(' · {0} 个失败', [failed]) : '') +
+              (generating ? t(' · 生成中…') : ''),
           ),
         ),
       ),
@@ -1714,7 +1717,7 @@ export function renderFinalCut(
         ? createElement(
             'div',
             { className: 'agdp-warn' },
-            '未检测到 ffmpeg，无法合成成片。' + (opts.ffmpegHint || '请先安装 ffmpeg。'),
+            t('未检测到 ffmpeg，无法合成成片。') + (opts.ffmpegHint || t('请先安装 ffmpeg。')),
           )
         : null,
 
@@ -1727,30 +1730,30 @@ export function renderFinalCut(
           {
             className: 'agnes-btn agnes-btn-primary',
             disabled: generating || pending === 0,
-            title: '只生成从来没生成过的镜头',
+            title: t('只生成从来没生成过的镜头'),
             onClick: opts.onGenerateMissing,
           },
-          generating ? '正在生成镜头…' : `生成未生成${pending > 0 ? ` (${pending})` : ''}`,
+          generating ? t('正在生成镜头…') : t('生成未生成{0}', [pending > 0 ? ` (${pending})` : '']),
         ),
         createElement(
           'button',
           {
             className: 'agnes-btn agnes-btn-secondary',
             disabled: generating || failed === 0,
-            title: '只重跑生成失败的镜头',
+            title: t('只重跑生成失败的镜头'),
             onClick: opts.onGenerateFailed,
           },
-          `重跑失败${failed > 0 ? ` (${failed})` : ''}`,
+          t('重跑失败{0}', [failed > 0 ? ` (${failed})` : '']),
         ),
         createElement(
           'button',
           {
             className: 'agnes-btn agnes-btn-secondary',
             disabled: generating || counts.rework === 0,
-            title: '只重跑被退回的镜头',
+            title: t('只重跑被退回的镜头'),
             onClick: opts.onGenerateRework,
           },
-          `重跑需重做${counts.rework > 0 ? ` (${counts.rework})` : ''}`,
+          t('重跑需重做{0}', [counts.rework > 0 ? ` (${counts.rework})` : '']),
         ),
       ),
       createElement(
@@ -1761,10 +1764,10 @@ export function renderFinalCut(
           {
             className: 'agnes-btn agnes-btn-secondary',
             disabled: !canMerge,
-            title: canMerge ? '只拼接「已通过」的镜头' : '先看下方合成前检查报告',
+            title: canMerge ? t('只拼接「已通过」的镜头') : t('先看下方合成前检查报告'),
             onClick: () => opts.onMerge(false),
           },
-          opts.merging ? '合成中…' : '合成成片',
+          opts.merging ? t('合成中…') : t('合成成片'),
         ),
         createElement(
           'button',
@@ -1773,7 +1776,7 @@ export function renderFinalCut(
             disabled: !canMerge,
             onClick: () => opts.onMerge(true),
           },
-          opts.merging ? '合成中…' : '合成并烧字幕',
+          opts.merging ? t('合成中…') : t('合成并烧字幕'),
         ),
       ),
     ),
@@ -1821,19 +1824,19 @@ export function renderFinalCut(
               {
                 className: 'agnes-btn agnes-btn-sm',
                 style: { textDecoration: 'none' },
-                title: '下载短剧成片（走官方文件服务，无服务时回退浏览器下载）',
+                title: t('下载短剧成片（走官方文件服务，无服务时回退浏览器下载）'),
                 onClick: () => {
                   // 闭包里 TS 不再保留 opts.finalCut 的非空收窄，再判一次空
                   const finalUrl = opts.finalCut?.url
                   if (finalUrl) void downloadViaFileActions(finalUrl, `短剧成片-${task.drama_id}.mp4`)
                 },
               },
-              '下载成片',
+              t('下载成片'),
             ),
             createElement(
               'span',
               { style: { fontSize: '11px', color: 'var(--ag-text-3, #8a8a9e)' } },
-              `${opts.finalCut.shots} 镜 · ${Number(opts.finalCut.duration || 0).toFixed(1)} 秒`,
+              t('{0} 镜 · {1} 秒', [opts.finalCut.shots, Number(opts.finalCut.duration || 0).toFixed(1)]),
             ),
           ),
         )
@@ -1888,7 +1891,7 @@ export function renderCompletedView(task: DramaTask) {
       createElement(
         'div',
         { style: { fontSize: '16px', fontWeight: 600, marginBottom: '4px' } },
-        '短剧制作完成！',
+        t('短剧制作完成！'),
       ),
       createElement(
         'div',
@@ -1898,7 +1901,7 @@ export function renderCompletedView(task: DramaTask) {
             color: 'var(--ag-text-3, #6e80a3)',
           },
         },
-        shots.length + ' 个镜头 · ' + completedVideos.length + ' 个视频',
+        t('{0} 个镜头 · {1} 个视频', [shots.length, completedVideos.length]),
       ),
     ),
     // Show all completed videos
@@ -1906,7 +1909,7 @@ export function renderCompletedView(task: DramaTask) {
       ? createElement(
           'div',
           { className: 'agnes-section', style: { marginTop: '12px' } },
-          createElement('div', { className: 'agnes-section-title' }, '视频预览'),
+          createElement('div', { className: 'agnes-section-title' }, t('视频预览')),
           ...completedVideos.map((vr) =>
             vr.video_url
               ? createElement(
@@ -1922,7 +1925,7 @@ export function renderCompletedView(task: DramaTask) {
                         color: 'var(--ag-text-2, #2a3c5e)',
                       },
                     },
-                    '镜头 ' + vr.shot_index,
+                    t('镜头 {0}', [vr.shot_index]),
                   ),
                   createElement('video', {
                     src: vr.video_url,
