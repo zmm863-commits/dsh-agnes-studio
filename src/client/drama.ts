@@ -1,6 +1,7 @@
 // ─── 短剧流水线客户端 API 模块 ─────────────────────────────────────────────
 // 与 Host 端短剧 API 通信、管理任务状态、提供类型定义
 // ─────────────────────────────────────────────────────────────────────────────
+import { t } from './i18n.ts'
 
 // ─── 类型定义 ──────────────────────────────────────────────────────────────
 
@@ -270,7 +271,7 @@ export async function importScript(req: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(req),
   });
-  if (!resp.ok) throw new Error('导入剧本失败');
+  if (!resp.ok) throw new Error(t('导入剧本失败'));
   const data = await resp.json();
   if (data.error) throw new Error(data.error);
   return data;
@@ -285,7 +286,7 @@ export async function createDrama(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(req),
   });
-  if (!resp.ok) throw new Error('创建短剧失败');
+  if (!resp.ok) throw new Error(t('创建短剧失败'));
   const data = await resp.json();
   if (data.error) throw new Error(data.error);
   return data;
@@ -294,7 +295,7 @@ export async function createDrama(
 /** 查询短剧状态 */
 export async function getDramaStatus(dramaId: string): Promise<DramaTask> {
   const resp = await fetch(`${API_BASE}/drama/status/${dramaId}`);
-  if (!resp.ok) throw new Error('查询短剧状态失败');
+  if (!resp.ok) throw new Error(t('查询短剧状态失败'));
   const data = await resp.json();
   if (data.error) throw new Error(data.error);
   // 离线/旧宿主返回的数据也可能是老结构，渲染前统一补齐
@@ -357,7 +358,7 @@ export async function generateAllShotVideos(
     }),
   })
   const data = await resp.json().catch(() => ({}))
-  if (!resp.ok || data?.error) throw new Error(data?.error || `启动失败（HTTP ${resp.status}）`)
+  if (!resp.ok || data?.error) throw new Error(data?.error || t('启动失败（HTTP {0}）', [resp.status]))
   return data
 }
 
@@ -380,7 +381,7 @@ export async function reviewShot(
     body: JSON.stringify(payload),
   })
   const data = await resp.json().catch(() => ({}))
-  if (!resp.ok || data?.error) throw new Error(data?.error || `审核失败（HTTP ${resp.status}）`)
+  if (!resp.ok || data?.error) throw new Error(data?.error || t('审核失败（HTTP {0}）', [resp.status]))
   return data
 }
 
@@ -438,7 +439,7 @@ export async function mergeDrama(
     return {
       ok: false,
       blocked: Boolean(data?.report),
-      error: data?.error || `合成失败（HTTP ${resp.status}）`,
+      error: data?.error || t('合成失败（HTTP {0}）', [resp.status]),
       report: data?.report,
     }
   }
@@ -508,11 +509,11 @@ export async function requestSpecCheck(
     });
     const data = (await resp.json().catch(() => ({}))) as SpecCheckResult;
     if (!resp.ok || data.error) {
-      return { ok: false, error: data.error || `出厂预检失败（HTTP ${resp.status}）` };
+      return { ok: false, error: data.error || t('出厂预检失败（HTTP {0}）', [resp.status]) };
     }
     return data;
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : '出厂预检失败' };
+    return { ok: false, error: e instanceof Error ? e.message : t('出厂预检失败') };
   }
 }
 
@@ -553,11 +554,11 @@ export async function normalizeDramaCut(
     });
     const data = (await resp.json().catch(() => ({}))) as NormalizeResult;
     if (!resp.ok || data.error) {
-      return { ...data, ok: false, error: data.error || `归一化失败（HTTP ${resp.status}）` };
+      return { ...data, ok: false, error: data.error || t('归一化失败（HTTP {0}）', [resp.status]) };
     }
     return data;
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : '归一化失败' };
+    return { ok: false, error: e instanceof Error ? e.message : t('归一化失败') };
   }
 }
 
@@ -653,11 +654,11 @@ export async function generateDelivery(
     });
     const data = (await resp.json().catch(() => ({}))) as DeliveryResult;
     if (!resp.ok || data.error) {
-      return { ...data, ok: false, error: data.error || `投稿包生成失败（HTTP ${resp.status}）` };
+      return { ...data, ok: false, error: data.error || t('投稿包生成失败（HTTP {0}）', [resp.status]) };
     }
     return data;
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : '投稿包生成失败' };
+    return { ok: false, error: e instanceof Error ? e.message : t('投稿包生成失败') };
   }
 }
 
@@ -712,11 +713,11 @@ export async function cropDramaCut(
     });
     const data = (await resp.json().catch(() => ({}))) as CropApiResult;
     if (!resp.ok || data.ok !== true) {
-      return { ...data, ok: false, error: data.error || `一版多裁失败（HTTP ${resp.status}）` };
+      return { ...data, ok: false, error: data.error || t('一版多裁失败（HTTP {0}）', [resp.status]) };
     }
     return data;
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : '一版多裁失败' };
+    return { ok: false, error: e instanceof Error ? e.message : t('一版多裁失败') };
   }
 }
 
@@ -739,11 +740,11 @@ export async function interpolateDramaCut(ref: string, fps?: number): Promise<In
     });
     const data = (await resp.json().catch(() => ({}))) as InterpolateResult;
     if (!resp.ok || data.ok !== true) {
-      return { ...data, ok: false, error: data.error || `插帧失败（HTTP ${resp.status}）` };
+      return { ...data, ok: false, error: data.error || t('插帧失败（HTTP {0}）', [resp.status]) };
     }
     return data;
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : '插帧失败' };
+    return { ok: false, error: e instanceof Error ? e.message : t('插帧失败') };
   }
 }
 
@@ -763,14 +764,14 @@ export async function probeSuperRes(): Promise<SuperResProbeResult> {
     const resp = await fetch('/agnes-studio/api/post/superres-probe');
     const data = (await resp.json().catch(() => ({}))) as SuperResProbeResult;
     if (!resp.ok) {
-      return { available: false, error: data.error || `超分组件探测失败（HTTP ${resp.status}）` };
+      return { available: false, error: data.error || t('超分组件探测失败（HTTP {0}）', [resp.status]) };
     }
     if (typeof data.available !== 'boolean') {
-      return { available: false, error: data.error || '超分组件探测响应缺少 available 字段' };
+      return { available: false, error: data.error || t('超分组件探测响应缺少 available 字段') };
     }
     return data;
   } catch (e) {
-    return { available: false, error: e instanceof Error ? e.message : '超分组件探测失败' };
+    return { available: false, error: e instanceof Error ? e.message : t('超分组件探测失败') };
   }
 }
 
@@ -792,11 +793,11 @@ export async function superResolveDramaCut(ref: string, scale: 2 | 4 = 2): Promi
     });
     const data = (await resp.json().catch(() => ({}))) as SuperResolveResult;
     if (!resp.ok || data.ok !== true) {
-      return { ...data, ok: false, error: data.error || `超分失败（HTTP ${resp.status}）` };
+      return { ...data, ok: false, error: data.error || t('超分失败（HTTP {0}）', [resp.status]) };
     }
     return data;
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : '超分失败' };
+    return { ok: false, error: e instanceof Error ? e.message : t('超分失败') };
   }
 }
 
@@ -865,7 +866,7 @@ export async function bindDramaProject(
   });
   const data = (await resp.json().catch(() => ({}))) as BindProjectResult;
   if (!resp.ok || data.error) {
-    return { ok: false, error: data.error || `绑定失败（HTTP ${resp.status}）` };
+    return { ok: false, error: data.error || t('绑定失败（HTTP {0}）', [resp.status]) };
   }
   return { ...data, ok: true };
 }
@@ -881,7 +882,7 @@ export async function extractShotFrame(
     body: JSON.stringify(payload),
   });
   const data = (await resp.json().catch(() => ({}))) as { ok?: boolean; file?: string; from_version?: string; error?: string };
-  if (!resp.ok || data.error) return { ok: false, error: data.error || `抽帧失败（HTTP ${resp.status}）` };
+  if (!resp.ok || data.error) return { ok: false, error: data.error || t('抽帧失败（HTTP {0}）', [resp.status]) };
   return { ok: true, file: data.file, from_version: data.from_version };
 }
 
@@ -904,7 +905,7 @@ export async function assetAction(
   const data = (await resp.json().catch(() => ({}))) as {
     ok?: boolean; data_url?: string; local_file?: string; approved?: boolean; error?: string;
   };
-  if (!resp.ok || data.error) return { ok: false, error: data.error || `操作失败（HTTP ${resp.status}）` };
+  if (!resp.ok || data.error) return { ok: false, error: data.error || t('操作失败（HTTP {0}）', [resp.status]) };
   return { ok: true, ...data };
 }
 
@@ -927,7 +928,7 @@ export async function voiceAction(
     body: JSON.stringify(payload),
   });
   const data = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
-  if (!resp.ok || data.error) return { ok: false, error: data.error || `操作失败（HTTP ${resp.status}）` };
+  if (!resp.ok || data.error) return { ok: false, error: data.error || t('操作失败（HTTP {0}）', [resp.status]) };
   return { ok: true, ...data };
 }
 
@@ -942,7 +943,7 @@ export async function updateShotSettings(
     body: JSON.stringify(payload),
   });
   const data = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
-  if (!resp.ok || data.error) return { ok: false, error: data.error || `更新失败（HTTP ${resp.status}）` };
+  if (!resp.ok || data.error) return { ok: false, error: data.error || t('更新失败（HTTP {0}）', [resp.status]) };
   return { ok: true };
 }
 
@@ -968,7 +969,7 @@ export async function confirmVideoShot(
   });
   const data = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string; lock_misses?: string[] };
   if (!resp.ok || data.error) {
-    return { ok: false, error: data.error || `生成失败（HTTP ${resp.status}）`, lock_misses: data.lock_misses };
+    return { ok: false, error: data.error || t('生成失败（HTTP {0}）', [resp.status]), lock_misses: data.lock_misses };
   }
   return { ok: true };
 }

@@ -2,6 +2,7 @@
 // 节点编排：文本 / 图片 / 视频；支持缩放、拖拽、连线、逐节点 AI 生成。
 // 状态保存在 localStorage，生成能力复用现有的 Host 代理。
 // ─────────────────────────────────────────────────────────────────────────────
+import { t } from './i18n.ts'
 
 export type NodeKind = 'text' | 'image' | 'video'
 
@@ -211,32 +212,32 @@ export function parseCanvasEnvelope(raw: string): CanvasParseResult {
   try {
     parsed = JSON.parse(raw)
   } catch {
-    return { ok: false, code: 'invalid-json', error: '文件不是有效的 JSON，无法作为画布导入' }
+    return { ok: false, code: 'invalid-json', error: t('文件不是有效的 JSON，无法作为画布导入') }
   }
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { ok: false, code: 'invalid-doc', error: '画布文件内容不完整或已损坏' }
+    return { ok: false, code: 'invalid-doc', error: t('画布文件内容不完整或已损坏') }
   }
   const obj = parsed as Record<string, unknown>
 
   // 信封：只要带 type 就按信封判，不能把 type 不对的文件当成裸文档放行。
   if (Object.prototype.hasOwnProperty.call(obj, 'type')) {
     if (obj.type !== CANVAS_FILE_TYPE) {
-      return { ok: false, code: 'wrong-type', error: '这不是泡泡猫画布的导出文件' }
+      return { ok: false, code: 'wrong-type', error: t('这不是泡泡猫画布的导出文件') }
     }
     const version = obj.version
     if (typeof version === 'number' && version > CANVAS_ENVELOPE_VERSION) {
       return {
         ok: false,
         code: 'future-version',
-        error: `画布文件版本较新（v${version}），当前插件只支持 v${CANVAS_ENVELOPE_VERSION}，请升级插件`,
+        error: t('画布文件版本较新（v{0}），当前插件只支持 v{1}，请升级插件', [version, CANVAS_ENVELOPE_VERSION]),
       }
     }
     if (version !== CANVAS_ENVELOPE_VERSION) {
-      return { ok: false, code: 'invalid-doc', error: '画布文件内容不完整或已损坏' }
+      return { ok: false, code: 'invalid-doc', error: t('画布文件内容不完整或已损坏') }
     }
     const doc = normalizeCanvasDoc(obj.doc)
     if (doc === null) {
-      return { ok: false, code: 'invalid-doc', error: '画布文件内容不完整或已损坏' }
+      return { ok: false, code: 'invalid-doc', error: t('画布文件内容不完整或已损坏') }
     }
     return { ok: true, doc }
   }
@@ -246,7 +247,7 @@ export function parseCanvasEnvelope(raw: string): CanvasParseResult {
     const doc = normalizeCanvasDoc(obj)
     if (doc !== null) return { ok: true, doc, legacy: true }
   }
-  return { ok: false, code: 'invalid-doc', error: '画布文件内容不完整或已损坏' }
+  return { ok: false, code: 'invalid-doc', error: t('画布文件内容不完整或已损坏') }
 }
 
 export const NODE_SIZE: Record<NodeKind, { w: number; h: number }> = {
@@ -256,9 +257,9 @@ export const NODE_SIZE: Record<NodeKind, { w: number; h: number }> = {
 }
 
 export const KIND_META: Record<NodeKind, { icon: string; name: string; hint: string }> = {
-  text: { icon: '📝', name: '文本', hint: '剧本 / 分镜 / 灵感，可让 AI 续写' },
-  image: { icon: '🖼', name: '图片', hint: '文生图，可接图片作参考' },
-  video: { icon: '🎬', name: '视频', hint: '文生视频 / 图生视频' },
+  text: { icon: '📝', name: '文本', get hint() { return t('剧本 / 分镜 / 灵感，可让 AI 续写') } },
+  image: { icon: '🖼', name: '图片', get hint() { return t('文生图，可接图片作参考') } },
+  video: { icon: '🎬', name: '视频', get hint() { return t('文生视频 / 图生视频') } },
 }
 
 export function createNode(kind: NodeKind, x: number, y: number): CanvasNode {

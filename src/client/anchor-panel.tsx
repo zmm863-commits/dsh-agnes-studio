@@ -15,6 +15,7 @@ import {
 } from './anchor.ts'
 import { iconSvg } from './icons.ts'
 import { downloadViaFileActions } from './file-actions'
+import { t } from './i18n.ts'
 
 // 图标用 SVG（icons.ts），不用 emoji：无 emoji 字体的系统上会显示成方框
 const MODES: Array<{ id: VisualMode; icon: string; name: string; desc: string }> = [
@@ -56,14 +57,14 @@ export function AnchorPanel() {
       else setClipData(url)
       setError('')
     } catch (e: any) {
-      setError(e?.message || '读取文件失败')
+      setError(e?.message || t('读取文件失败'))
     }
   }, [])
 
   const handleStart = useCallback(async () => {
-    if (!text.trim()) { setError('请先输入口播文稿'); return }
-    if (mode === 'static' && !imageData) { setError('静态形象图模式需要先选择一张图片'); return }
-    if (mode === 'clip' && !clipData) { setError('视频素材模式需要先选择一个视频'); return }
+    if (!text.trim()) { setError(t('请先输入口播文稿')); return }
+    if (mode === 'static' && !imageData) { setError(t('静态形象图模式需要先选择一张图片')); return }
+    if (mode === 'clip' && !clipData) { setError(t('视频素材模式需要先选择一个视频')); return }
     setBusy(true); setError(''); setStatus(null); setSegments([])
     try {
       const payload: any = {
@@ -86,7 +87,7 @@ export function AnchorPanel() {
         }
       })
     } catch (e: any) {
-      setError(e?.message || '提交失败')
+      setError(e?.message || t('提交失败'))
       setBusy(false)
     }
   }, [text, mode, voice, minSeg, subtitles, imageData, clipData, aiPrompt, perSegment])
@@ -127,28 +128,28 @@ export function AnchorPanel() {
     ff && !ff.available
       ? createElement('div', { className: 'agnes-keyguide', style: { margin: '16px 16px 0' } },
           createElement('div', { className: 'agnes-keyguide-head' },
-            createElement('div', { className: 'agnes-keyguide-title' }, '缺少 ffmpeg，口播功能不可用'),
+            createElement('div', { className: 'agnes-keyguide-title' }, t('缺少 ffmpeg，口播功能不可用')),
           ),
-          createElement('div', { className: 'agnes-keyguide-note' }, ff.hint || '请安装 ffmpeg 后重试'),
+          createElement('div', { className: 'agnes-keyguide-note' }, ff.hint || t('请安装 ffmpeg 后重试')),
         )
       : null,
     ff && ff.available && !ff.font
       ? createElement('div', { className: 'agnes-keyguide', style: { margin: '16px 16px 0' } },
           createElement('div', { className: 'agnes-keyguide-head' },
-            createElement('div', { className: 'agnes-keyguide-title' }, '未找到中文字体'),
+            createElement('div', { className: 'agnes-keyguide-title' }, t('未找到中文字体')),
           ),
-          createElement('div', { className: 'agnes-keyguide-note' }, ff.hint || '字幕会显示成方块，建议安装中文字体'),
+          createElement('div', { className: 'agnes-keyguide-note' }, ff.hint || t('字幕会显示成方块，建议安装中文字体')),
         )
       : null,
 
     createElement('div', { className: 'agnes-anchor-grid' },
       createElement('div', { className: 'agnes-anchor-col' },
     createElement('div', { className: 'agnes-section' },
-      createElement('div', { className: 'agnes-section-title' }, '文稿'),
+      createElement('div', { className: 'agnes-section-title' }, t('文稿')),
       createElement('textarea', {
         className: 'agnes-textarea',
         rows: 5,
-        placeholder: '输入口播文稿，支持中文标点自动分段…',
+        placeholder: t('输入口播文稿，支持中文标点自动分段…'),
         value: text,
         onChange: (e: any) => setText(e.target.value),
         style: { width: '100%', resize: 'vertical' as const },
@@ -157,38 +158,38 @@ export function AnchorPanel() {
         createElement('button', {
           className: 'agnes-btn agnes-btn-ghost',
           onClick: () => setText(SAMPLE),
-        }, '填入示例文稿'),
+        }, t('填入示例文稿')),
         createElement('span', { style: { fontSize: '12px', color: 'var(--ag-text-2, #2a3c5e)' } },
-          `${text.length} 字`),
+          t('{0} 字', [text.length])),
       ),
     ),
 
     createElement('div', { className: 'agnes-section' },
-      createElement('div', { className: 'agnes-section-title' }, '画面模式'),
+      createElement('div', { className: 'agnes-section-title' }, t('画面模式')),
       createElement('div', { className: 'agnes-mode-cards' },
         ...MODES.map(m => createElement('button', {
           key: m.id,
           className: `agnes-mode-card${mode === m.id ? ' active' : ''}`,
           onClick: () => setMode(m.id),
-          title: m.desc,
+          title: t(m.desc),
         },
           createElement('span', { className: 'agnes-mode-icon', dangerouslySetInnerHTML: { __html: iconSvg(m.icon, 18) } }),
-          createElement('span', null, m.name),
-          createElement('span', { className: 'agnes-mode-desc' }, m.desc),
+          createElement('span', null, t(m.name)),
+          createElement('span', { className: 'agnes-mode-desc' }, t(m.desc)),
         )),
       ),
 
       mode === 'static'
         ? createElement('div', { style: { ...rowStyle, marginTop: '8px' } },
             createElement('label', { className: 'agnes-btn agnes-btn-ghost' },
-              imageData ? '已选择形象图' : '选择形象图',
+              imageData ? t('已选择形象图') : t('选择形象图'),
               createElement('input', {
                 type: 'file', accept: 'image/*', style: { display: 'none' },
                 onChange: (e: any) => pickFile(e.target.files?.[0], 'image'),
               }),
             ),
             imageData ? createElement('img', {
-              src: imageData, alt: '形象图',
+              src: imageData, alt: t('形象图'),
               style: { height: '48px', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.12)' },
             }) : null,
           )
@@ -197,7 +198,7 @@ export function AnchorPanel() {
       mode === 'clip'
         ? createElement('div', { style: { ...rowStyle, marginTop: '8px' } },
             createElement('label', { className: 'agnes-btn agnes-btn-ghost' },
-              clipData ? '已选择视频' : '选择视频素材',
+              clipData ? t('已选择视频') : t('选择视频素材'),
               createElement('input', {
                 type: 'file', accept: 'video/*', style: { display: 'none' },
                 onChange: (e: any) => pickFile(e.target.files?.[0], 'clip'),
@@ -213,10 +214,10 @@ export function AnchorPanel() {
       mode === 'ai'
         ? createElement('div', null,
             createElement('div', { style: { ...rowStyle, marginTop: '8px' } },
-              createElement('span', { style: labelStyle }, '画面风格'),
+              createElement('span', { style: labelStyle }, t('画面风格')),
               createElement('input', {
                 style: inputStyle,
-                placeholder: '例如：城市夜景，霓虹灯，电影质感，无人',
+                placeholder: t('例如：城市夜景，霓虹灯，电影质感，无人'),
                 value: aiPrompt,
                 onChange: (e: any) => setAiPrompt(e.target.value),
               }),
@@ -226,42 +227,42 @@ export function AnchorPanel() {
                 type: 'checkbox', checked: perSegment,
                 onChange: (e: any) => setPerSegment(e.target.checked),
               }),
-              createElement('span', { style: { fontSize: '12px' } }, '逐段生成画面（每段台词配一段画面，更贴合内容）'),
+              createElement('span', { style: { fontSize: '12px' } }, t('逐段生成画面（每段台词配一段画面，更贴合内容）')),
             ),
             createElement('div', { className: 'agnes-keyguide-note', style: { marginTop: '4px' } },
               perSegment
-                ? '每段各生成一段视频，耗时 ≈ 段数 × 2-4 分钟，且按段消耗额度'
-                : '整片只生成一段背景画面并循环铺满（快、省额度）'),
+                ? t('每段各生成一段视频，耗时 ≈ 段数 × 2-4 分钟，且按段消耗额度')
+                : t('整片只生成一段背景画面并循环铺满（快、省额度）')),
           )
         : null,
     ),
 
     createElement('div', { className: 'agnes-section' },
-      createElement('div', { className: 'agnes-section-title' }, '参数'),
+      createElement('div', { className: 'agnes-section-title' }, t('参数')),
       // 标签与控件成组，避免 flex 换行时把 label 和 select 拆到两行
       createElement('div', { className: 'agnes-param-grid' },
         createElement('label', { className: 'agnes-param' },
-          createElement('span', { className: 'agnes-param-label' }, '音色'),
+          createElement('span', { className: 'agnes-param-label' }, t('音色')),
           createElement('select', {
             className: 'agnes-param-control',
             value: voice,
             onChange: (e: any) => setVoice(e.target.value),
-          }, ...ANCHOR_VOICES.map(v => createElement('option', { key: v.id, value: v.id }, v.name))),
+          }, ...ANCHOR_VOICES.map(v => createElement('option', { key: v.id, value: v.id }, t(v.name)))),
         ),
         createElement('label', { className: 'agnes-param' },
-          createElement('span', { className: 'agnes-param-label' }, '每段最少'),
+          createElement('span', { className: 'agnes-param-label' }, t('每段最少')),
           createElement('select', {
             className: 'agnes-param-control',
             value: String(minSeg),
             onChange: (e: any) => setMinSeg(Number(e.target.value)),
-          }, ...[3, 4, 6, 8, 10].map(s => createElement('option', { key: s, value: String(s) }, `${s} 秒`))),
+          }, ...[3, 4, 6, 8, 10].map(s => createElement('option', { key: s, value: String(s) }, t('{0} 秒', [s])))),
         ),
         createElement('label', { className: 'agnes-param agnes-param-check' },
           createElement('input', {
             type: 'checkbox', checked: subtitles,
             onChange: (e: any) => setSubtitles(e.target.checked),
           }),
-          createElement('span', { className: 'agnes-param-label' }, '烧录字幕'),
+          createElement('span', { className: 'agnes-param-label' }, t('烧录字幕')),
         ),
       ),
     ),
@@ -273,9 +274,9 @@ export function AnchorPanel() {
         className: `agnes-btn ${busy ? 'agnes-btn-danger' : 'agnes-btn-primary'}`,
         onClick: busy ? handleStop : handleStart,
         style: { flex: '0 0 auto', minWidth: '200px' },
-      }, busy ? '停止生成' : '开始生成口播视频'),
+      }, busy ? t('停止生成') : t('开始生成口播视频')),
       busy ? createElement('span', { style: { fontSize: '12px', color: 'var(--ag-text-2, #2a3c5e)' } },
-        '生成中…（配音约 3-5 秒/段，AI 画面模式另需 2-4 分钟）') : null,
+        t('生成中…（配音约 3-5 秒/段，AI 画面模式另需 2-4 分钟）')) : null,
     ),
 
       ),
@@ -285,8 +286,8 @@ export function AnchorPanel() {
     !status
       ? createElement('div', { className: 'agcv-empty' },
           createElement('div', { className: 'agnes-empty-icon', dangerouslySetInnerHTML: { __html: iconSvg('anchor', 22) } }),
-          createElement('div', { className: 'agnes-empty-title' }, '口播成片'),
-          createElement('div', { className: 'agcv-hint' }, '左侧填写文稿并选择画面模式，点击生成后成片会出现在这里'),
+          createElement('div', { className: 'agnes-empty-title' }, t('口播成片')),
+          createElement('div', { className: 'agcv-hint' }, t('左侧填写文稿并选择画面模式，点击生成后成片会出现在这里')),
           createElement('div', { className: 'agcv-slot-row' },
             ...[1, 2, 3].map(i => createElement('div', { key: i, className: 'agcv-slot-mini' }, createElement('span', null, String(i)))),
           ),
@@ -295,7 +296,7 @@ export function AnchorPanel() {
     // 进度
     status && status.status !== 'completed'
       ? createElement('div', { className: 'agnes-section', style: { width: '100%' } },
-          createElement('div', { className: 'agnes-section-title' }, '进度'),
+          createElement('div', { className: 'agnes-section-title' }, t('进度')),
           createElement('div', { style: { fontSize: '13px', marginBottom: '6px' } }, status.message),
           createElement('div', { className: 'agnes-progress-bar', style: { width: '100%' } },
             createElement('div', {
@@ -306,12 +307,12 @@ export function AnchorPanel() {
             }),
           ),
           createElement('div', { style: { fontSize: '12px', color: 'var(--ag-text-2, #2a3c5e)', marginTop: '4px' } },
-            `配音 ${status.done}/${status.segments} 段`),
+            t('配音 {0}/{1} 段', [status.done, status.segments])),
           status.error ? createElement('div', { className: 'agnes-error', style: { marginTop: '8px' } },
             `${status.error}`) : null,
           status.status === 'failed'
             ? createElement('button', { className: 'agnes-btn', onClick: handleResume, style: { marginTop: '8px' } },
-                '重新生成')
+                t('重新生成'))
             : null,
         )
       : null,
@@ -319,7 +320,7 @@ export function AnchorPanel() {
     // 成片
     status?.status === 'completed' && status.final
       ? createElement('div', { className: 'agnes-section' },
-          createElement('div', { className: 'agnes-section-title' }, '成片'),
+          createElement('div', { className: 'agnes-section-title' }, t('成片')),
           createElement('video', {
             src: status.final, controls: true,
             style: { width: '100%', borderRadius: '10px', background: '#000' },
@@ -327,18 +328,18 @@ export function AnchorPanel() {
           createElement('div', { style: { ...rowStyle, marginTop: '10px' } },
             createElement('button', {
               className: 'agnes-btn',
-              title: '下载口播成片（走官方文件服务，无服务时回退浏览器下载）',
+              title: t('下载口播成片（走官方文件服务，无服务时回退浏览器下载）'),
               style: { textDecoration: 'none' },
               onClick: () => {
                 void downloadViaFileActions(status.final, `口播-${status.anchor_id}.mp4`)
               },
-            }, '下载成片'),
+            }, t('下载成片')),
             createElement('span', { style: { fontSize: '12px', color: 'var(--ag-text-2, #2a3c5e)' } },
-              `${status.segments} 段 · ${Number(status.total_duration || 0).toFixed(1)} 秒`),
+              t('{0} 段 · {1} 秒', [status.segments, Number(status.total_duration || 0).toFixed(1)])),
           ),
           segments.length > 0
             ? createElement('div', { style: { marginTop: '12px' } },
-                createElement('div', { className: 'agnes-section-title', style: { fontSize: '12px' } }, '分段台词'),
+                createElement('div', { className: 'agnes-section-title', style: { fontSize: '12px' } }, t('分段台词')),
                 ...segments.map(s => createElement('div', {
                   key: s.index,
                   style: {

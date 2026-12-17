@@ -16,6 +16,7 @@
  * 节点，不会清理陌生兄弟节点；被清掉时我们的 observer 会立刻补回。
  */
 import { createElement, useEffect, useRef, useState } from './react-shim.ts'
+import { t, useI18n, getLocaleTag } from './i18n.ts'
 
 /** 宿主更新检查接口的响应形状（与 src/update-check.ts 的 UpdateCheckView 对齐）。 */
 export interface UpdateInfo {
@@ -113,8 +114,8 @@ export function buildUpdateBadge(info: UpdateInfo): HTMLElement {
   const chip = document.createElement('button')
   chip.type = 'button'
   chip.className = 'agnes-upd-chip'
-  chip.title = `dsh-agnes-studio ${info.current} → ${info.latest}（点击查看更新内容）`
-  chip.textContent = `${info.latest} 可用`
+  chip.title = t('dsh-agnes-studio {0} → {1}（点击查看更新内容）', [info.current, info.latest])
+  chip.textContent = t('{0} 可用', [info.latest])
 
   const detail = document.createElement('span')
   detail.className = 'agnes-upd-detail'
@@ -125,7 +126,7 @@ export function buildUpdateBadge(info: UpdateInfo): HTMLElement {
 
   const title = document.createElement('span')
   title.className = 'agnes-upd-title'
-  title.textContent = `更新到 dsh-agnes-studio ${info.latest}（当前 ${info.current}）`
+  title.textContent = t('更新到 dsh-agnes-studio {0}（当前 {1}）', [info.latest, info.current])
   body.appendChild(title)
 
   const pre = document.createElement('pre')
@@ -133,7 +134,7 @@ export function buildUpdateBadge(info: UpdateInfo): HTMLElement {
   // CHANGELOG.md 不在发布包里，读不到时给一句兜底说明，不留空白框。
   pre.textContent = info.changelogHead.trim() !== ''
     ? info.changelogHead
-    : info.changelogNote || '完整更新记录见 npm 页面。'
+    : info.changelogNote || t('完整更新记录见 npm 页面。')
   body.appendChild(pre)
 
   const actions = document.createElement('span')
@@ -155,8 +156,8 @@ export function buildUpdateBadge(info: UpdateInfo): HTMLElement {
     if (btn === null || applying || applied) return
     applying = true
     btn.disabled = true
-    btn.textContent = '更新中…'
-    status.textContent = '正在更新，请稍候…'
+    btn.textContent = t('更新中…')
+    status.textContent = t('正在更新，请稍候…')
     try {
       const resp = await fetch('/agnes-studio/api/update-apply', {
         method: 'POST',
@@ -171,11 +172,11 @@ export function buildUpdateBadge(info: UpdateInfo): HTMLElement {
       }
       if (resp.ok && payload.ok === true) {
         applied = true
-        btn.textContent = '已更新，刷新页面后生效'
+        btn.textContent = t('已更新，刷新页面后生效')
         btn.disabled = true
-        status.textContent = '已更新，刷新页面后生效'
-        chip.textContent = '已更新 · 刷新页面'
-        chip.title = `dsh-agnes-studio 已更新到 ${info.latest}，刷新页面后生效`
+        status.textContent = t('已更新，刷新页面后生效')
+        chip.textContent = t('已更新 · 刷新页面')
+        chip.title = t('dsh-agnes-studio 已更新到 {0}，刷新页面后生效', [info.latest])
         applying = false
         return
       }
@@ -183,34 +184,34 @@ export function buildUpdateBadge(info: UpdateInfo): HTMLElement {
       if (resp.status === 404 || resp.status === 501) {
         // 宿主没有一键更新路由/服务：降级为不可点，并提示改用手动更新命令。
         btn.disabled = true
-        btn.textContent = '请手动更新'
-        status.textContent = rawError !== '' ? rawError : '当前宿主不支持一键更新，请复制更新命令手动更新。'
+        btn.textContent = t('请手动更新')
+        status.textContent = rawError !== '' ? rawError : t('当前宿主不支持一键更新，请复制更新命令手动更新。')
         applying = false
         return
       }
-      status.textContent = rawError !== '' ? rawError : `更新失败（HTTP ${resp.status}）`
+      status.textContent = rawError !== '' ? rawError : t('更新失败（HTTP {0}）', [resp.status])
       btn.disabled = false
-      btn.textContent = '重试更新'
+      btn.textContent = t('重试更新')
       applying = false
     } catch (error) {
-      status.textContent = `更新失败：${error instanceof Error ? error.message : String(error)}`
+      status.textContent = t('更新失败：{0}', [error instanceof Error ? error.message : String(error)])
       btn.disabled = false
-      btn.textContent = '重试更新'
+      btn.textContent = t('重试更新')
       applying = false
     }
   }
   if (info.canUpdate === true) {
-    applyBtn = button('一键更新', () => { void runApply() }, true)
+    applyBtn = button(t('一键更新'), () => { void runApply() }, true)
     applyBtn.className = 'agnes-upd-btn agnes-upd-btn-primary agnes-upd-apply'
     actions.appendChild(applyBtn)
   }
 
-  const copied = button('复制更新命令', () => {
+  const copied = button(t('复制更新命令'), () => {
     const ok = copyText(info.command || 'dsh plugin add dsh-agnes-studio@latest')
-    copied.textContent = ok ? '已复制 ✓' : '复制失败'
+    copied.textContent = ok ? t('已复制 ✓') : t('复制失败')
     copied.classList.toggle('agnes-upd-btn-primary', ok)
     window.setTimeout(() => {
-      copied.textContent = '复制更新命令'
+      copied.textContent = t('复制更新命令')
       copied.classList.remove('agnes-upd-btn-primary')
     }, 2000)
   }, applyBtn === null)
@@ -221,7 +222,7 @@ export function buildUpdateBadge(info: UpdateInfo): HTMLElement {
   link.href = NPM_URL
   link.target = '_blank'
   link.rel = 'noopener noreferrer'
-  link.textContent = '去 npm 看看'
+  link.textContent = t('去 npm 看看')
   actions.appendChild(link)
 
   const cmd = document.createElement('code')
@@ -269,10 +270,12 @@ interface PluginSubject {
  * 若这里永远渲染一个空 <span>，那行就会一直留着一条空白。
  */
 export function UpdateBadgeSlot(props: { subject?: PluginSubject } & Record<string, unknown>): unknown {
+  useI18n()
   const subject = props.subject
   const mine = subject?.pkg?.name === 'dsh-agnes-studio'
   const info = useUpdateInfo(mine)
   const ref = useRef(null)
+  const locale = getLocaleTag()
 
   useEffect(() => {
     const host = ref.current
@@ -280,7 +283,7 @@ export function UpdateBadgeSlot(props: { subject?: PluginSubject } & Record<stri
     const badge = buildUpdateBadge(info)
     host.appendChild(badge)
     return () => { badge.remove() }
-  }, [mine, info])
+  }, [mine, info, locale])
 
   if (!mine || info === null) return null
   return createElement('span', { ref, className: 'agnes-upd-slot' })
@@ -389,8 +392,10 @@ export function installTitlebarBadge(): void {
  * 设置页这处保证用户仍然看得到「有更新」+复制更新命令。
  */
 export function UpdateBadgeMount(): unknown {
+  useI18n()
   const info = useUpdateInfo(true)
   const ref = useRef(null)
+  const locale = getLocaleTag()
 
   useEffect(() => {
     const host = ref.current
@@ -398,7 +403,7 @@ export function UpdateBadgeMount(): unknown {
     const badge = buildUpdateBadge(info)
     host.appendChild(badge)
     return () => { badge.remove() }
-  }, [info])
+  }, [info, locale])
 
   if (info === null) return null
   return createElement('span', { ref, className: 'agnes-upd-slot' })

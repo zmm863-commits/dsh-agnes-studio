@@ -6,6 +6,7 @@
 import { React, useState, useEffect, useCallback, createElement } from './react-shim.ts'
 import { StudioSplit } from './split-layout.tsx'
 import { FileField } from './file-field.tsx'
+import { t } from './i18n.ts'
 
 // ─── 类型定义 ──────────────────────────────────────────────────────────────
 
@@ -37,7 +38,7 @@ async function apiCall<T>(method: string, path: string, body?: unknown): Promise
     body: body ? JSON.stringify(body) : undefined,
   })
   const data = await resp.json().catch(() => ({}))
-  if (!resp.ok || data?.error) throw new Error(data?.error || `请求失败（HTTP ${resp.status}）`)
+  if (!resp.ok || data?.error) throw new Error(data?.error || t('请求失败（HTTP {0}）', [resp.status]))
   return data as T
 }
 
@@ -61,7 +62,7 @@ export function MvPanel() {
       const data = await apiCall<{ tasks: MvTask[] }>('GET', '/tasks')
       setTasks(data.tasks)
     } catch (e) {
-      setError(e instanceof Error ? e.message : '加载任务列表失败')
+      setError(e instanceof Error ? e.message : t('加载任务列表失败'))
     }
   }, [])
 
@@ -70,7 +71,7 @@ export function MvPanel() {
   // 启动生成
   const handleStart = useCallback(async () => {
     if (!audioFile && !lyrics) {
-      setError('请上传音乐或输入歌词')
+      setError(t('请上传音乐或输入歌词'))
       return
     }
 
@@ -100,7 +101,7 @@ export function MvPanel() {
       }
       pollStatus()
     } catch (e) {
-      setError(e instanceof Error ? e.message : '启动失败')
+      setError(e instanceof Error ? e.message : t('启动失败'))
       setLoading(false)
     }
   }, [audioFile, avatarFile, lyrics, loadTasks])
@@ -113,7 +114,7 @@ export function MvPanel() {
       const statusData = await apiCall<{ task: MvTask }>('GET', `/status/${currentTask.task_id}`)
       setCurrentTask(statusData.task)
     } catch (e) {
-      setError(e instanceof Error ? e.message : '确认失败')
+      setError(e instanceof Error ? e.message : t('确认失败'))
     }
   }, [currentTask])
 
@@ -125,7 +126,7 @@ export function MvPanel() {
       setCurrentTask(null)
       loadTasks()
     } catch (e) {
-      setError(e instanceof Error ? e.message : '停止失败')
+      setError(e instanceof Error ? e.message : t('停止失败'))
     }
   }, [currentTask, loadTasks])
 
@@ -136,49 +137,49 @@ export function MvPanel() {
 
   const statusLabel = (status: string) => {
     switch (status) {
-      case 'music': return '谱曲中'
-      case 'design': return '设计中'
-      case 'storyboard': return '分镜中'
-      case 'video': return '生成中'
-      case 'completed': return '已完成'
-      case 'failed': return '失败'
-      case 'stopped': return '已停止'
-      default: return '待处理'
+      case 'music': return t('谱曲中')
+      case 'design': return t('设计中')
+      case 'storyboard': return t('分镜中')
+      case 'video': return t('生成中')
+      case 'completed': return t('已完成')
+      case 'failed': return t('失败')
+      case 'stopped': return t('已停止')
+      default: return t('待处理')
     }
   }
 
   return createElement(StudioSplit, {
     title: "MTV",
-    desc: "上传音乐 → 分镜 → 逐段出片 → 拼片挂原曲；左边看进度与成片，右边是参数。",
+    desc: t("上传音乐 → 分镜 → 逐段出片 → 拼片挂原曲；左边看进度与成片，右边是参数。"),
     params: [
       error && createElement('div', { className: 'mv-error' }, error),
       createElement('div', { className: 'mv-section' },
-      createElement('h4', null, '上传素材'),
+      createElement('h4', null, t('上传素材')),
       createElement('div', { className: 'mv-form' },
       createElement('label', { className: 'mv-label' },
-      '音源模式',
+      t('音源模式'),
       createElement('select', { value: audioMode, onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setAudioMode(e.target.value) },
-      createElement('option', { value: 'upload' }, '上传音乐'),
-      createElement('option', { value: 'doubao' }, '豆包谱曲'),
+      createElement('option', { value: 'upload' }, t('上传音乐')),
+      createElement('option', { value: 'doubao' }, t('豆包谱曲')),
       ),
       ),
       audioMode === 'upload' && createElement('label', { className: 'mv-label' },
-      '音乐文件',
+      t('音乐文件'),
       createElement(FileField, { accept: 'audio/*', onPick: (files: FileList) => setAudioFile(files[0] ?? null) }),
       ),
       audioFile && createElement('span', { className: 'mv-file' }, audioFile.name),
       createElement('label', { className: 'mv-label' },
-      '歌词',
+      t('歌词'),
       createElement('textarea', {
       value: lyrics,
       onChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => setLyrics(e.target.value),
-      placeholder: '输入歌词...',
+      placeholder: t('输入歌词...'),
       rows: 4,
       }),
       ),
       createElement('label', { className: 'mv-label' },
-      '形象照（可选）',
-      createElement(FileField, { accept: 'image/*', label: '选择形象图', emptyLabel: '未选择形象图', onPick: (files: FileList) => setAvatarFile(files[0] ?? null) }),
+      t('形象照（可选）'),
+      createElement(FileField, { accept: 'image/*', label: t('选择形象图'), emptyLabel: t('未选择形象图'), onPick: (files: FileList) => setAvatarFile(files[0] ?? null) }),
       ),
       avatarFile && createElement('span', { className: 'mv-file' }, avatarFile.name),
       ),
@@ -188,52 +189,52 @@ export function MvPanel() {
       className: 'mv-btn mv-btn-primary',
       onClick: handleStart,
       disabled: loading || (!audioFile && !lyrics.trim()),
-      }, loading ? '处理中...' : '开始生成 MTV'),
+      }, loading ? t('处理中...') : t('开始生成 MTV')),
       currentTask && createElement('button', {
       className: 'mv-btn mv-btn-danger',
       onClick: handleStop,
-      }, '停止'),
+      }, t('停止')),
       ),
       currentTask && createElement('div', { className: 'mv-section' },
-      createElement('h4', null, '阶段确认'),
+      createElement('h4', null, t('阶段确认')),
       createElement('div', { className: 'mv-form' },
       currentTask.status === 'music' && createElement('button', {
       className: 'mv-btn mv-btn-secondary',
       onClick: () => handleConfirm('music'),
-      }, '确认谱曲完成'),
+      }, t('确认谱曲完成')),
       currentTask.status === 'design' && createElement('button', {
       className: 'mv-btn mv-btn-secondary',
       onClick: () => handleConfirm('design'),
-      }, '确认设计完成'),
+      }, t('确认设计完成')),
       currentTask.status === 'storyboard' && createElement('button', {
       className: 'mv-btn mv-btn-secondary',
       onClick: () => handleConfirm('storyboard'),
-      }, '确认分镜完成'),
+      }, t('确认分镜完成')),
       ),
       ),
     ],
     children: [
       currentTask && createElement('div', { className: 'mv-status' },
       createElement('div', { className: 'mv-status-header' },
-      createElement('span', null, `任务 ${currentTask.task_id}`),
+      createElement('span', null, t('任务 {0}', [currentTask.task_id])),
       createElement('span', { className: `mv-badge mv-badge-${currentTask.status}` },
       statusLabel(currentTask.status)),
       ),
       createElement('p', null, currentTask.message),
       ),
       currentTask?.status === 'completed' && createElement('div', { className: 'mv-section' },
-      createElement('h4', null, '成片预览'),
+      createElement('h4', null, t('成片预览')),
       createElement('div', { className: 'mv-form' },
       createElement('video', { controls: true, className: 'mv-video' },
       createElement('source', { src: `/agnes-studio/api/mv/video/${currentTask.task_id}`, type: 'video/mp4' }),
-      '您的浏览器不支持视频播放'
+      t('您的浏览器不支持视频播放')
       ),
       ),
       ),
       createElement('div', { className: 'mv-section' },
-      createElement('h4', null, '历史任务'),
+      createElement('h4', null, t('历史任务')),
       tasks.length === 0
-      ? createElement('p', { className: 'mv-empty' }, '暂无任务')
+      ? createElement('p', { className: 'mv-empty' }, t('暂无任务'))
       : createElement('div', { className: 'mv-task-list' },
       tasks.slice(0, 5).map(task =>
       createElement('div', {
@@ -241,7 +242,7 @@ export function MvPanel() {
       className: 'mv-task-item',
       onClick: () => setCurrentTask(task),
       },
-      createElement('span', null, `任务 ${task.task_id}`),
+      createElement('span', null, t('任务 {0}', [task.task_id])),
       createElement('span', { className: `mv-badge mv-badge-${task.status}` },
       statusLabel(task.status)),
       createElement('span', { className: 'mv-task-time' }, new Date(task.created_at).toLocaleString()),

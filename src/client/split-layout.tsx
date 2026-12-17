@@ -15,6 +15,7 @@
  */
 import { createElement, useState } from './react-shim.ts'
 import { iconSvg } from './icons.ts'
+import { t } from './i18n.ts'
 
 /** 属性。 */
 export interface StudioSplitProps {
@@ -64,10 +65,10 @@ export function StudioSplit(props: StudioSplitProps): unknown {
         className: `agnes-split-params ${open ? '' : 'is-collapsed'}`,
       },
         createElement('div', { className: 'agnes-split-params-head' },
-          createElement('span', null, props.paramsTitle ?? '参数'),
+          createElement('span', null, props.paramsTitle ?? t('参数')),
           createElement('button', {
             className: 'agnes-split-toggle',
-            title: open ? '收起参数' : '展开参数',
+            title: open ? t('收起参数') : t('展开参数'),
             onClick: () => setOpen(!open),
             dangerouslySetInnerHTML: { __html: iconSvg(open ? 'panel-right-close' : 'panel-right-open', 14) },
           }),

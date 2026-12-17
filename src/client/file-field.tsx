@@ -10,6 +10,7 @@
  * 域名（accept）与多选行为保持不变。
  */
 import { createElement, useState } from './react-shim.ts'
+import { t } from './i18n.ts'
 
 /** 属性。 */
 export interface FileFieldProps {
@@ -31,10 +32,10 @@ export interface FileFieldProps {
  * @param props - 类型限制、文案与回调。
  */
 export function FileField(props: FileFieldProps): unknown {
-  const [name, setName] = useState(props.emptyLabel ?? '未选择文件')
+  const [name, setName] = useState(t(props.emptyLabel ?? '未选择文件'))
 
   return createElement('label', { className: 'agnes-file' },
-    createElement('span', { className: 'agnes-file-btn' }, props.label ?? '选择文件'),
+    createElement('span', { className: 'agnes-file-btn' }, props.label ?? t('选择文件')),
     createElement('span', { className: 'agnes-file-name', title: name }, name),
     createElement('input', {
       type: 'file',
@@ -44,10 +45,10 @@ export function FileField(props: FileFieldProps): unknown {
       onChange: (e: { target: HTMLInputElement }) => {
         const files = e.target.files
         if (files === null || files.length === 0) {
-          setName(props.emptyLabel ?? '未选择文件')
+          setName(t(props.emptyLabel ?? '未选择文件'))
           return
         }
-        setName(files.length > 1 ? `已选 ${files.length} 个文件` : files[0].name)
+        setName(files.length > 1 ? t('已选 {0} 个文件', [files.length]) : files[0].name)
         props.onPick(files)
       },
     }),

@@ -1,6 +1,7 @@
 // ─── 数字人口播 客户端 API ───────────────────────────────────────────────────
 // 与 Host 端 /agnes-studio/api/anchor 通信
 // ─────────────────────────────────────────────────────────────────────────────
+import { t } from './i18n.ts'
 
 const API_BASE = '/agnes-studio/api'
 
@@ -67,7 +68,7 @@ export async function startAnchor(req: StartAnchorRequest): Promise<{ anchor_id:
     body: JSON.stringify(req),
   })
   const data = await resp.json().catch(() => ({}))
-  if (!resp.ok || data?.error) throw new Error(data?.error || `提交失败（HTTP ${resp.status}）`)
+  if (!resp.ok || data?.error) throw new Error(data?.error || t('提交失败（HTTP {0}）', [resp.status]))
   return data
 }
 
@@ -75,7 +76,7 @@ export async function startAnchor(req: StartAnchorRequest): Promise<{ anchor_id:
 export async function getAnchorStatus(anchorId: string): Promise<AnchorStatusPayload> {
   const resp = await fetch(`${API_BASE}/anchor/${anchorId}/status`)
   const data = await resp.json().catch(() => ({}))
-  if (!resp.ok || data?.error) throw new Error(data?.error || '查询失败')
+  if (!resp.ok || data?.error) throw new Error(data?.error || t('查询失败'))
   return data
 }
 
@@ -83,7 +84,7 @@ export async function getAnchorStatus(anchorId: string): Promise<AnchorStatusPay
 export async function getAnchorTask(anchorId: string): Promise<AnchorTask> {
   const resp = await fetch(`${API_BASE}/anchor/${anchorId}`)
   const data = await resp.json().catch(() => ({}))
-  if (!resp.ok || data?.error) throw new Error(data?.error || '查询失败')
+  if (!resp.ok || data?.error) throw new Error(data?.error || t('查询失败'))
   return data
 }
 
@@ -156,7 +157,7 @@ export function fileToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => resolve(String(reader.result))
-    reader.onerror = () => reject(new Error('读取文件失败'))
+    reader.onerror = () => reject(new Error(t('读取文件失败')))
     reader.readAsDataURL(file)
   })
 }

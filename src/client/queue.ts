@@ -17,6 +17,7 @@
  *  `running` → `interrupted`；`queued` 也标 `interrupted`。后者是刻意的：
  *  刷新页面后自动续跑等于「背着用户又花钱一次」，宁可让他手动点「重试」。
  */
+import { t } from './i18n.ts'
 
 // ─── 任务模型 ────────────────────────────────────────────────────────────────
 
@@ -228,9 +229,9 @@ function loadJobs(): JobRecord[] {
   }
   // 刷新 = 本页生命周期之外：running 不可能还在跑，queued 也不自动续跑（花钱的事）
   list = list.map(j => (j.status === 'running'
-    ? { ...j, status: 'interrupted' as JobStatus, error: '刷新后中断，未继续执行' }
+    ? { ...j, status: 'interrupted' as JobStatus, error: t('刷新后中断，未继续执行') }
     : j.status === 'queued'
-      ? { ...j, status: 'interrupted' as JobStatus, error: '刷新后未自动续跑（要跑请点「重试」）' }
+      ? { ...j, status: 'interrupted' as JobStatus, error: t('刷新后未自动续跑（要跑请点「重试」）') }
       : j))
   jobs = trimJobs(list)
   return jobs

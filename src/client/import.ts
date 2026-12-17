@@ -6,6 +6,7 @@
  */
 
 import type { StoryScene } from './studio.ts'
+import { t } from './i18n.ts'
 
 /** Parse a script file into scenes. */
 export function parseScript(filename: string, content: string): StoryScene[] {
@@ -48,10 +49,10 @@ function parseJsonScript(content: string): StoryScene[] {
       }))
     }
 
-    throw new Error('JSON 格式不正确，需要 { scenes: [...] } 或 [...] 格式')
+    throw new Error(t('JSON 格式不正确，需要 { scenes: [...] } 或 [...] 格式'))
   } catch (e) {
     if (e instanceof SyntaxError) {
-      throw new Error('JSON 解析失败：' + e.message)
+      throw new Error(t('JSON 解析失败：{0}', [e.message]))
     }
     throw e
   }
