@@ -12,6 +12,8 @@ import {
   type DramaTask, type DramaShot, type VideoResult, type VideoVersion, type ReviewStatus,
   type ReworkReason, type DramaPreflightReport,
   type SpecItem, type NormalizeResult, type DeliveryResult,
+  type CropApiResult, type InterpolateResult, type SuperResProbeResult, type SuperResolveResult,
+  PUBLISH_PLATFORM_OPTIONS,
   REWORK_REASONS, versionsOf, reviewStatusOf, previewVersion, versionMediaUrl,
   reviewCounts, ledgerTotals,
 } from './drama.ts'
@@ -1234,6 +1236,11 @@ export function renderSpecSection(opts: {
 
 // ─── T3 投稿包（封面 + 发布文案）────────────────────────────────────────────
 
+/** 平台 id → 中文名（未知 id 原样显示，不吞信息）。 */
+function platformName(id: string): string {
+  return PUBLISH_PLATFORM_OPTIONS.find((p) => p.id === id)?.name || id
+}
+
 /**
  * 投稿包面板：一键生成 → 封面预览 + 文案 + 下载。
  *
@@ -1244,8 +1251,12 @@ export function renderDeliverySection(opts: {
   delivery: DeliveryResult | null;
   busy: boolean;
   onGenerate: () => void;
+  /** 1.3.0：勾选的投稿平台 id（默认全选；空数组时按钮禁用并提示）。 */
+  platforms: string[];
+  onTogglePlatform: (id: string) => void;
 }) {
   const d = opts.delivery;
+  const selected = opts.platforms || [];
   return createElement(
     'div',
     { className: 'agds-panel', style: { marginTop: '12px', display: 'flex', flexDirection: 'column', gap: '6px' } },
@@ -1257,9 +1268,11 @@ export function renderDeliverySection(opts: {
         'button',
         {
           className: 'agnes-btn agnes-btn-sm agnes-btn-primary',
-          disabled: opts.busy,
+          disabled: opts.busy || selected.length === 0,
           onClick: opts.onGenerate,
-          title: '会调用图像模型生成 2 张封面、文本模型写文案（产生费用）',
+          title: selected.length === 0
+            ? '至少选择一个投稿平台'
+            : '会调用图像模型生成 2 张封面、文本模型写文案（产生费用）',
         },
         opts.busy ? '生成中…（约 1 分钟）' : '一键生成投稿包',
       ),
@@ -1269,6 +1282,32 @@ export function renderDeliverySection(opts: {
       { className: 'agdr-hint' },
       '封面用 cover-engine 提示词链路生成 2 张（9:16 / 16:9），标题由 ffmpeg drawtext 后期叠字；' +
         '文案走文本模型，模型不可用时自动降级为模板（分集名 + 剧本前 N 字），不阻塞。',
+    ),
+    // 1.3.0：平台多选 —— 默认全选，生成时把所选 id 数组交给宿主；不选不让点，
+    // 避免「空数组=宿主按全部生成」和界面显示不一致。
+    createElement(
+      'div',
+      { className: 'agds-platforms', style: { display: 'flex', flexWrap: 'wrap', gap: '6px 10px', alignItems: 'center', fontSize: '11px' } },
+      createElement(
+        'span',
+        { style: { color: 'var(--ag-text-3, #6e80a3)' } },
+        `投稿平台（已选 ${selected.length}/${PUBLISH_PLATFORM_OPTIONS.length}）：`,
+      ),
+      ...PUBLISH_PLATFORM_OPTIONS.map((p) =>
+        createElement(
+          'label',
+          { key: p.id, style: { display: 'inline-flex', alignItems: 'center', gap: '3px', cursor: 'pointer' } },
+          createElement('input', {
+            type: 'checkbox',
+            checked: selected.includes(p.id),
+            onChange: () => { opts.onTogglePlatform(p.id) },
+          }),
+          p.name,
+        ),
+      ),
+      selected.length === 0
+        ? createElement('span', { style: { color: '#ff6b6b' } }, '至少选一个平台')
+        : null,
     ),
     ...(d?.warnings || []).map((w, i) =>
       createElement(
@@ -1318,7 +1357,14 @@ export function renderDeliverySection(opts: {
               null,
               `发布文案（${d.copy.source === 'model' ? '文本模型' : '模板降级'}）`,
             ),
-            downloadLink(d.copy.url, d.copy.file, '下载 publish-copy.txt'),
+            createElement(
+              'span',
+              { style: { display: 'inline-flex', gap: '10px', flexWrap: 'wrap' } },
+              downloadLink(d.copy.url, d.copy.file, '下载 publish-copy.txt'),
+              d.copy_json?.url
+                ? downloadLink(d.copy_json.url, d.copy_json.file || 'publish-copy.json', '下载 publish-copy.json')
+                : null,
+            ),
           ),
           createElement(
             'div',
@@ -1352,8 +1398,212 @@ export function renderDeliverySection(opts: {
           ),
         )
       : null,
+    // 1.3.0：分平台文案（勾选了哪些平台就显示哪些；数量 + 名称写清楚）
+    d && Array.isArray(d.platforms) && d.platforms.length > 0
+      ? createElement(
+          'div',
+          {
+            className: 'agds-platform-copy',
+            style: {
+              marginTop: '10px', padding: '8px 10px', borderRadius: '8px',
+              border: '1px solid var(--ag-line, rgba(32,74,150,0.15))',
+              background: 'var(--ag-surface-2, rgba(255,255,255,0.55))',
+            },
+          },
+          createElement(
+            'div',
+            { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', fontSize: '12px', fontWeight: 600, flexWrap: 'wrap' } },
+            createElement('span', null,
+              `分平台文案（${d.platforms.length} 个平台：${d.platforms.map((p) => platformName(p.platform)).join('、')}）`),
+          ),
+          ...d.platforms.map((pc) =>
+            createElement(
+              'div',
+              {
+                key: pc.platform,
+                style: { marginTop: '8px', paddingTop: '6px', borderTop: '1px dashed var(--ag-line, rgba(32,74,150,0.15))' },
+              },
+              createElement('div', { style: { fontSize: '12px', fontWeight: 600 } },
+                `${platformName(pc.platform)} · ${pc.title || '（无标题）'}`),
+              pc.description
+                ? createElement('div', { style: { fontSize: '12px', lineHeight: '1.6', whiteSpace: 'pre-wrap' } }, pc.description)
+                : null,
+              pc.tags && pc.tags.length > 0
+                ? createElement('div', { style: { fontSize: '12px', color: '#2f6fed', lineHeight: '1.6' } }, pc.tags.join(' '))
+                : null,
+              pc.notes && pc.notes.length > 0
+                ? createElement('div', { style: { fontSize: '11px', color: '#e6a23c', lineHeight: '1.5' } }, pc.notes.join('；'))
+                : null,
+            ),
+          ),
+        )
+      : null,
     d && (d.covers || []).length === 0 && !d.copy && d.ok === false
       ? createElement('div', { className: 'agds-warn' }, d.error || '投稿包生成失败')
+      : null,
+  );
+}
+
+// ─── 1.3.0 成片增强（一版多裁 / 插帧 60fps / 超分可选组件）──────────────────
+
+/**
+ * 成片增强操作区。
+ *
+ * 三条能力的诚实边界：
+ *  - 一版多裁 / 插帧：真跑 ffmpeg，耗时较长，按钮必须有 busy 态与可读失败原因；
+ *  - 超分：本机可选组件（realesrgan-ncnn-vulkan），探测不可用时按钮禁用并显示
+ *    宿主给的原因；即使可用也只支持单张图片 —— 短剧成片是视频，点击会提示
+ *    「不伪造视频超分」，而不是假装成功。
+ */
+export function renderPostSection(opts: {
+  finalCut: { url: string; duration: number; shots: number } | null;
+  cropBusy: boolean;
+  cropResult: CropApiResult | null;
+  onCrop: () => void;
+  interpolating: boolean;
+  interpolateResult: InterpolateResult | null;
+  onInterpolate: () => void;
+  superresProbe: SuperResProbeResult | null;
+  superresBusy: boolean;
+  superresResult: SuperResolveResult | null;
+  onSuperresolve: () => void;
+  error: string;
+}) {
+  const url = opts.finalCut?.url || '';
+  const cropOutputs = opts.cropResult?.outputs || opts.cropResult?.report?.outputs || [];
+  const probe = opts.superresProbe;
+  const probeReady = probe !== null && probe.available === true;
+  const probeText = probe === null
+    ? '正在探测本机超分组件…'
+    : probeReady
+      ? `✅ 超分组件可用：${probe.binary || probe.variant || 'realesrgan-ncnn-vulkan'}（可选组件，仅支持单张图片）`
+      : `⚪ 超分不可用（可选组件）：${probe.reason || probe.error || '未检测到 realesrgan-ncnn-vulkan 或本机无 GPU'}`;
+
+  return createElement(
+    'div',
+    { className: 'agds-panel agds-post', style: { marginTop: '12px', display: 'flex', flexDirection: 'column', gap: '6px' } },
+    createElement(
+      'div',
+      { className: 'agds-head', style: { display: 'flex', alignItems: 'center', gap: '8px', justifyContent: 'space-between' } },
+      createElement('span', { className: 'agds-title', style: { fontSize: '13px', fontWeight: 600 } }, '成片增强（一版多裁 / 插帧 60fps / 超分可选）'),
+    ),
+    createElement(
+      'div',
+      { className: 'agdr-hint' },
+      '一版多裁按 8 个平台规格输出 crop-<平台>.mp4 到成片同目录 crops/；插帧输出 final-60fps.mp4；' +
+        '超分是本机可选组件（不下载不安装），仅支持单张图片。',
+    ),
+    createElement(
+      'div',
+      { className: 'agds-actions', style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } },
+      createElement(
+        'button',
+        {
+          className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
+          disabled: !url || opts.cropBusy,
+          title: url ? '把成片按抖音/快手/视频号/小红书/B站/YouTube/Shorts/方形 8 个规格裁剪或补边' : '先合成成片，再做一版多裁',
+          onClick: opts.onCrop,
+        },
+        opts.cropBusy ? '裁切中…（多平台转码）' : '一版多裁（8 平台）',
+      ),
+      createElement(
+        'button',
+        {
+          className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
+          disabled: !url || opts.interpolating,
+          title: url ? '光流插帧到 60fps（minterpolate，计算较慢）' : '先合成成片，再插帧 60fps',
+          onClick: opts.onInterpolate,
+        },
+        opts.interpolating ? '插帧中…（光流计算，较慢）' : '插帧 60fps',
+      ),
+      createElement(
+        'button',
+        {
+          className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
+          disabled: !url || opts.superresBusy || !probeReady,
+          title: probeReady
+            ? (url ? '对图片成片超分放大 2 倍（当前成片是视频时会提示不支持）' : '先合成成片')
+            : (probe?.reason || probe?.error || '超分可选组件不可用'),
+          onClick: opts.onSuperresolve,
+        },
+        opts.superresBusy ? '超分中…' : '超分 ×2（可选）',
+      ),
+    ),
+    createElement(
+      'div',
+      {
+        className: probeReady ? 'agds-probe ok' : 'agds-probe',
+        style: { fontSize: '11px', lineHeight: '1.5', color: probeReady ? '#2ecc71' : 'var(--ag-text-3, #6e80a3)' },
+      },
+      probeText,
+    ),
+    opts.error
+      ? createElement('div', { className: 'agds-warn', style: { color: '#ff6b6b', fontSize: '11px', lineHeight: '1.5' } }, opts.error)
+      : null,
+    opts.cropResult
+      ? createElement(
+          'div',
+          { className: 'agds-crops', style: { display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '11px' } },
+          createElement(
+            'div',
+            { style: { color: opts.cropResult.ok ? '#2ecc71' : '#ff6b6b', fontWeight: 600 } },
+            opts.cropResult.ok
+              ? `一版多裁：${cropOutputs.filter((o) => o.ok).length} 个平台输出成功（${opts.cropResult.report?.outDir || 'crops/'}）`
+              : `一版多裁失败：${opts.cropResult.error || '未知原因'}`,
+          ),
+          ...cropOutputs.map((o) =>
+            createElement(
+              'div',
+              { key: `crop-${o.id}`, style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' } },
+              createElement('span', null, `${o.ok ? '✅' : '❌'} ${o.name || o.id}${o.ok ? `（${o.width}×${o.height}${o.mode ? ` · ${o.mode}` : ''}）` : ''}`),
+              o.ok && o.url ? downloadLink(o.url, o.file || `crop-${o.id}.mp4`, `下载 ${o.file || `crop-${o.id}.mp4`}`) : null,
+              !o.ok && o.error
+                ? createElement('span', { style: { color: '#ff6b6b' } }, o.error)
+                : null,
+            ),
+          ),
+          ...(opts.cropResult.report?.warnings || []).map((w, i) =>
+            createElement('div', { key: `cw${i}`, style: { color: '#e6a23c' } }, `⚠ ${w}`),
+          ),
+        )
+      : null,
+    opts.interpolateResult
+      ? createElement(
+          'div',
+          { className: 'agds-interpolate', style: { fontSize: '11px', lineHeight: '1.5' } },
+          opts.interpolateResult.ok
+            ? createElement(
+                'div',
+                { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' } },
+                createElement('span', { style: { color: '#2ecc71', fontWeight: 600 } },
+                  `✅ 插帧完成 → ${opts.interpolateResult.file || 'final-60fps.mp4'}` +
+                    (typeof opts.interpolateResult.outputFps === 'number'
+                      ? `（输出帧率 ${opts.interpolateResult.outputFps} fps）`
+                      : '（输出帧率未探测到）')),
+                opts.interpolateResult.url
+                  ? downloadLink(opts.interpolateResult.url, opts.interpolateResult.file || 'final-60fps.mp4', '下载插帧成片')
+                  : null,
+              )
+            : createElement('div', { style: { color: '#ff6b6b' } },
+                `插帧失败：${opts.interpolateResult.error || '未知原因'}`),
+        )
+      : null,
+    opts.superresResult
+      ? createElement(
+          'div',
+          { className: 'agds-superres', style: { fontSize: '11px', lineHeight: '1.5' } },
+          opts.superresResult.ok
+            ? createElement(
+                'div',
+                { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' } },
+                createElement('span', { style: { color: '#2ecc71', fontWeight: 600 } }, `✅ 超分完成 → ${opts.superresResult.file || '超分图片'}`),
+                opts.superresResult.url
+                  ? downloadLink(opts.superresResult.url, opts.superresResult.file || 'superres.png', '下载超分图片')
+                  : null,
+              )
+            : createElement('div', { style: { color: '#ff6b6b' } },
+                `${opts.superresResult.unavailable ? '超分组件不可用' : '超分失败'}：${opts.superresResult.error || '未知原因'}`),
+        )
       : null,
   );
 }
@@ -1392,6 +1642,21 @@ export function renderFinalCut(
     delivery: DeliveryResult | null
     deliveryBusy: boolean
     onGenerateDelivery: () => void
+    // ── 1.3.0 成片增强（一版多裁 / 插帧 60fps / 超分可选）──
+    cropBusy: boolean
+    cropResult: CropApiResult | null
+    onCrop: () => void
+    interpolating: boolean
+    interpolateResult: InterpolateResult | null
+    onInterpolate: () => void
+    superresProbe: SuperResProbeResult | null
+    superresBusy: boolean
+    superresResult: SuperResolveResult | null
+    onSuperresolve: () => void
+    postError: string
+    // ── 1.3.0 投稿平台多选 ──
+    deliveryPlatforms: string[]
+    onToggleDeliveryPlatform: (id: string) => void
   },
 ) {
   const results = task.video_results || []
@@ -1573,11 +1838,28 @@ export function renderFinalCut(
           ),
         )
       : null,
+    // 1.3.0：成片增强（一版多裁 / 插帧 / 超分可选）紧跟在成片预览之后
+    renderPostSection({
+      finalCut: opts.finalCut,
+      cropBusy: opts.cropBusy,
+      cropResult: opts.cropResult,
+      onCrop: opts.onCrop,
+      interpolating: opts.interpolating,
+      interpolateResult: opts.interpolateResult,
+      onInterpolate: opts.onInterpolate,
+      superresProbe: opts.superresProbe,
+      superresBusy: opts.superresBusy,
+      superresResult: opts.superresResult,
+      onSuperresolve: opts.onSuperresolve,
+      error: opts.postError,
+    }),
     // T3：投稿包放在最后 —— 它是「合成之后」的动作，顺序本身就是使用说明
     renderDeliverySection({
       delivery: opts.delivery,
       busy: opts.deliveryBusy,
       onGenerate: opts.onGenerateDelivery,
+      platforms: opts.deliveryPlatforms,
+      onTogglePlatform: opts.onToggleDeliveryPlatform,
     }),
   )
 }

@@ -39,9 +39,9 @@ import {
 
 // 创作台路径白名单判定对外可见：smoke 测试要在非 Windows 上验证 Windows 规则。
 export { isAllowedStoryRoot, evaluateStoryRoot, safeJoin }
-import { ffmpegStatus, dataRoot } from './ffmpeg.js'
+import { dataRoot, ffmpegStatus, interpolateFps, probeSuperResolution, superResolve } from './ffmpeg.js'
 import { statSync, createReadStream, mkdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, dirname, extname, join, relative, resolve as resolvePath, sep } from 'node:path'
 import { VENDOR_BASE_URLS, getVendorFromModel } from './vendors.js'
 import {
   KNOWN_VENDORS, configFilePath, describeVendors, findCustomModel, loadModelConfig,
@@ -55,9 +55,15 @@ import {
 // agent 工具三件套与更新检查：都只依赖宿主已有的能力，见各自文件头的说明。
 import { agentDir, listMediaIndex, registerAgentTools, saveAgentMedia, type AgentCallOptions, type AgentToolHost } from './agent-tools.js'
 import { applyUpdate, describeUpdate, startUpdateCheck, stopUpdateCheck } from './update-check.js'
+import { pickBest, scoreAesthetics, scoreImages } from './quality-engine.js'
+import { renderCrops } from './crop-engine.js'
 // 供冒烟脚本直接从构建产物驱动宿主侧能力（只做本插件自己模块的 re-export）。
 export { registerAgentTools } from './agent-tools.js'
 export { applyUpdate, checkForUpdate, currentVersion, describeUpdate, isNewerVersion } from './update-check.js'
+// 1.3.0 W3：新引擎能力对外可见，供 smoke-ui13 从 lib/index.js 直接断言。
+export { parseAestheticsResponse, pickBest, scoreAesthetics, scoreImage, scoreImages } from './quality-engine.js'
+export { PLATFORM_PROFILES } from './crop-engine.js'
+export { interpolateFps, probeSuperResolution, superResolve } from './ffmpeg.js'
 // 官方「插件配置」卡片的 schema。schemastery 是 devDependency，tsdown 会把它打进
 // bundle（自带一份，不依赖宿主版本），因此这里必须是**静态** import。
 import z from '@deepseek-ai/schemastery'
@@ -677,6 +683,187 @@ function serveMediaFile(req: IncomingMessage, res: ServerResponse, file: string)
   })
   createReadStream(file).pipe(res)
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// 1.3.0 W3：本地媒体 ref 解析 / 反向 URL 映射
+// ═══════════════════════════════════════════════════════════════════════
+
+/**
+ * 解析结果：客户端传进来的 ref 统一收敛成「已存在的绝对路径 + 可访问 URL」。
+ *
+ * 【为什么只认这两种形态】新接口（质量评分 / 一版多裁 / 插帧 / 超分）会把文件
+ * 真的交给 ffmpeg 或视觉模型；如果接受任意本机绝对路径，等于把整个文件系统
+ * 变成可读面。只接受：
+ *   1) 本插件的媒体 URL `/agnes-studio/api/media/...`（可带 http://host 前缀）；
+ *   2) 相对 dataRoot 的落盘路径 `agent/...`、`dramas/<id>/...`、`anchors/<id>/...`。
+ * 所有路径都再过一遍 containedPath / resolveDramaMedia / resolveAnchorMedia，
+ * 与媒体路由共用同一套防穿越规则。
+ */
+type LocalMediaKind = 'agent' | 'drama' | 'anchor'
+
+interface ResolvedMediaRef {
+  abs: string
+  kind: LocalMediaKind
+  /** drama / anchor 的 id；agent 为空串。 */
+  id: string
+  /** 所属根目录（agentDir / dramaDir(id) / anchorDir(id)）下的相对路径（POSIX 斜杠）。 */
+  name: string
+  /** 浏览器可直接打开的媒体 URL。 */
+  url: string
+}
+
+type MediaRefOutcome =
+  | { ok: true; ref: ResolvedMediaRef }
+  | { ok: false; status: number; error: string }
+
+const MEDIA_URL_PREFIX = '/agnes-studio/api/media/'
+
+/** 编码一段相对路径（逐段 encodeURIComponent，保留 `/`）。 */
+function encodeMediaPath(name: string): string {
+  return name.split('/').filter(s => s !== '').map(encodeURIComponent).join('/')
+}
+
+/**
+ * 绝对路径 → 媒体路由 URL（反向映射）。
+ *
+ * 规则与 `/agnes-studio/api/media/` 媒体路由保持一致：
+ *   agent/**        → /agnes-studio/api/media/agent/<rel>
+ *   dramas/<id>/**  → /agnes-studio/api/media/<id>/<rel>
+ *   anchors/<id>/<file> → /agnes-studio/api/media/anchor/<id>/<file>
+ * 其余目录（compose / covers / …）没有对应路由，返回空串 —— 不给 404 链接。
+ */
+function mediaUrlOfPath(absPath: string): string {
+  const root = resolvePath(dataRoot())
+  const target = resolvePath(absPath)
+  const rel = relative(root, target).split(sep).join('/')
+  if (rel === '' || rel === '..' || rel.startsWith('../') || rel.startsWith('/')) return ''
+  const parts = rel.split('/')
+  if (parts[0] === 'agent' && parts.length >= 2) {
+    return `${MEDIA_URL_PREFIX}agent/${parts.slice(1).map(encodeURIComponent).join('/')}`
+  }
+  if (parts[0] === 'dramas' && parts.length >= 3) {
+    return `${MEDIA_URL_PREFIX}${encodeURIComponent(parts[1]!)}/${parts.slice(2).map(encodeURIComponent).join('/')}`
+  }
+  // 口播媒体路由只放行单层文件名（resolveAnchorMedia 用 basename），子目录不生成链接
+  if (parts[0] === 'anchors' && parts.length === 3) {
+    return `${MEDIA_URL_PREFIX}anchor/${encodeURIComponent(parts[1]!)}/${encodeURIComponent(parts[2]!)}`
+  }
+  return ''
+}
+
+/**
+ * 把客户端 ref 解析成本地文件；不满足条件返回可读的 400/404（不抛）。
+ */
+function resolveMediaRef(raw: unknown): MediaRefOutcome {
+  const input = typeof raw === 'string' ? raw.trim() : ''
+  if (input === '') {
+    return { ok: false, status: 400, error: 'ref 为空：需要 /agnes-studio/api/media/... 或相对 dataRoot 的路径（如 agent/images/x.png）' }
+  }
+  let pathPart = input
+  if (/^https?:\/\//i.test(input)) {
+    try { pathPart = new URL(input).pathname } catch {
+      return { ok: false, status: 400, error: `ref 不是合法 URL：${input.slice(0, 120)}` }
+    }
+  }
+  let kind: LocalMediaKind | null = null
+  let id = ''
+  let name = ''
+  // 媒体 URL 形态（兼容带 query/hash）
+  if (pathPart.startsWith(MEDIA_URL_PREFIX)) {
+    const rest = pathPart.slice(MEDIA_URL_PREFIX.length).replace(/[?#][\s\S]*$/, '')
+    let segs: string[]
+    try { segs = rest.split('/').map(decodeURIComponent) } catch {
+      return { ok: false, status: 400, error: 'ref 的 URL 编码不合法' }
+    }
+    if (segs[0] === 'agent' && segs.length >= 2) {
+      kind = 'agent'; name = segs.slice(1).join('/')
+    } else if (segs[0] === 'anchor' && segs.length >= 3) {
+      kind = 'anchor'; id = segs[1]!; name = segs.slice(2).join('/')
+    } else if (segs[0] !== 'agent' && segs[0] !== 'anchor' && segs.length >= 2) {
+      kind = 'drama'; id = segs[0]!; name = segs.slice(1).join('/')
+    } else {
+      return { ok: false, status: 400, error: `无法识别的媒体地址：${input.slice(0, 120)}` }
+    }
+  } else {
+    // dataRoot 相对路径形态（不接收任意绝对路径）
+    let decoded = pathPart
+    try { decoded = decodeURIComponent(pathPart) } catch { /* 保留原样，交给后续校验拒绝 */ }
+    decoded = decoded.replace(/\\/g, '/').replace(/^\.\//, '')
+    if (decoded.startsWith('/') || /^[A-Za-z]:/.test(decoded)) {
+      return { ok: false, status: 400, error: '只接受媒体 URL 或相对 dataRoot 的路径（如 agent/images/x.png），不接受任意绝对路径' }
+    }
+    const segs = decoded.split('/').filter(s => s !== '')
+    if (segs[0] === 'agent' && segs.length >= 2) {
+      kind = 'agent'; name = segs.slice(1).join('/')
+    } else if (segs[0] === 'dramas' && segs.length >= 3) {
+      kind = 'drama'; id = segs[1]!; name = segs.slice(2).join('/')
+    } else if (segs[0] === 'anchors' && segs.length >= 3) {
+      kind = 'anchor'; id = segs[1]!; name = segs.slice(2).join('/')
+    } else {
+      return {
+        ok: false, status: 400,
+        error: `无法识别的 ref：${input.slice(0, 120)}（需要 /agnes-studio/api/media/... 或 agent/...、dramas/<id>/... 相对路径）`,
+      }
+    }
+  }
+  // 逐段校验：与 containedPath 同口径，空段 / . / .. 一律拒绝
+  const nameSegs = name.split('/')
+  if (nameSegs.length === 0 || nameSegs.some(s => s === '' || s === '.' || s === '..')) {
+    return { ok: false, status: 400, error: `ref 路径不合法：${input.slice(0, 120)}` }
+  }
+  let abs: string | null = null
+  if (kind === 'agent') {
+    abs = containedPath(agentDir(), ...nameSegs)
+    if (abs !== null) {
+      try { if (!statSync(abs).isFile()) abs = null } catch { abs = null }
+    }
+  } else if (kind === 'drama') {
+    if (!isSafeId(id)) return { ok: false, status: 400, error: `短剧 id 不合法：${id}` }
+    abs = resolveDramaMedia(id, name)
+  } else if (kind === 'anchor') {
+    if (!isSafeId(id)) return { ok: false, status: 400, error: `口播任务 id 不合法：${id}` }
+    if (name !== safeBasename(name)) {
+      return { ok: false, status: 400, error: '口播媒体只放行单层文件名（不支持子目录）' }
+    }
+    abs = resolveAnchorMedia(id, name)
+  }
+  if (abs === null) {
+    return { ok: false, status: 404, error: `ref 对应的文件不存在：${input.slice(0, 160)}` }
+  }
+  const url = kind === 'agent'
+    ? `${MEDIA_URL_PREFIX}agent/${encodeMediaPath(name)}`
+    : kind === 'drama'
+      ? `${MEDIA_URL_PREFIX}${encodeURIComponent(id)}/${encodeMediaPath(name)}`
+      : `${MEDIA_URL_PREFIX}anchor/${encodeURIComponent(id)}/${encodeURIComponent(name)}`
+  return { ok: true, ref: { abs, kind, id, name, url } }
+}
+
+/** 从请求体里取 ref 列表（refs / urls / rels 任一，兼容客户端旧写法）。 */
+function extractRefList(body: Record<string, unknown>): { ok: true; list: unknown[] } | { ok: false; error: string } {
+  const raw = Array.isArray(body.refs) ? body.refs
+    : Array.isArray(body.urls) ? body.urls
+      : Array.isArray(body.rels) ? body.rels
+        : null
+  if (raw === null) return { ok: false, error: '缺少 refs（字符串数组；也兼容 urls / rels 字段）' }
+  return { ok: true, list: raw }
+}
+
+/** 解析 JSON 请求体；空 body 当 {}，非法 JSON 返回可读错误。 */
+function parseJsonBody(raw: string): { ok: true; body: Record<string, unknown> } | { ok: false; error: string } {
+  if (raw.trim() === '') return { ok: true, body: {} }
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, error: '请求体必须是 JSON 对象' }
+    }
+    return { ok: true, body: parsed as Record<string, unknown> }
+  } catch {
+    return { ok: false, error: '请求体不是合法 JSON' }
+  }
+}
+
+/** 视频扩展名集合：一版多裁 / 插帧只面向视频成片（超分另有图片白名单）。 */
+const VIDEO_FILE_EXTS = new Set(['.mp4', '.mov', '.m4v', '.mkv', '.webm', '.avi', '.flv', '.ts', '.wmv'])
 
 // ═══════════════════════════════════════════════════════════════════════
 // 上游调用（面板代理与 agent 工具共用的唯一入口）
@@ -1610,6 +1797,316 @@ export function apply(ctx: Context, config?: Config): void {
             return
           }
           serveMediaFile(req, res, file)
+          return
+        }
+
+        // ── 1.3.0 W3：质量评分 / 自动挑最佳（本地 ffmpeg，不出网）────────────
+        if (path === '/agnes-studio/api/quality/score') {
+          if (method !== 'POST') {
+            jsonResponse(res, 405, { ok: false, error: 'method not allowed' })
+            return
+          }
+          try {
+            const parsed = parseJsonBody(await readBody(req))
+            if (!parsed.ok) { jsonResponse(res, 400, { ok: false, error: parsed.error }); return }
+            const listOutcome = extractRefList(parsed.body)
+            if (!listOutcome.ok) { jsonResponse(res, 400, { ok: false, error: listOutcome.error }); return }
+            const rawList = listOutcome.list
+            if (rawList.length === 0) { jsonResponse(res, 400, { ok: false, error: 'refs 不能为空' }); return }
+            if (rawList.length > 16) {
+              jsonResponse(res, 400, { ok: false, error: `一次最多评分 16 张（收到 ${rawList.length} 张），请分批或先按来源筛选` })
+              return
+            }
+            const refs: ResolvedMediaRef[] = []
+            for (const item of rawList) {
+              const resolved = resolveMediaRef(item)
+              if (!resolved.ok) { jsonResponse(res, resolved.status, { ok: false, error: resolved.error }); return }
+              refs.push(resolved.ref)
+            }
+            // 评分读的是本地文件指标：把解析后的绝对路径交给 engine（单张 ffmpeg 失败会
+            // 变成 ok:false 的结果项，不影响其它图片，也不把整个请求变成 500）。
+            const qualities = await scoreImages(refs.map(r => r.abs), { concurrency: 4 })
+            const baseResults = qualities.map((q, index) => ({
+              ...q,
+              index,
+              // 回传浏览器可访问的 URL（不是裸绝对路径），前端卡片才能直接对照
+              url: refs[index]!.url,
+              best: false,
+            }))
+            const pickItems: Array<{ url: string; index: number; quality?: number; grade?: string; [key: string]: unknown }> =
+              baseResults.map(r => ({
+                url: r.url,
+                index: r.index,
+                grade: r.grade,
+                // 无效画面（纯色等）与评分失败项不参与挑图：quality 留 undefined 让 pickBest 跳过
+                ...(r.ok && r.valid && Number.isFinite(r.score) ? { quality: r.score } : {}),
+              }))
+            const bestRanked = pickBest(pickItems, baseResults.length)
+            const bestIndex = bestRanked.length > 0 ? bestRanked[0]!.index : -1
+            const results = baseResults.map(r => ({ ...r, best: r.index === bestIndex }))
+            const top = bestRanked.map((p, rank) => ({
+              index: p.index,
+              url: p.item.url,
+              score: p.quality,
+              quality: p.quality,
+              grade: String(p.item.grade ?? ''),
+              rank,
+              best: rank === 0,
+            }))
+            jsonResponse(res, 200, { ok: true, results, top })
+          } catch (e) {
+            // 评分链路的任何异常都收敛成可读 JSON（不抛栈、不回 500）
+            jsonResponse(res, 200, { ok: false, error: e instanceof Error ? e.message : String(e) })
+          }
+          return
+        }
+
+        // ── 1.3.0 W3：美学分 + 人脸一致性（复用 handler 内 callVision）──────
+        if (path === '/agnes-studio/api/quality/vision') {
+          if (method !== 'POST') {
+            jsonResponse(res, 405, { ok: false, error: 'method not allowed' })
+            return
+          }
+          try {
+            const parsed = parseJsonBody(await readBody(req))
+            if (!parsed.ok) { jsonResponse(res, 400, { ok: false, error: parsed.error }); return }
+            const listOutcome = extractRefList(parsed.body)
+            if (!listOutcome.ok) { jsonResponse(res, 400, { ok: false, error: listOutcome.error }); return }
+            const rawList = listOutcome.list
+            if (rawList.length === 0) { jsonResponse(res, 400, { ok: false, error: 'refs 不能为空' }); return }
+            if (rawList.length > 16) {
+              jsonResponse(res, 400, { ok: false, error: `一次最多评估 16 张（收到 ${rawList.length} 张），请分批评估` })
+              return
+            }
+            const refs: ResolvedMediaRef[] = []
+            for (const item of rawList) {
+              const resolved = resolveMediaRef(item)
+              if (!resolved.ok) { jsonResponse(res, resolved.status, { ok: false, error: resolved.error }); return }
+              refs.push(resolved.ref)
+            }
+            let referencePath: string | undefined
+            if (typeof parsed.body.reference === 'string' && parsed.body.reference.trim() !== '') {
+              const refOutcome = resolveMediaRef(parsed.body.reference)
+              if (!refOutcome.ok) { jsonResponse(res, refOutcome.status, { ok: false, error: `参考图无效：${refOutcome.error}` }); return }
+              referencePath = refOutcome.ref.abs
+            }
+            const dimensions = typeof parsed.body.dimensions === 'string' && parsed.body.dimensions.trim() !== ''
+              ? parsed.body.dimensions.trim().slice(0, 500)
+              : undefined
+            // engine 契约里 callVision 收到的 maxTokens 是 900；多候选时模型还要逐张
+            // 输出 images 数组，900 容易把 JSON 截断成不可解析。这里在本路由内抬到
+            // 1600（不改 engine），减少「回复被截断」导致的 ok:false。
+            const visionCaller = (
+              messages: Array<{ role: 'system' | 'user'; content: unknown }>,
+              opts?: { maxTokens?: number },
+            ): Promise<string> => callVision(messages, {
+              maxTokens: Math.max(
+                typeof opts?.maxTokens === 'number' && Number.isFinite(opts.maxTokens) ? opts.maxTokens : 900,
+                1600,
+              ),
+            })
+            const result = await scoreAesthetics(visionCaller, refs.map(r => r.abs), {
+              reference: referencePath,
+              dimensions,
+            })
+            // 附带候选图的可访问 URL（与 refs 顺序一一对应）；engine 字段保持原样
+            jsonResponse(res, 200, { ...result, urls: refs.map(r => r.url) })
+          } catch (e) {
+            jsonResponse(res, 200, { ok: false, error: e instanceof Error ? e.message : String(e) })
+          }
+          return
+        }
+
+        // ── 1.3.0 W3：一版多裁（多平台尺寸适配）────────────────────────────
+        if (path === '/agnes-studio/api/crop') {
+          if (method !== 'POST') {
+            jsonResponse(res, 405, { ok: false, error: 'method not allowed' })
+            return
+          }
+          try {
+            const parsed = parseJsonBody(await readBody(req))
+            if (!parsed.ok) { jsonResponse(res, 400, { ok: false, error: parsed.error }); return }
+            const resolved = resolveMediaRef(parsed.body.ref)
+            if (!resolved.ok) { jsonResponse(res, resolved.status, { ok: false, error: resolved.error }); return }
+            const source = resolved.ref
+            // 口播目录的媒体路由只放行单层文件（resolveAnchorMedia 用 basename），
+            // crops/ 子目录打不开，所以不如直接明确说明不支持，而不是产出 404 链接。
+            if (source.kind === 'anchor') {
+              jsonResponse(res, 400, { ok: false, error: '一版多裁目前只支持短剧（dramas/）与生成产物（agent/）里的视频；口播目录的媒体路由不放行 crops/ 子目录' })
+              return
+            }
+            const ext = extname(source.abs).toLowerCase()
+            if (!VIDEO_FILE_EXTS.has(ext)) {
+              jsonResponse(res, 400, {
+                ok: false,
+                error: `一版多裁只支持视频文件（mp4/mov/webm/mkv 等），收到 ${ext || '无扩展名'}：请选成片视频`,
+              })
+              return
+            }
+            let profiles: string[] | undefined
+            if (parsed.body.profiles !== undefined) {
+              if (!Array.isArray(parsed.body.profiles)) {
+                jsonResponse(res, 400, { ok: false, error: 'profiles 需为平台 id 数组（省略即全部 8 个平台）' })
+                return
+              }
+              profiles = parsed.body.profiles.map(s => String(s))
+            }
+            let focus: { x: number; y: number } | undefined
+            if (parsed.body.focus !== undefined) {
+              const f = parsed.body.focus
+              if (f === null || typeof f !== 'object' || Array.isArray(f)) {
+                jsonResponse(res, 400, { ok: false, error: 'focus 需为 {x:0~1,y:0~1} 的对象' })
+                return
+              }
+              const fx = Number((f as Record<string, unknown>).x)
+              const fy = Number((f as Record<string, unknown>).y)
+              if (!Number.isFinite(fx) || !Number.isFinite(fy)) {
+                jsonResponse(res, 400, { ok: false, error: 'focus.x / focus.y 需为 0~1 的数字' })
+                return
+              }
+              focus = { x: fx, y: fy }
+            }
+            // 输出到源文件同目录的 crops/：drama/agent 的媒体路由本来就放行子目录，
+            // 不需要为了产出另开路由，也不会越过 dataRoot。
+            const outDir = join(dirname(source.abs), 'crops')
+            const report = await renderCrops(source.abs, {
+              outDir,
+              ...(profiles !== undefined && profiles.length > 0 ? { profiles } : {}),
+              ...(focus !== undefined ? { focus } : {}),
+            })
+            const outputs = report.outputs.map(o => ({
+              ...o,
+              url: o.ok && o.file !== '' ? mediaUrlOfPath(join(outDir, o.file)) : '',
+            }))
+            const reportWithUrls = { ...report, outputs }
+            jsonResponse(res, 200, {
+              ok: report.ok,
+              report: reportWithUrls,
+              outputs,
+              ...(report.ok ? {} : { error: report.errors.join('；') || '一版多裁失败' }),
+            })
+          } catch (e) {
+            jsonResponse(res, 200, { ok: false, error: e instanceof Error ? e.message : String(e) })
+          }
+          return
+        }
+
+        // ── 1.3.0 W3：插帧 60fps（minterpolate）───────────────────────────
+        if (path === '/agnes-studio/api/post/interpolate') {
+          if (method !== 'POST') {
+            jsonResponse(res, 405, { ok: false, error: 'method not allowed' })
+            return
+          }
+          try {
+            const parsed = parseJsonBody(await readBody(req))
+            if (!parsed.ok) { jsonResponse(res, 400, { ok: false, error: parsed.error }); return }
+            const resolved = resolveMediaRef(parsed.body.ref)
+            if (!resolved.ok) { jsonResponse(res, resolved.status, { ok: false, error: resolved.error }); return }
+            const source = resolved.ref
+            const ext = extname(source.abs).toLowerCase()
+            if (!VIDEO_FILE_EXTS.has(ext)) {
+              jsonResponse(res, 400, {
+                ok: false,
+                error: `插帧只支持视频文件（mp4/mov/webm/mkv 等），收到 ${ext || '无扩展名'}`,
+              })
+              return
+            }
+            let fps: number | undefined
+            if (parsed.body.fps !== undefined && parsed.body.fps !== null) {
+              fps = Number(parsed.body.fps)
+              if (!Number.isFinite(fps)) {
+                jsonResponse(res, 200, { ok: false, error: `目标帧率无效：${String(parsed.body.fps)}（需为 15~240 的数字）` })
+                return
+              }
+            }
+            // 固定输出 final-60fps.mp4（同目录，已存在则覆盖）：前端提示与下载名都有稳定预期
+            const output = join(dirname(source.abs), 'final-60fps.mp4')
+            const result = await interpolateFps(source.abs, output, fps === undefined ? undefined : { fps })
+            if (!result.ok) {
+              jsonResponse(res, 200, {
+                ok: false,
+                error: result.error || '插帧失败',
+                ...(result.outputFps !== undefined ? { outputFps: result.outputFps } : {}),
+              })
+              return
+            }
+            const url = mediaUrlOfPath(output)
+            if (url === '') {
+              jsonResponse(res, 200, { ok: false, error: '插帧已生成，但输出目录没有对应的媒体访问路由' })
+              return
+            }
+            jsonResponse(res, 200, {
+              ok: true,
+              url,
+              file: basename(output),
+              outputFps: result.outputFps ?? null,
+            })
+          } catch (e) {
+            jsonResponse(res, 200, { ok: false, error: e instanceof Error ? e.message : String(e) })
+          }
+          return
+        }
+
+        // ── 1.3.0 W3：超分可选组件探测（不下载、不安装、不联网）─────────────
+        if (path === '/agnes-studio/api/post/superres-probe') {
+          if (method !== 'GET') {
+            jsonResponse(res, 405, { ok: false, error: 'method not allowed' })
+            return
+          }
+          try {
+            const probe = await probeSuperResolution()
+            jsonResponse(res, 200, { ok: true, ...probe })
+          } catch (e) {
+            jsonResponse(res, 200, {
+              ok: false, available: false, gpu: false,
+              error: e instanceof Error ? e.message : String(e),
+            })
+          }
+          return
+        }
+
+        // ── 1.3.0 W3：超分（仅单张图片；缺组件诚实返回 unavailable）────────
+        if (path === '/agnes-studio/api/post/superresolve') {
+          if (method !== 'POST') {
+            jsonResponse(res, 405, { ok: false, error: 'method not allowed' })
+            return
+          }
+          try {
+            const parsed = parseJsonBody(await readBody(req))
+            if (!parsed.ok) { jsonResponse(res, 400, { ok: false, error: parsed.error }); return }
+            const resolved = resolveMediaRef(parsed.body.ref)
+            if (!resolved.ok) { jsonResponse(res, resolved.status, { ok: false, error: resolved.error }); return }
+            const source = resolved.ref
+            const scaleRaw = parsed.body.scale === undefined || parsed.body.scale === null ? 2 : Number(parsed.body.scale)
+            if (scaleRaw !== 2 && scaleRaw !== 4) {
+              jsonResponse(res, 200, { ok: false, error: `scale 仅支持 2 或 4（收到 ${String(parsed.body.scale)}）` })
+              return
+            }
+            const scale = scaleRaw as 2 | 4
+            const ext = extname(source.abs).toLowerCase()
+            // 输出名按引擎约定：同目录 <name>-x<scale>.png（real-esrgan 输出格式由扩展名决定）
+            const stem = basename(source.abs, ext)
+            const output = join(dirname(source.abs), `${stem}-x${scale}.png`)
+            // 非图片 / 视频由 superResolve 自身拒绝并返回可读原因（它先判扩展名再看组件），
+            // 这里不重复造一份判定，避免两处口径漂移。
+            const result = await superResolve(source.abs, output, { scale })
+            if (!result.ok) {
+              jsonResponse(res, 200, {
+                ok: false,
+                ...(result.unavailable ? { unavailable: true } : {}),
+                error: result.error || '超分失败',
+              })
+              return
+            }
+            const url = mediaUrlOfPath(output)
+            if (url === '') {
+              jsonResponse(res, 200, { ok: false, error: '超分已生成，但输出目录没有对应的媒体访问路由' })
+              return
+            }
+            jsonResponse(res, 200, { ok: true, url, file: basename(output) })
+          } catch (e) {
+            jsonResponse(res, 200, { ok: false, error: e instanceof Error ? e.message : String(e) })
+          }
           return
         }
 

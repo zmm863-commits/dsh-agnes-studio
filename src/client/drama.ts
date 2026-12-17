@@ -581,12 +581,58 @@ export interface DeliveryCopy {
   hashtags: string[];
 }
 
+/** 1.3.0：分平台文案（与宿主 PUBLISH_PLATFORMS / PlatformCopy 字段一致）。 */
+export interface PlatformCopyResult {
+  platform: string;
+  title: string;
+  description: string;
+  tags: string[];
+  notes?: string[];
+}
+
+/**
+ * 投稿平台清单（客户端硬编码一份，与宿主 `PUBLISH_PLATFORMS` 的 8 个 id 一一对应）。
+ * 为什么不在运行时向宿主拉：面板打开即可勾选，少一次请求；id 是跨包契约，
+ * 宿主侧 resolvePublishPlatforms 会拒绝未知 id，这里保持同名同序。
+ */
+export const PUBLISH_PLATFORM_OPTIONS: { id: string; name: string }[] = [
+  { id: 'douyin', name: '抖音' },
+  { id: 'kuaishou', name: '快手' },
+  { id: 'wechat-channels', name: '视频号' },
+  { id: 'xiaohongshu', name: '小红书' },
+  { id: 'bilibili', name: 'B站' },
+  { id: 'xigua', name: '西瓜视频' },
+  { id: 'youtube', name: 'YouTube' },
+  { id: 'youtube-shorts', name: 'YouTube Shorts' },
+];
+
+/**
+ * 一版多裁的客户端平台映射（与 crop-engine 的 PLATFORM_PROFILES 同 id 同名，
+ * 展示名带目标比例便于一眼看懂）。仅用于勾选/说明；实际宽高以宿主引擎为准。
+ */
+export const CROP_PROFILES: { id: string; name: string }[] = [
+  { id: 'douyin', name: '抖音 9:16' },
+  { id: 'kuaishou', name: '快手 9:16' },
+  { id: 'wechat-channels', name: '视频号 9:16' },
+  { id: 'xiaohongshu', name: '小红书 3:4' },
+  { id: 'bilibili', name: 'B站 16:9' },
+  { id: 'youtube', name: 'YouTube 16:9' },
+  { id: 'youtube-shorts', name: 'YouTube Shorts 9:16' },
+  { id: 'square', name: '方形 1:1' },
+];
+
 export interface DeliveryResult {
   ok: boolean;
   error?: string;
   dir?: string;
   covers?: DeliveryCover[];
   copy?: DeliveryCopy | null;
+  /** 1.3.0：分平台文案（按勾选平台生成；旧宿主不返回则为 undefined）。 */
+  platforms?: PlatformCopyResult[] | null;
+  /** 多平台文案来源：model = 文本模型；template = 模板降级。 */
+  platforms_source?: 'model' | 'template';
+  /** 结构化落盘 delivery/publish-copy.json 的引用（若生成）。 */
+  copy_json?: { file: string; url: string } | null;
   /** 所有没成的事都有人话原因（封面缺字、文案降级…），绝不静默。 */
   warnings?: string[];
 }
@@ -597,7 +643,7 @@ export interface DeliveryResult {
  */
 export async function generateDelivery(
   dramaId: string,
-  opts: { title?: string; style?: string; cover?: boolean; copy?: boolean } = {},
+  opts: { title?: string; style?: string; cover?: boolean; copy?: boolean; platforms?: string[] } = {},
 ): Promise<DeliveryResult> {
   try {
     const resp = await fetch(`${API_BASE}/drama/${dramaId}/delivery`, {
@@ -612,6 +658,145 @@ export async function generateDelivery(
     return data;
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : '投稿包生成失败' };
+  }
+}
+
+// ─── 1.3.0 成片增强：一版多裁 / 插帧 60fps / 超分可选组件 ─────────────────────
+
+export interface CropOutputResult {
+  id: string;
+  name: string;
+  file: string;
+  width: number;
+  height: number;
+  durationSec: number;
+  ok: boolean;
+  error?: string;
+  mode?: 'crop' | 'pad';
+  /** 由宿主反向映射出的可访问 URL；失败项为空串。 */
+  url?: string;
+}
+
+export interface CropApiResult {
+  ok: boolean;
+  error?: string;
+  report?: {
+    ok: boolean;
+    input: string;
+    outDir: string;
+    source: { width: number; height: number; durationSec: number; hasAudio: boolean };
+    outputs: CropOutputResult[];
+    warnings: string[];
+    errors: string[];
+  };
+  outputs?: CropOutputResult[];
+}
+
+/**
+ * 一版多裁：把成片按多平台规格裁/补边输出到源文件同目录 crops/。
+ * 宿主返回每项的 url（可直接打开/下载）；失败也在可读 error 里说明。
+ */
+export async function cropDramaCut(
+  ref: string,
+  opts: { profiles?: string[]; focus?: { x: number; y: number } } = {},
+): Promise<CropApiResult> {
+  try {
+    const resp = await fetch('/agnes-studio/api/crop', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ref,
+        ...(opts.profiles ? { profiles: opts.profiles } : {}),
+        ...(opts.focus ? { focus: opts.focus } : {}),
+      }),
+    });
+    const data = (await resp.json().catch(() => ({}))) as CropApiResult;
+    if (!resp.ok || data.ok !== true) {
+      return { ...data, ok: false, error: data.error || `一版多裁失败（HTTP ${resp.status}）` };
+    }
+    return data;
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : '一版多裁失败' };
+  }
+}
+
+export interface InterpolateResult {
+  ok: boolean;
+  url?: string;
+  file?: string;
+  /** 宿主回读的实际输出帧率（探测不到时为 null/缺省）。 */
+  outputFps?: number | null;
+  error?: string;
+}
+
+/** 插帧到目标帧率（默认 60fps），输出成片同目录 final-60fps.mp4。 */
+export async function interpolateDramaCut(ref: string, fps?: number): Promise<InterpolateResult> {
+  try {
+    const resp = await fetch('/agnes-studio/api/post/interpolate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ref, ...(fps !== undefined ? { fps } : {}) }),
+    });
+    const data = (await resp.json().catch(() => ({}))) as InterpolateResult;
+    if (!resp.ok || data.ok !== true) {
+      return { ...data, ok: false, error: data.error || `插帧失败（HTTP ${resp.status}）` };
+    }
+    return data;
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : '插帧失败' };
+  }
+}
+
+export interface SuperResProbeResult {
+  ok?: boolean;
+  available: boolean;
+  binary?: string;
+  variant?: string;
+  reason?: string;
+  gpu?: boolean;
+  error?: string;
+}
+
+/** 探测本机 realesrgan-ncnn-vulkan 可选组件（不联网、不安装）。 */
+export async function probeSuperRes(): Promise<SuperResProbeResult> {
+  try {
+    const resp = await fetch('/agnes-studio/api/post/superres-probe');
+    const data = (await resp.json().catch(() => ({}))) as SuperResProbeResult;
+    if (!resp.ok) {
+      return { available: false, error: data.error || `超分组件探测失败（HTTP ${resp.status}）` };
+    }
+    if (typeof data.available !== 'boolean') {
+      return { available: false, error: data.error || '超分组件探测响应缺少 available 字段' };
+    }
+    return data;
+  } catch (e) {
+    return { available: false, error: e instanceof Error ? e.message : '超分组件探测失败' };
+  }
+}
+
+export interface SuperResolveResult {
+  ok: boolean;
+  url?: string;
+  file?: string;
+  unavailable?: boolean;
+  error?: string;
+}
+
+/** 超分（可选组件，仅支持单张图片）：输出同目录 <name>-x<scale>.png。 */
+export async function superResolveDramaCut(ref: string, scale: 2 | 4 = 2): Promise<SuperResolveResult> {
+  try {
+    const resp = await fetch('/agnes-studio/api/post/superresolve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ref, scale }),
+    });
+    const data = (await resp.json().catch(() => ({}))) as SuperResolveResult;
+    if (!resp.ok || data.ok !== true) {
+      return { ...data, ok: false, error: data.error || `超分失败（HTTP ${resp.status}）` };
+    }
+    return data;
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : '超分失败' };
   }
 }
 
