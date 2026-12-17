@@ -6,6 +6,8 @@
  *   ② **ASR** 取每段台词（不让视觉模型猜台词 —— 实测会张冠李戴）；
  *   ③ **视觉模型两阶段**：先给全片首帧做整体理解（人物/场景/节奏），
  *      再逐镜给「前 1/3 + 后 1/3」两帧做景别/运镜/情绪/画面提示词；
+ *      切点密（平均镜头短）时把多镜的帧拼成宫格 + 带时间码清单一次调用，
+ *      压缩图片数与调用数；切点稀疏或镜头很少时保留逐镜两帧的高画质路径；
  *   ④ 最后由程序组装 —— 画面来自①③，台词来自②，两者不会互相污染。
  *
  * 任何一环不可用（例如宿主没有 ASR 服务）都**降级并如实标注**，
@@ -96,6 +98,138 @@ const SCENE_THRESHOLD = 0.32
 const MIN_SCENE_SEC = 0.8
 /** 最多分析多少个镜头（控制成本）。 */
 const MAX_SCENES = 24
+
+// ─── 0. 宫格方案（切点密度自适应） ─────────────────────────────────────────
+//
+// 为什么要有这一层：旧实现把每镜 2 帧、全片概览逐帧当独立 image_url 发给视觉模型，
+// 24 个镜头就要 1+24 次调用、最多 60 张图，绝大多数 token 花在「图片元数据重复」上，
+// 而模型对单镜的判断并不需要每帧都有 640px 的独立分辨率。把相邻镜头的帧拼成一张
+// contact sheet（宫格），配一段带时间码的格子清单，一次调用就能覆盖多个镜头。
+//
+// 为什么按「平均镜头时长」而不是只看镜头数：决定单格信息是否够用的不是绝对镜头数，
+// 而是每个镜头里画面变化有多快。平均镜头越短（切点越密），前后两帧的差异越小、
+// 单格缩到 320×180 仍足以看清主体/景别/运镜；反过来长镜头里细微的表演与光影变化
+// 需要高分辨率逐镜看，硬拼宫格反而丢质量，所以稀疏时保留逐镜模式。
+
+/** 宫格单格尺寸：原逐帧是 640×360，缩到一半线性尺寸（1/4 像素）。 */
+const GRID_TILE_W = 320
+const GRID_TILE_H = 180
+/** 平均镜头 ≥ 8s 视为稀疏/长镜头，保留逐镜两帧的较高画质。 */
+const SPARSE_AVG_SHOT_SEC = 8
+/** 平均镜头 ≥ 4s：轻量宫格 3×2 = 6 格，一次 3 个镜头。 */
+const LIGHT_AVG_SHOT_SEC = 4
+/** 平均镜头 ≥ 2s：标准宫格 4×2 = 8 格，一次 4 个镜头；更短则用 4×3 = 12 格 / 6 镜。 */
+const MEDIUM_AVG_SHOT_SEC = 2
+/** 镜头数 ≤ 4 时本来最多只要 8 张图，逐镜保留画质更划算。 */
+const GRID_MIN_SCENES = 5
+
+/** 一个格子在清单里的角色：镜内前段 / 镜内后段 / 全片概览。 */
+export type GridCellPart = 'head' | 'tail' | 'overview'
+
+/** 宫格清单里的一格（1 起编号，行优先：从左到右、从上到下）。 */
+export interface GridCellRef {
+  /** 第几格（1 起）。 */
+  cell: number
+  /** 该格画面的时间码（秒）。 */
+  t: number
+  /** 对应镜头号（1 起）；概览格填该时刻所处镜头，未知为 0。 */
+  sceneIndex: number
+  part: GridCellPart
+}
+
+/** 宫格排布方案：`chooseGridPlan` 的返回值，纯函数可测。 */
+export interface GridPlan {
+  mode: 'per-scene' | 'grid'
+  /** 宫格列数；per-scene 模式为 0。 */
+  cols: number
+  /** 宫格行数；per-scene 模式为 0。 */
+  rows: number
+  /** 每张拼图的总格数 = cols × rows（per-scene 为 0）。 */
+  cellsPerSheet: number
+  /** 一次视觉调用覆盖的镜头数（per-scene 为 1）。 */
+  scenesPerCall: number
+  /** 每镜送入视觉模型的帧数（两种模式都保留 2：前段 + 后段）。 */
+  framesPerScene: number
+  /** 单格渲染尺寸。 */
+  tileWidth: number
+  tileHeight: number
+  /** 切点密度（镜头/秒）；时长未知为 0。 */
+  cutsPerSec: number
+}
+
+/**
+ * 按镜头数与时长选出宫格方案。
+ *
+ * 档位规则（为什么这么定见函数上方说明）：
+ *  - 镜头 ≤ 4：逐镜（`per-scene`），成本本来就低，不牺牲画质；
+ *  - 平均镜头 ≥ 8s（切点稀疏）：逐镜，长镜头里前后段差异需要看细节；
+ *  - 平均镜头 4–8s：3×2（6 格 / 3 镜每调）；镜头已经较短，拼图收益明显；
+ *  - 平均镜头 2–4s：4×2（8 格 / 4 镜每调）；
+ *  - 平均镜头 < 2s（切点很密）：4×3（12 格 / 6 镜每调），单镜只保留前后两格。
+ *
+ * 取整规则：每镜固定 2 帧，所以 `scenesPerCall = cellsPerSheet / cellsPerSheet 所需` 必须整除，
+ * 三档格子数（6/8/12）都是偶数且分别整除 2 → 3/4/6 镜，**每一格都对应真实帧**，不留空格。
+ * 时长为 0/非法（理论上 analyzeVideo 会先拒绝）时按镜头数兜底分档，避免除零。
+ *
+ * @param sceneCount - 镜头数（会被向下取整并限制为非负）。
+ * @param durationSec - 视频总时长（秒）。
+ */
+export function chooseGridPlan(sceneCount: number, durationSec: number): GridPlan {
+  const count = Number.isFinite(sceneCount) ? Math.max(0, Math.floor(sceneCount)) : 0
+  const duration = Number.isFinite(durationSec) ? Math.max(0, durationSec) : 0
+  const cutsPerSec = duration > 0 ? Number((count / duration).toFixed(3)) : 0
+
+  const perScene = (): GridPlan => ({
+    mode: 'per-scene', cols: 0, rows: 0, cellsPerSheet: 0,
+    scenesPerCall: 1, framesPerScene: 2,
+    tileWidth: GRID_TILE_W, tileHeight: GRID_TILE_H, cutsPerSec,
+  })
+
+  if (count < GRID_MIN_SCENES) return perScene()
+
+  let cols: number
+  let rows: number
+  if (duration <= 0) {
+    // 时长未知只能按镜头数兜底：越多的镜头默认越密，不因此回退到逐镜。
+    if (count <= 8) { cols = 3; rows = 2 }
+    else if (count <= 16) { cols = 4; rows = 2 }
+    else { cols = 4; rows = 3 }
+  } else {
+    const avgShot = duration / count
+    if (avgShot >= SPARSE_AVG_SHOT_SEC) return perScene()
+    if (avgShot >= LIGHT_AVG_SHOT_SEC) { cols = 3; rows = 2 }
+    else if (avgShot >= MEDIUM_AVG_SHOT_SEC) { cols = 4; rows = 2 }
+    else { cols = 4; rows = 3 }
+  }
+
+  const cellsPerSheet = cols * rows
+  return {
+    mode: 'grid',
+    cols,
+    rows,
+    cellsPerSheet,
+    // 每镜 2 帧；三档格子数都能被 2 整除，所以一次覆盖的镜头数是整数、没有空格子。
+    scenesPerCall: cellsPerSheet / 2,
+    framesPerScene: 2,
+    tileWidth: GRID_TILE_W,
+    tileHeight: GRID_TILE_H,
+    cutsPerSec,
+  }
+}
+
+/**
+ * 在整段时长上等间距取 count 个时间点（每段中点，避免正好落在切点边界上）。
+ * 全片概览宫格用：不看切点，均匀覆盖整段视频。
+ */
+export function evenSampleTimes(durationSec: number, count: number): number[] {
+  const duration = Number.isFinite(durationSec) ? Math.max(0, durationSec) : 0
+  const n = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0
+  if (duration <= 0 || n === 0) return []
+  return Array.from({ length: n }, (_, i) => {
+    const raw = ((i + 0.5) / n) * duration
+    return Number(Math.min(Math.max(0, raw), Math.max(0, duration - 0.05)).toFixed(3))
+  })
+}
 
 // ─── 1. 时长与切点 ─────────────────────────────────────────────────────────
 
@@ -197,6 +331,51 @@ async function grabFrame(videoPath: string, atSec: number, dir: string, tag: str
     '-y', '-ss', atSec.toFixed(3), '-i', videoPath,
     '-frames:v', '1', '-vf', 'scale=640:-2', '-q:v', '4', out,
   ], 60_000)
+  if (!res.ok) return ''
+  try {
+    const buf = await readFile(out)
+    return `data:image/jpeg;base64,${buf.toString('base64')}`
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * 把多个时间点的帧用 ffmpeg 拼成一张宫格图（contact sheet）。
+ *
+ * 一次 ffmpeg 调用完成：每个时间点作为一路 `-ss` 输入 → `trim` 取该路首帧 →
+ * 用 `scale`+`pad` 等比缩放进固定 320×180 格（黑边不拉伸，竖屏视频也不会变形）→
+ * `concat` 成连续帧序列 → `tile=cols×rows` 拼成一张图。**不依赖 drawtext/字体**，
+ * 格子与时间码的对应关系由文本清单给出。
+ *
+ * 任意一路失败/输入数量与期望不符都会返回空串，由调用方降级回逐帧路径。
+ *
+ * @param times - 按「从左到右、从上到下」排列的时间点（长度应等于 cols*rows）。
+ * @returns `data:image/jpeg;base64,...`，失败返回空串。
+ */
+async function grabSheet(
+  videoPath: string,
+  times: number[],
+  dir: string,
+  tag: string,
+  cols: number,
+  rows: number,
+): Promise<string> {
+  if (times.length === 0 || cols <= 0 || rows <= 0 || times.length !== cols * rows) return ''
+  const out = join(dir, `${tag}.jpg`)
+  const args: string[] = ['-y']
+  for (const t of times) {
+    args.push('-ss', Math.max(0, t).toFixed(3), '-i', videoPath)
+  }
+  const tileFilter = (index: number): string =>
+    `[${index}:v]trim=end_frame=1,setpts=PTS-STARTPTS,` +
+    `scale=${GRID_TILE_W}:${GRID_TILE_H}:force_original_aspect_ratio=decrease,` +
+    `pad=${GRID_TILE_W}:${GRID_TILE_H}:(ow-iw)/2:(oh-ih)/2:color=black[v${index}]`
+  const filters = times.map((_, i) => tileFilter(i)).join(';')
+  const labels = times.map((_, i) => `[v${i}]`).join('')
+  const filter = `${filters};${labels}concat=n=${times.length}:v=1:a=0,tile=${cols}x${rows}[out]`
+  args.push('-filter_complex', filter, '-map', '[out]', '-frames:v', '1', '-q:v', '3', out)
+  const res = await ffmpeg(args, 120_000)
   if (!res.ok) return ''
   try {
     const buf = await readFile(out)
@@ -310,6 +489,158 @@ export async function analyzeScene(
   }
 }
 
+/** 单镜结构化字段（不含由程序填写的 index/start/end/frames）。 */
+export type SceneShotFields = Omit<SceneAnalysis, 'index' | 'start' | 'end' | 'frames'>
+
+/** 把模型返回的一条镜头对象归一成 SceneShotFields；缺字段/非对象都不抛错。 */
+function shotFromJson(raw: unknown, dialogue: string): SceneShotFields {
+  const item = (raw !== null && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  return {
+    description: String(item.description ?? '').trim(),
+    prompt: String(item.prompt ?? '').trim(),
+    shotSize: String(item.shotSize ?? '').trim(),
+    camera: String(item.camera ?? '').trim(),
+    mood: String(item.mood ?? '').trim(),
+    dialogue,
+    speaker: String(item.speaker ?? '').trim(),
+  }
+}
+
+/** 格子的中文标签（前段/后段/概览）。 */
+function gridCellLabel(part: GridCellPart): string {
+  return part === 'head' ? '前段' : part === 'tail' ? '后段' : '全片概览'
+}
+
+/**
+ * 阶段一（宫格版）：一张全片概览宫格 + 格子时间码清单 + 台词 → 宏观理解。
+ *
+ * 与 `analyzeDigest` 输出同构、prompt 字段口径相同，只是把最多 12 张独立图片压成 1 张，
+ * 让模型按清单里的 `t=xx.xxs` 把格子映射回画面时间。
+ */
+export async function analyzeDigestSheet(
+  sheetUrl: string,
+  cells: GridCellRef[],
+  transcript: string,
+  callVision: VisionCaller,
+  cols: number,
+  rows: number,
+): Promise<VideoDigest> {
+  const system =
+    '你是资深影视剪辑分析师。用户给你一张**宫格拼图（contact sheet）**和它的格子时间码清单（按从左到右、从上到下编号），' +
+    '以及整段视频的台词转写。宫格是整段视频按时间均匀采样的若干帧。\n' +
+    '请输出**严格 JSON**（不要 markdown 代码块、不要解释），字段：\n' +
+    '{"summary":"一句话概括整段视频","characters":["人物/角色外观要点"],"settings":["场景与环境"],"pacing":"剪辑节奏（快/慢、平均镜头长度感受）","style":"影调与整体风格"}\n' +
+    '要求：只写你能从画面/台词里确认的内容；不确定就留空数组或空串，不要编造。'
+
+  const manifest = cells
+    .map(c => `第 ${c.cell} 格 t=${c.t.toFixed(2)}s，对应镜头 ${c.sceneIndex === 0 ? '—' : c.sceneIndex}（${gridCellLabel(c.part)}）`)
+    .join('\n')
+  const user = [
+    {
+      type: 'text',
+      text:
+        `拼图 ${cols} 列 × ${rows} 行，共 ${cells.length} 格（行优先：从左到右、从上到下）。\n` +
+        `格子清单：\n${manifest}\n` +
+        `台词转写如下：\n${transcript === '' ? '（无台词数据）' : transcript}`,
+    },
+    { type: 'image_url', image_url: { url: sheetUrl } },
+  ]
+
+  const raw = await callVision([
+    { role: 'system', content: system },
+    { role: 'user', content: user },
+  ], { maxTokens: 800 })
+
+  const parsed = extractJson<Partial<VideoDigest>>(raw)
+  return {
+    summary: String(parsed?.summary ?? '').trim(),
+    characters: Array.isArray(parsed?.characters) ? parsed.characters.map(String).slice(0, 8) : [],
+    settings: Array.isArray(parsed?.settings) ? parsed.settings.map(String).slice(0, 8) : [],
+    pacing: String(parsed?.pacing ?? '').trim(),
+    style: String(parsed?.style ?? '').trim(),
+  }
+}
+
+/** 一次宫格调用覆盖的镜头（带时间点，供清单与结果组装共用）。 */
+export interface GridSceneInput {
+  index: number
+  start: number
+  end: number
+  headT: number
+  tailT: number
+}
+
+/**
+ * 阶段二（宫格版）：一次调用覆盖多个镜头，每镜在拼图上连续占 2 格（前段/后段）。
+ *
+ * 文本里逐格列出 `第 N 格 t=xx.xxs，对应镜头 i 前段/后段`，保证模型能把格子映射回镜头；
+ * 要求模型按镜头输出 JSON 数组，解析时优先按 `index` 对齐，缺项再按位置兜底，
+ * 缺字段的镜头填空串——宁可信息少，也不把别的镜头画面挪过来或瞎编。
+ *
+ * @returns 与 `scenes` 等长、顺序一致的镜头字段数组。
+ */
+export async function analyzeSceneBatch(
+  scenes: GridSceneInput[],
+  sheetUrl: string,
+  dialogue: string,
+  callVision: VisionCaller,
+  cols: number,
+  rows: number,
+): Promise<SceneShotFields[]> {
+  if (scenes.length === 0) return []
+  const system =
+    '你是资深分镜师。用户给你一张**多镜头宫格拼图（contact sheet）**和带时间码的格子清单。\n' +
+    '拼图按从左到右、从上到下排列，格子编号从 1 开始；每个镜头连续占 2 格：先「前段」（镜内 1/3 处），再「后段」（镜内 2/3 处）。\n' +
+    '请按镜头逐条输出**严格 JSON 数组**（不要 markdown、不要解释），每个镜头一个对象，字段：\n' +
+    '[{"index":1,"description":"这一镜发生了什么（主体+动作+环境）","prompt":"可直接用于视频生成的完整画面提示词（主体+动作+场景+运镜+光线+色彩+风格）","shotSize":"景别（特写/近景/中景/全景/远景）","camera":"运镜（固定/摇/移/推/拉/跟随/手持）","mood":"情绪基调","speaker":"说话人（能从台词判断时填，否则空串）"}]\n' +
+    '要求：每镜只根据清单里属于它的格子判断，不要把不同镜头的画面混在一起；台词只用来判断说话人与语气，不要拿台词去编画面；' +
+    '输出条数与清单里的镜头数一致，index 用清单里的镜头号。'
+
+  const cells: GridCellRef[] = []
+  const lines: string[] = []
+  let cellNo = 1
+  for (const scene of scenes) {
+    for (const [part, t] of [['head', scene.headT], ['tail', scene.tailT]] as Array<['head' | 'tail', number]>) {
+      cells.push({ cell: cellNo, t, sceneIndex: scene.index, part })
+      lines.push(
+        `第 ${cellNo} 格 t=${t.toFixed(2)}s，对应镜头 ${scene.index} ${gridCellLabel(part)}` +
+        `（镜头 ${scene.index}：${scene.start.toFixed(1)}s–${scene.end.toFixed(1)}s）`,
+      )
+      cellNo++
+    }
+  }
+  const user = [
+    {
+      type: 'text',
+      text:
+        `本次共 ${scenes.length} 个镜头、${cells.length} 格；拼图 ${cols} 列 × ${rows} 行，按从左到右、从上到下编号。\n` +
+        `格子清单：\n${lines.join('\n')}\n` +
+        `台词转写（仅用于判断说话人与语气）：${dialogue === '' ? '（无）' : dialogue}`,
+    },
+    { type: 'image_url', image_url: { url: sheetUrl } },
+  ]
+
+  const raw = await callVision([
+    { role: 'system', content: system },
+    { role: 'user', content: user },
+  ], { maxTokens: Math.max(700, Math.min(2400, 420 * scenes.length)) })
+
+  const parsed = extractJson<unknown>(raw)
+  let items: unknown[] = []
+  if (Array.isArray(parsed)) {
+    items = parsed
+  } else if (parsed !== null && typeof parsed === 'object') {
+    const obj = parsed as Record<string, unknown>
+    const list = obj.scenes ?? obj.results ?? obj.items
+    if (Array.isArray(list)) items = list
+  }
+  return scenes.map((scene, i) => {
+    const matched = items.find(item =>
+      item !== null && typeof item === 'object' && Number((item as Record<string, unknown>).index) === scene.index)
+    return shotFromJson(matched ?? items[i], dialogue)
+  })
+}
+
 // ─── 4. 编排 ───────────────────────────────────────────────────────────────
 
 export interface AnalyzeOptions {
@@ -342,21 +673,84 @@ export async function analyzeVideo(options: AnalyzeOptions): Promise<VideoAnalys
     const { scenes: bounds, mode } = buildScenes(cuts, durationSec)
     if (mode === 'even') warnings.push('未检测到明显切点，按等分处理（画面可能跨镜）')
 
-    // 抽帧：每镜取 1/3 与 2/3 两处
-    onProgress?.('抽取关键帧…', 30)
-    const frameSets: Array<{ head: string; tail: string; headT: number; tailT: number }> = []
-    for (let i = 0; i < bounds.length; i++) {
-      const { start, end } = bounds[i]
-      const headT = start + (end - start) / 3
-      const tailT = start + ((end - start) * 2) / 3
-      const head = await grabFrame(videoPath, headT, dir, `s${i}-head`)
-      const tail = await grabFrame(videoPath, tailT, dir, `s${i}-tail`)
-      frameSets.push({ head, tail, headT, tailT })
+    // 每镜取 1/3 与 2/3 两处的时间点；逐镜与宫格两种模式共用这份映射，
+    // 所以结果里的 scenes[].frames 字段不会因走宫格而变化。
+    const timings = bounds.map(({ start, end }, i) => ({
+      index: i + 1,
+      start,
+      end,
+      headT: start + (end - start) / 3,
+      tailT: start + ((end - start) * 2) / 3,
+    }))
+    const plan = chooseGridPlan(timings.length, durationSec)
+
+    // 逐镜模式是刻意保留的高画质路径（镜头少或切点稀疏），也如实告知本次未用宫格。
+    if (plan.mode === 'per-scene') {
+      warnings.push(
+        timings.length < GRID_MIN_SCENES
+          ? `镜头数较少（${timings.length} 个），采用逐镜两帧模式（未使用宫格）`
+          : '平均镜头较长（切点稀疏），采用逐镜两帧模式（未使用宫格）',
+      )
     }
-    const firstFrames: FrameRef[] = frameSets
-      .map((f, i) => ({ t: bounds[i].start, url: f.head }))
-      .filter(f => f.url !== '')
-    if (firstFrames.length === 0) throw new Error('抽帧失败：无法从该视频读出任何画面')
+
+    // 宫格模式：先把一批镜头（每镜 2 帧）拼成一张图；任一张失败就整体降级回逐帧，
+    // 不在「一半宫格一半逐帧」的混合状态下产生难解释的 warnings。
+    interface SheetBatch {
+      scenes: GridSceneInput[]
+      cells: GridCellRef[]
+      url: string
+    }
+    let useGrid = plan.mode === 'grid'
+    let sheetBatches: SheetBatch[] = []
+    let digestSheetUrl = ''
+    let digestTimes: number[] = []
+    if (useGrid) {
+      onProgress?.('抽取关键帧并拼宫格…', 30)
+      const expectedBatches = Math.ceil(timings.length / plan.scenesPerCall)
+      const built: SheetBatch[] = []
+      for (let offset = 0; offset < timings.length; offset += plan.scenesPerCall) {
+        const chunk = timings.slice(offset, offset + plan.scenesPerCall)
+        const times: number[] = []
+        const cells: GridCellRef[] = []
+        let cellNo = 1
+        for (const scene of chunk) {
+          times.push(scene.headT, scene.tailT)
+          cells.push({ cell: cellNo++, t: scene.headT, sceneIndex: scene.index, part: 'head' })
+          cells.push({ cell: cellNo++, t: scene.tailT, sceneIndex: scene.index, part: 'tail' })
+        }
+        const url = await grabSheet(videoPath, times, dir, `sheet-${built.length}`, plan.cols, plan.rows)
+        if (url === '') break
+        built.push({ scenes: chunk, cells, url })
+      }
+      if (built.length !== expectedBatches) {
+        useGrid = false
+        warnings.push('宫格拼接失败（ffmpeg tile），已退回逐镜抽帧两帧模式')
+      } else {
+        sheetBatches = built
+        digestTimes = evenSampleTimes(durationSec, plan.cellsPerSheet)
+        digestSheetUrl = await grabSheet(videoPath, digestTimes, dir, 'digest-sheet', plan.cols, plan.rows)
+        if (digestSheetUrl === '') warnings.push('全片概览宫格拼接失败，概览退回逐帧输入')
+      }
+    }
+
+    // 逐帧路径（也是宫格失败时的降级路径）：每镜 2 张独立图。
+    let frameSets: Array<{ head: string; tail: string; headT: number; tailT: number }> = []
+    let firstFrames: FrameRef[] = []
+    if (!useGrid) {
+      onProgress?.('抽取关键帧…', 30)
+      for (let i = 0; i < timings.length; i++) {
+        const { headT, tailT } = timings[i]
+        const head = await grabFrame(videoPath, headT, dir, `s${i}-head`)
+        const tail = await grabFrame(videoPath, tailT, dir, `s${i}-tail`)
+        frameSets.push({ head, tail, headT, tailT })
+      }
+      firstFrames = frameSets
+        .map((f, i) => ({ t: bounds[i].start, url: f.head }))
+        .filter(f => f.url !== '')
+      if (firstFrames.length === 0) throw new Error('抽帧失败：无法从该视频读出任何画面')
+      const missingFrames = frameSets.reduce((sum, f) => sum + (f.head === '' ? 1 : 0) + (f.tail === '' ? 1 : 0), 0)
+      if (missingFrames > 0) warnings.push(`逐帧抽取有 ${missingFrames} 帧失败，缺失画面已跳过`)
+    }
 
     // ASR（可选）
     let transcript = ''
@@ -381,26 +775,78 @@ export async function analyzeVideo(options: AnalyzeOptions): Promise<VideoAnalys
 
     // 阶段一
     onProgress?.('整体理解…', 55)
-    const digest = await analyzeDigest(firstFrames, transcript, callVision)
+    let digest: VideoDigest
+    if (useGrid && digestSheetUrl !== '') {
+      const cells: GridCellRef[] = digestTimes.map((t, i) => ({
+        cell: i + 1,
+        t,
+        sceneIndex: sceneIndexAt(t, bounds),
+        part: 'overview',
+      }))
+      digest = await analyzeDigestSheet(digestSheetUrl, cells, transcript, callVision, plan.cols, plan.rows)
+    } else {
+      // 宫格路径下概览拼图失败：先尝试逐帧抽首帧（最多 12 张，与旧版 slice(0,12) 一致）。
+      if (useGrid && firstFrames.length === 0) {
+        for (let i = 0; i < Math.min(timings.length, 12); i++) {
+          const url = await grabFrame(videoPath, timings[i].headT, dir, `d${i}`)
+          if (url !== '') firstFrames.push({ t: timings[i].start, url })
+        }
+      }
+      if (firstFrames.length === 0) {
+        // 连首帧都抽不出：退而用第一张镜头宫格做整体概览（画面已在手里，不再依赖抽帧）。
+        const fallback = sheetBatches[0]
+        digest = await analyzeDigestSheet(
+          fallback.url, fallback.cells, transcript, callVision, plan.cols, plan.rows,
+        )
+      } else {
+        digest = await analyzeDigest(firstFrames, transcript, callVision)
+      }
+    }
 
     // 阶段二
     const scenes: SceneAnalysis[] = []
-    for (let i = 0; i < bounds.length; i++) {
-      const { start, end } = bounds[i]
-      const frames = frameSets[i]
-      onProgress?.(`分析第 ${i + 1}/${bounds.length} 镜…`, 55 + Math.round((i / bounds.length) * 40))
-      const shot = await analyzeScene(
-        i + 1, start, end, frames.head, frames.tail,
-        hasSpeech ? transcript : '',
-        callVision,
-      )
-      scenes.push({
-        index: i + 1,
-        start: Number(start.toFixed(2)),
-        end: Number(end.toFixed(2)),
-        frames: [Number(frames.headT.toFixed(2)), Number(frames.tailT.toFixed(2))],
-        ...shot,
-      })
+    const sceneDialogue = hasSpeech ? transcript : ''
+    if (useGrid) {
+      for (let b = 0; b < sheetBatches.length; b++) {
+        const batch = sheetBatches[b]
+        const first = batch.scenes[0].index
+        const last = batch.scenes[batch.scenes.length - 1].index
+        onProgress?.(
+          `分析第 ${first}–${last}/${timings.length} 镜（宫格 ${b + 1}/${sheetBatches.length}）…`,
+          55 + Math.round((b / sheetBatches.length) * 40),
+        )
+        const shots = await analyzeSceneBatch(
+          batch.scenes, batch.url, sceneDialogue, callVision, plan.cols, plan.rows,
+        )
+        for (let k = 0; k < batch.scenes.length; k++) {
+          const s = batch.scenes[k]
+          scenes.push({
+            index: s.index,
+            start: Number(s.start.toFixed(2)),
+            end: Number(s.end.toFixed(2)),
+            frames: [Number(s.headT.toFixed(2)), Number(s.tailT.toFixed(2))],
+            ...shots[k],
+          })
+        }
+      }
+    } else {
+      for (let i = 0; i < bounds.length; i++) {
+        const { start, end } = bounds[i]
+        const frames = frameSets[i]
+        onProgress?.(`分析第 ${i + 1}/${bounds.length} 镜…`, 55 + Math.round((i / bounds.length) * 40))
+        const shot = await analyzeScene(
+          i + 1, start, end, frames.head, frames.tail,
+          sceneDialogue,
+          callVision,
+        )
+        scenes.push({
+          index: i + 1,
+          start: Number(start.toFixed(2)),
+          end: Number(end.toFixed(2)),
+          frames: [Number(frames.headT.toFixed(2)), Number(frames.tailT.toFixed(2))],
+          ...shot,
+        })
+      }
     }
 
     onProgress?.('整理结果…', 98)
@@ -408,6 +854,14 @@ export async function analyzeVideo(options: AnalyzeOptions): Promise<VideoAnalys
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+}
+
+/** 时刻 t 落在哪个镜头（1 起）；不在任何区间时归到最后一个镜头。 */
+function sceneIndexAt(t: number, bounds: Array<{ start: number; end: number }>): number {
+  for (let i = 0; i < bounds.length; i++) {
+    if (t >= bounds[i].start && t < bounds[i].end) return i + 1
+  }
+  return bounds.length
 }
 
 /** 把分析结果导出成可打印 HTML（墨影 report 模块的等价物）。 */
