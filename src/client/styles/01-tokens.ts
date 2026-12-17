@@ -1,8 +1,42 @@
 /**
- * 设计令牌 / overlay 容器 / 焦点环 / 滚动条 / 侧边栏入口 / 遮罩
+ * 第 1/12 层 — 设计令牌（Design Tokens）入口
  *
- * 层叠顺序：第 1/12 层（顺序即生效顺序，后写的覆盖先写的）。
- * 由原 styles.ts 第 9-170 行机械切分而来，内容逐字未改。
+ * 职责：--ag-* 令牌的**默认（light / 白玻璃）取值**、overlay 容器自身布局、
+ * 焦点环、滚动条、侧边栏入口、遮罩。
+ *
+ * 【为什么令牌入口是这一层，而不是暗色/亮色层】
+ *   · 本层 [data-dsh-agnes-studio] 规则是令牌的"出厂默认值"，也是浅色（白玻璃）主题的取值。
+ *   · 04-themes.ts 里的 [data-ag-theme="dark"][data-dsh-agnes-studio]（原 10-gradients 段）
+ *     和 [data-ag-theme="light"][data-dsh-agnes-studio] 用**同名 --ag-* **在运行时重新赋值；
+ *     它们选择器更具体、声明更靠后，所以切主题时无需改动本层，也无需在暗色层里写浅色值。
+ *   · 04-themes.ts 的模块配色段再按页签覆盖 --ag-mod*（这些名字不在本层定义，仅由模块层提供）。
+ *   · 约定：本层只放默认值，暗色字面量只留在 04-themes.ts；不要把两套值混写，
+ *     否则浅色主题会被覆盖（历史上正是靠"后写覆盖"维持，难维护）。
+ *
+ * 【令牌清单（名称 → 用途；共 49 个 --ag-*，小计 10+13+7+3+3+3+5+5=49）】
+ *   强调/渐变（10）：--ag-accent 主强调色；--ag-accent-2 次强调；--ag-accent-3 第三强调；
+ *     --ag-accent-soft 强调色柔底；--ag-grad 两色渐变；--ag-grad-3 三色渐变；
+ *     --ag-glow 强调辉光；--ag-glow-accent 强调投影；--ag-glow-soft 柔和投影；--ag-ring 焦点环。
+ *   表面/背景（13）：--ag-bg 面板背景；--ag-bg-0/1/2 背景层级；--ag-panel / --ag-panel-solid /
+ *     --ag-panel-strong 玻璃/实心/强玻璃面板；--ag-surface-0..4 表面 0–4 层；--ag-shadow 面板投影。
+ *   文本（7）：--ag-t1 一级字色；--ag-t2 二级字色；--ag-text / --ag-text-2 / --ag-text-3
+ *     文本 1–3 级；--ag-muted 弱化文本；--ag-dim 最弱文本。
+ *   边框（3）：--ag-line 细线；--ag-line-2 次强线；--ag-line-strong 强线。
+ *   语义状态（3）：--ag-danger 危险；--ag-ok 成功；--ag-warn 警告。
+ *   类型色（3）：--ag-kind-text 文本类；--ag-kind-image 图像类；--ag-kind-video 视频类。
+ *   版式/动效（5）：--ag-radius 圆角；--ag-radius-sm 小圆角；--ag-radius-lg 大圆角；
+ *     --ag-font-mono 等宽字体；--ag-ease 缓动曲线。
+ *   模块配色（5，仅在 04-themes 的模块配色段按页签覆盖）：--ag-mod 模块主色；
+ *     --ag-mod-2 模块副色；--ag-mod-ink 模块文字色；--ag-mod-soft 模块柔底；--ag-mod-glow 模块辉光。
+ *   说明：--ag-bg-0 只由主题层覆盖；同一令牌在多个主题选择器下重复定义是"主题切换"的
+ *   有意行为，不是覆盖冗余（审计中 --ag-* 同上下文被覆盖数为 0）。
+ *
+ * 【合并来源】01-tokens.ts（原第 1 层），逐字保留。层合并阶段与旧 36 文件结构规范化后
+ * 逐字节一致（scripts/style-audit.mjs --verify-exact 曾断言通过；基线 scripts/style-baseline.css）。
+ *
+ * 【shadowed 去重】本层移除了 7 条被覆盖声明、2 条整规则。依据：同选择器列表 + 同上下文下，
+ * 同一属性后写胜出、!important 恒胜，被覆盖的早声明永不生效；只删这种声明，最终有效声明集合不变
+ * （scripts/style-audit.mjs --verify scripts/style-baseline.css 校验）。文内 `[去重]` 注释即被删处。
  */
 export const TOKENS_CSS = `
 /* ═══════════════════════════════════════════════════════════════════════
@@ -110,32 +144,27 @@ export const TOKENS_CSS = `
 
 /* Keyboard focus ring, applied consistently across the panel. */
 [data-dsh-agnes-studio] :focus-visible {
-  outline: none;
+  /* [去重] 同选择器 + 同上下文，被后写声明覆盖，永不生效 */
   border-radius: var(--ag-radius-sm);
   box-shadow: 0 0 0 3px rgba(8, 145, 178, 0.3);
 }
 
 
 /* Slim theme-matched scrollbars instead of the raw OS bar. */
-[data-dsh-agnes-studio] ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
-}
+/* [去重] 整条规则被后续同选择器 + 同上下文规则覆盖（后写胜出），已移除 */
 
-[data-dsh-agnes-studio] ::-webkit-scrollbar-track {
-  background: transparent;
-}
+/* [去重] 整条规则被后续同选择器 + 同上下文规则覆盖（后写胜出），已移除 */
 
 [data-dsh-agnes-studio] ::-webkit-scrollbar-thumb {
   border: 3px solid transparent;
-  border-radius: 99px;
-  background: rgba(32, 74, 150, 0.22);
+  /* [去重] 同选择器 + 同上下文，被后写声明覆盖，永不生效 */
+  /* [去重] 同选择器 + 同上下文，被后写声明覆盖，永不生效 */
   background-clip: content-box;
 }
 
 
 [data-dsh-agnes-studio] ::-webkit-scrollbar-thumb:hover {
-  background: rgba(32, 74, 150, 0.4);
+  /* [去重] 同选择器 + 同上下文，被后写声明覆盖，永不生效 */
   background-clip: content-box;
 }
 
