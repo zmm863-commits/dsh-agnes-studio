@@ -49,8 +49,8 @@
         "en": "Paopaocat Film Studio"
       },
       "description": {
-        "zh": "生图 / 生视频 / 短剧 / 口播 / 封面 / 视频解析，并把 Oh Story 的短剧、网文、视频解说、小说改游戏技能全量并入。带生成阅历（历史参数回填、种子锁定、批量出图、A/B 对比）与短剧逐镜审核。当前版需 DSH ^0.3.0-rc.2（旧版见版本记录）。",
-        "en": "Image / video generation, short drama, anchor narration, covers and video analysis, bundling Oh Story skills. Ships a generation gallery (reuse parameters, lock seed, batch, A/B compare) and shot-level review. Current version requires DSH ^0.3.0-rc.2 (see version history for older releases)."
+        "zh": "生图 / 生视频 / 短剧 / 口播 / 封面 / 视频解析，并把 Oh Story 的短剧、网文、视频解说、小说改游戏技能全量并入。带生成阅历（历史参数回填、种子锁定、批量出图、A/B 对比）与短剧逐镜审核。v1.3：界面中英双语跟随 DSH、质量评分/自动挑图、美学分与人脸一致性、一版多裁、插帧 60fps、超分可选、多平台投稿包、视频理解自适应宫格。当前版需 DSH ^0.3.0-rc.2（旧版见版本记录）。",
+        "en": "Image / video generation, short drama, anchor narration, covers and video analysis, bundling Oh Story skills. Ships a generation gallery (reuse parameters, lock seed, batch, A/B compare) and shot-level review. v1.3 adds a UI that follows DSH locale, quality scoring / auto-pick, aesthetics and face consistency, multi-platform crops, 60fps interpolation, optional upscaling, multi-platform submission packs and adaptive contact-sheet video analysis. Current version requires DSH ^0.3.0-rc.2 (see version history for older releases)."
       },
       "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjE2IiBoZWlnaHQ9IjE2IiByb2xlPSJpbWciIGFyaWEtbGFiZWw9IuazoeazoeeMq+eahOW9seinhuW3peWFtyI+CiAgPHRpdGxlPuazoeazoeeMq+eahOW9seinhuW3peWFtzwvdGl0bGU+CiAgPCEtLSDoh6rljIXlkKvmt7HoibLlnIbop5LlupXmnb/vvJrmtYXoibLnlYzpnaLkuIvpnaDlupXmnb/vvIzmt7HoibLnlYzpnaLkuIvpnaDmtYXoibLnur/mnaHvvIzpg73og73or7sgLS0+CiAgPHJlY3Qgd2lkdGg9IjE2IiBoZWlnaHQ9IjE2IiByeD0iMy42IiBmaWxsPSIjMWExZjM1Ii8+CiAgPCEtLSDlnLrorrDmnb/kuIrnm5bvvJrmlpzlkJHnlZnkuInpgZPnvJ3vvIzlsI/lsLrlr7jkuIvor7vkvZzlnLrorrDmnaEgLS0+CiAgPHBhdGggZD0iTTIuMiA1LjMgMTMuOCAzLjF2MS43TDIuMiA3WiIgZmlsbD0iIzdjOWFmZiIvPgogIDxwYXRoIGQ9Ik01LjU1IDQuOSA2LjYgNC43MnYxLjdsLTEuMDUuMThaIiBmaWxsPSIjMWExZjM1Ii8+CiAgPHBhdGggZD0iTTkuNzUgNC4zIDEwLjggNC4xMnYxLjdMOS43NSA2WiIgZmlsbD0iIzFhMWYzNSIvPgogIDwhLS0g5Zy66K6w5p2/5pys5L2T5LiO5pKt5pS+5LiJ6KeS77yM5Y+q55WZ57q/5p2hIC0tPgogIDxyZWN0IHg9IjIuMyIgeT0iNi41IiB3aWR0aD0iMTEuNCIgaGVpZ2h0PSI2LjQiIHJ4PSIxLjMiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2U4ZWVmYyIgc3Ryb2tlLXdpZHRoPSIxLjEiLz4KICA8cGF0aCBkPSJNNi43IDguMTV2Mi45bDMuNS0xLjQ1WiIgZmlsbD0iIzdjOWFmZiIvPgo8L3N2Zz4=",
       "author": "zmm863-commits",
@@ -76,6 +76,17 @@
         "sortKeys": {}
       },
       "versions": [
+        {
+          "version": "1.3.0",
+          "publishTimestamp": 1797495920,
+          "source": {
+            "type": "npm",
+            "registry": "https://registry.npmjs.org"
+          },
+          "engines": {
+            "dsh": "^0.3.0-rc.2"
+          }
+        },
         {
           "version": "1.2.2",
           "publishTimestamp": 1797468188,
