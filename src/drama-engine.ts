@@ -2336,6 +2336,54 @@ interface DeliveryCopy {
   hashtags: string[]
 }
 
+/**
+ * 多平台投稿文案（1.3.0 W2-B）。
+ *
+ * `platform` 用稳定 id（与 crop-engine 的 PlatformProfile.id 对齐，方便同一份
+ * 成片裁出来的规格和文案对应上）；tags 统一带 `#` 前缀，方便直接粘贴。
+ */
+export interface PlatformCopy {
+  platform: string
+  title: string
+  description: string
+  tags: string[]
+  /** 平台注意点 / 被程序截断补齐的记录（可选）。 */
+  notes?: string[]
+}
+
+/** 一个投稿平台及其文案硬约束（保守档）。 */
+export interface PublishPlatform {
+  id: string
+  name: string
+  /** 标题字数上限（按 Unicode 码点计，中文/emoji 都算 1 个字）。 */
+  titleMax: number
+  /** 简介/描述字数上限（保守档，避免平台截断）。 */
+  descMax: number
+  tagMin: number
+  tagMax: number
+  note: string
+}
+
+/**
+ * 投稿平台清单。
+ *
+ * 【数值来源】平台规则会变，下面是人工核对过的**通用保守档**（2026-12 周期
+ * 调研后按「宁短勿长」取整：小红书标题≤20、B站≤80、YouTube≤100 等），
+ * 运行时不联网校验；发布前请以各平台创作者后台最新规则为准。
+ * 标题/简介由模型生成后再经 fitPlatformCopy 强制过一遍上限，超了按标点截断
+ * 并在 notes 写明，绝不静默丢字。
+ */
+export const PUBLISH_PLATFORMS: readonly PublishPlatform[] = [
+  { id: 'douyin', name: '抖音', titleMax: 30, descMax: 300, tagMin: 3, tagMax: 5, note: '话题 3~5 个，标题短促有钩子' },
+  { id: 'kuaishou', name: '快手', titleMax: 30, descMax: 300, tagMin: 3, tagMax: 5, note: '口语化、接地气，话题 3~5 个' },
+  { id: 'wechat-channels', name: '视频号', titleMax: 20, descMax: 300, tagMin: 3, tagMax: 5, note: '标题宜短（20 字内），描述可带剧情摘要' },
+  { id: 'xiaohongshu', name: '小红书', titleMax: 20, descMax: 500, tagMin: 5, tagMax: 10, note: '标题≤20 字；话题 5~10 个，带情绪/场景关键词' },
+  { id: 'bilibili', name: 'B站', titleMax: 80, descMax: 500, tagMin: 5, tagMax: 10, note: '标题≤80 字；简介可写看点，话题 5~10 个' },
+  { id: 'xigua', name: '西瓜视频', titleMax: 30, descMax: 300, tagMin: 3, tagMax: 5, note: '标题 30 字内、信息明确，话题 3~5 个' },
+  { id: 'youtube', name: 'YouTube', titleMax: 100, descMax: 1000, tagMin: 3, tagMax: 8, note: '标题≤100 字符；描述可长，带 # 话题 3~8 个' },
+  { id: 'youtube-shorts', name: 'YouTube Shorts', titleMax: 100, descMax: 300, tagMin: 3, tagMax: 5, note: '标题可复用 YouTube 标题；描述简短 + 3~5 个话题' },
+]
+
 interface DeliveryOutcome {
   ok: boolean
   error?: string
@@ -2343,6 +2391,12 @@ interface DeliveryOutcome {
   dir: string
   covers: DeliveryCover[]
   copy: DeliveryCopy | null
+  /** 多平台文案（1.3.0 新增；旧字段保持不变，调用方可忽略）。 */
+  platforms?: PlatformCopy[]
+  /** 多平台文案来源：model = 文本模型 JSON；template = 模板降级。 */
+  platforms_source?: 'model' | 'template'
+  /** 结构化落盘的 delivery/publish-copy.json 引用；未生成时为 null。 */
+  copy_json?: { file: string; url: string } | null
   /** 所有没成的事都要在这里有人话原因 —— 不允许静默留空文件。 */
   warnings: string[]
 }
@@ -2471,28 +2525,427 @@ function templatePublishCopy(task: DramaTask, title: string, episode: string): {
   return { titles, summary, hashtags: tags.slice(0, 6) }
 }
 
+// ─── 多平台投稿文案（1.3.0 W2-B）────────────────────────────────────────────
+
+/** 字数按 Unicode 码点算（中文/emoji 都算 1 个字），与平台后台的「字」一致。 */
+function charLen(s: string): number {
+  return Array.from(s).length
+}
+
+/** 话题统一成 `#xxx`（模型有时漏 # 或多带空格）。 */
+function platformTag(raw: unknown): string {
+  const t = String(raw ?? '').trim().replace(/^#+/, '')
+  return t === '' ? '' : `#${t.replace(/\s+/g, '')}`
+}
+
 /**
- * 文本模型生成发布文案；**失败返回 null**，由调用方降级到模板。
+ * 把请求里的 platforms 收成合法平台列表（纯函数）。
+ *
+ * - 缺省 / 空数组 → 全部平台（向后兼容：老请求不带 platforms 时照样出全平台文案）；
+ * - 支持 id 或中文名（模型/前端传「抖音」也认）；
+ * - 不认识的项收进 unknown 由调用方写 warning，不让整包失败；
+ * - 一个都不认识时回退到全部平台（脏参数不能把投稿包打空）。
+ */
+export function resolvePublishPlatforms(raw: unknown): { list: PublishPlatform[]; unknown: string[] } {
+  const items: unknown[] = typeof raw === 'string'
+    ? raw.split(/[,，\s]+/).filter(Boolean)
+    : Array.isArray(raw) ? raw : []
+  if (items.length === 0) return { list: [...PUBLISH_PLATFORMS], unknown: [] }
+  const list: PublishPlatform[] = []
+  const unknown: string[] = []
+  for (const item of items) {
+    const key = String(item ?? '').trim().toLowerCase()
+    if (key === '') continue
+    const p = PUBLISH_PLATFORMS.find(x => x.id === key || x.name.toLowerCase() === key)
+    if (!p) { unknown.push(String(item)); continue }
+    if (!list.some(x => x.id === p.id)) list.push(p)
+  }
+  if (list.length === 0) return { list: [...PUBLISH_PLATFORMS], unknown }
+  return { list, unknown }
+}
+
+export const PLATFORM_COPY_SYSTEM_PROMPT =
+  '你是短视频平台的多平台投稿运营专家。根据材料为每个平台分别写可直接粘贴的投稿文案，严格输出合法 JSON，不要 markdown 代码块或额外解释。'
+
+export interface PlatformCopyPromptInput {
+  title: string
+  episode?: string
+  story?: string
+  script?: string
+  shotLines?: string
+  /** 目标平台；缺省全部 PUBLISH_PLATFORMS。 */
+  platforms?: readonly PublishPlatform[]
+}
+
+/** 构造多平台文案的 user prompt（纯函数，单测可直接断言平台约束写进去了）。 */
+export function buildPlatformCopyPrompt(input: PlatformCopyPromptInput): string {
+  const platforms = input.platforms && input.platforms.length > 0 ? input.platforms : PUBLISH_PLATFORMS
+  const rules = platforms
+    .map(p => `- ${p.id}（${p.name}）：标题 ≤ ${p.titleMax} 字；简介/描述 ≤ ${p.descMax} 字；话题 ${p.tagMin}~${p.tagMax} 个，每个以 # 开头；${p.note}`)
+    .join('\n')
+  return [
+    `短剧标题：${input.title}`,
+    `分集：${input.episode ?? ''}`,
+    `故事梗概：${String(input.story ?? '').slice(0, 500)}`,
+    `剧本节选：${String(input.script ?? '').slice(0, 600)}`,
+    `分镜节选：\n${String(input.shotLines ?? '').slice(0, 600)}`,
+    '',
+    '平台与硬约束（必须遵守，超出会被程序截断）：',
+    rules,
+    '',
+    '请只输出如下 JSON（不要 markdown 代码块，不要解释；platforms 必须覆盖上面列出的每个平台 id）：',
+    '{"platforms":[{"platform":"<平台id>","title":"标题","description":"简介/描述","tags":["#话题"],"notes":["平台注意点"]}]}',
+  ].join('\n')
+}
+
+/**
+ * 解析模型返回的多平台 JSON（纯函数）。失败返回 null，由调用方降级。
+ *
+ * 容错：允许被 markdown 代码围栏包住、前后带解释文字；platform 可写 id 或
+ * 中文名；tags 可以是数组或空白分隔字符串；缺 title 也缺 description 的条目
+ * 丢掉；同一平台重复出现只取第一条；未知平台忽略。严格不抛异常。
+ */
+export function parsePlatformCopy(text: string): PlatformCopy[] | null {
+  if (typeof text !== 'string' || text.trim() === '') return null
+  let raw = text.trim()
+  const fence = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(raw)
+  if (fence) raw = fence[1]!.trim()
+  const tryParse = (s: string): unknown => {
+    try { return JSON.parse(s) } catch { return undefined }
+  }
+  let data = tryParse(raw)
+  if (data === undefined) {
+    const candidates: string[] = []
+    const firstBrace = raw.indexOf('{')
+    const lastBrace = raw.lastIndexOf('}')
+    if (firstBrace >= 0 && lastBrace > firstBrace) candidates.push(raw.slice(firstBrace, lastBrace + 1))
+    const firstBracket = raw.indexOf('[')
+    const lastBracket = raw.lastIndexOf(']')
+    if (firstBracket >= 0 && lastBracket > firstBracket) candidates.push(raw.slice(firstBracket, lastBracket + 1))
+    for (const c of candidates) {
+      const v = tryParse(c)
+      if (v !== undefined) { data = v; break }
+    }
+  }
+  if (data === null || typeof data !== 'object') return null
+  const obj = data as Record<string, unknown>
+  const list: unknown[] = Array.isArray(data) ? data : (Array.isArray(obj.platforms) ? obj.platforms : [])
+  const out: PlatformCopy[] = []
+  for (const item of list) {
+    if (item === null || typeof item !== 'object') continue
+    const o = item as Record<string, unknown>
+    const keyRaw = String(o.platform ?? o.id ?? o.name ?? '').trim().toLowerCase()
+    const p = PUBLISH_PLATFORMS.find(x => x.id === keyRaw || x.name.toLowerCase() === keyRaw)
+    if (!p) continue
+    const title = typeof o.title === 'string' ? o.title.trim() : ''
+    const description = typeof o.description === 'string'
+      ? o.description.trim()
+      : (typeof o.summary === 'string' ? o.summary.trim() : '')
+    if (title === '' && description === '') continue
+    let tagsRaw: unknown = o.tags ?? o.hashtags ?? []
+    if (typeof tagsRaw === 'string') tagsRaw = tagsRaw.split(/[\s,，、]+/)
+    const tags: string[] = []
+    if (Array.isArray(tagsRaw)) {
+      for (const t of tagsRaw) {
+        const tag = platformTag(t)
+        if (tag.length > 1 && !tags.includes(tag)) tags.push(tag)
+      }
+    }
+    let notes: string[] | undefined
+    if (Array.isArray(o.notes)) {
+      notes = o.notes.map(x => String(x ?? '').trim()).filter(Boolean).slice(0, 5)
+    } else if (typeof o.notes === 'string' && o.notes.trim() !== '') {
+      notes = [o.notes.trim()]
+    }
+    if (out.some(x => x.platform === p.id)) continue
+    out.push({
+      platform: p.id,
+      title,
+      description,
+      tags,
+      ...(notes && notes.length > 0 ? { notes } : {}),
+    })
+  }
+  return out.length > 0 ? out : null
+}
+
+/**
+ * 把一条平台文案收进硬约束（纯函数）：标题/描述超长按标点截断，话题数量
+ * 夹在 [tagMin, tagMax]，不足用通用短剧话题补齐；所有调整都写进 notes，
+ * 让用户看到「哪里被改过」，不静默改稿。
+ */
+function fitPlatformCopy(entry: PlatformCopy, p: PublishPlatform): PlatformCopy {
+  const notes: string[] = [...(entry.notes ?? [])]
+  let title = entry.title.replace(/\s+/g, ' ').trim()
+  if (charLen(title) > p.titleMax) {
+    title = cutAtBoundary(title, p.titleMax)
+    notes.push(`标题超过 ${p.name} 上限 ${p.titleMax} 字，已按标点截断`)
+  }
+  let description = entry.description.replace(/\s+/g, ' ').trim()
+  if (charLen(description) > p.descMax) {
+    description = Array.from(description).slice(0, p.descMax).join('')
+    notes.push(`描述超过 ${p.name} 上限 ${p.descMax} 字，已截断`)
+  }
+  let tags = entry.tags.map(platformTag).filter(t => t.length > 1)
+  tags = tags.filter((t, i) => tags.indexOf(t) === i)
+  if (tags.length > p.tagMax) {
+    tags = tags.slice(0, p.tagMax)
+    notes.push(`话题超过 ${p.name} 上限 ${p.tagMax} 个，已截断`)
+  }
+  if (tags.length < p.tagMin) {
+    for (const fill of ['#短剧', '#微短剧', '#好剧推荐', '#追剧', '#新剧推荐', '#热门短剧']) {
+      if (tags.length >= p.tagMin) break
+      if (!tags.includes(fill)) tags.push(fill)
+    }
+    notes.push(`话题不足 ${p.name} 下限 ${p.tagMin} 个，已用通用短剧话题补齐`)
+  }
+  return {
+    platform: p.id,
+    title,
+    description,
+    tags: tags.slice(0, p.tagMax),
+    ...(notes.length > 0 ? { notes } : {}),
+  }
+}
+
+export interface PlatformCopySource {
+  title: string
+  episode?: string
+  story?: string
+  script?: string
+  /** 基础模板文案（generatePublishCopy 的模板结果），有则复用其标题/简介/话题。 */
+  base?: { titles: string[]; summary: string; hashtags: string[] }
+}
+
+/**
+ * 模板降级多平台文案（纯函数）。
+ *
+ * 不调用模型：以基础文案（标题候选 / 简介 / 话题）为料，按每个平台的
+ * 标题上限挑一条能放下的标题（放不下就按标点截断第一条），描述超长截断，
+ * 话题夹到平台区间；同样把调整写进 notes。模型不可用 / 解析失败 / 模型漏
+ * 了某平台时都用它兜底，绝不阻塞投稿包。
+ */
+export function templatePlatformCopy(
+  source: PlatformCopySource,
+  platforms?: readonly PublishPlatform[],
+): PlatformCopy[] {
+  const list = platforms && platforms.length > 0 ? platforms : PUBLISH_PLATFORMS
+  const title = String(source.title ?? '').trim() || '未命名短剧'
+  const episode = String(source.episode ?? '').trim()
+  const baseTitles = (source.base?.titles ?? []).map(t => String(t).trim()).filter(Boolean)
+  const titles = baseTitles.length > 0
+    ? baseTitles
+    : [title, episode !== '' ? `${title}｜${episode}` : title, `追剧｜${title}`]
+  const rawSummary = String(source.base?.summary || source.story || source.script || '').replace(/\s+/g, ' ').trim()
+  const summary = rawSummary !== ''
+    ? rawSummary
+    : (episode !== '' ? `${episode}：本集成片已就绪，剧情以画面为准。` : `${title}：本集成片已就绪，剧情以画面为准。`)
+  const baseTags = (source.base?.hashtags ?? []).map(platformTag).filter(t => t.length > 1)
+  const seedTags = baseTags.length > 0 ? baseTags : ['#短剧', '#微短剧', '#好剧推荐']
+  const clean = (s: string): string => s.replace(/[^\w一-龥]+/g, '')
+  const extraTags = [platformTag(clean(title)), episode !== '' ? platformTag(clean(episode)) : '']
+    .filter(t => t.length > 2)
+
+  return list.map(p => {
+    const notes: string[] = []
+    const fit = titles.find(t => charLen(t) <= p.titleMax)
+    let chosen = fit ?? cutAtBoundary(titles[0]!, p.titleMax)
+    if (fit === undefined) notes.push(`标题超过 ${p.name} 上限 ${p.titleMax} 字，已按标点截断`)
+    if (chosen === '') chosen = Array.from(title).slice(0, p.titleMax).join('')
+    let description = summary
+    if (charLen(description) > p.descMax) {
+      description = Array.from(description).slice(0, Math.max(1, p.descMax - 1)).join('') + '…'
+      notes.push(`描述超过 ${p.name} 上限 ${p.descMax} 字，已截断`)
+    }
+    let tags = [...seedTags, ...extraTags].map(platformTag).filter(t => t.length > 1)
+    tags = tags.filter((t, i) => tags.indexOf(t) === i)
+    if (tags.length > p.tagMax) {
+      tags = tags.slice(0, p.tagMax)
+      notes.push(`话题超过 ${p.name} 上限 ${p.tagMax} 个，已截断`)
+    }
+    if (tags.length < p.tagMin) {
+      const before = tags.length
+      for (const fill of ['#短剧', '#微剧', '#好剧推荐', '#追剧', '#新剧推荐', '#热门短剧']) {
+        if (tags.length >= p.tagMin) break
+        if (!tags.includes(fill)) tags.push(fill)
+      }
+      if (tags.length > before) notes.push(`话题不足 ${p.name} 下限 ${p.tagMin} 个，已用通用短剧话题补齐`)
+    }
+    return {
+      platform: p.id,
+      title: chosen,
+      description,
+      tags: tags.slice(0, p.tagMax),
+      ...(notes.length > 0 ? { notes } : {}),
+    }
+  })
+}
+
+/**
+ * 把文案渲染成 publish-copy.txt 正文。
+ *
+ * 4.0 之前的三段（【标题候选】【简介】【话题标签】）原样保留在文件开头，
+ * 多平台段落追加在后面 —— 老工具/旧测试按原格式读取仍然有效。
+ */
+export function renderPublishCopyText(
+  title: string,
+  copy: { titles: string[]; summary: string; hashtags: string[] },
+  source: 'model' | 'template',
+  platforms?: PlatformCopy[],
+): string {
+  const lines = [
+    `投稿包文案 · ${title}`,
+    `生成时间：${new Date().toLocaleString('zh-CN')}`,
+    `来源：${source === 'model' ? '文本模型' : '模板降级（模型不可用）'}`,
+    '',
+    '【标题候选】',
+    ...copy.titles.map((t, i) => `${i + 1}. ${t}`),
+    '',
+    '【简介】',
+    copy.summary || '（无）',
+    '',
+    '【话题标签】',
+    copy.hashtags.length > 0 ? copy.hashtags.join(' ') : '（无）',
+    '',
+  ]
+  if (platforms && platforms.length > 0) {
+    lines.push('【分平台文案】', '')
+    for (const pc of platforms) {
+      const name = PUBLISH_PLATFORMS.find(p => p.id === pc.platform)?.name ?? pc.platform
+      lines.push(`── ${name}（${pc.platform}）──`)
+      lines.push(`标题：${pc.title || '（无）'}`)
+      lines.push(`简介：${pc.description || '（无）'}`)
+      lines.push(`话题：${pc.tags.length > 0 ? pc.tags.join(' ') : '（无）'}`)
+      if (pc.notes && pc.notes.length > 0) lines.push(`备注：${pc.notes.join('；')}`)
+      lines.push('')
+    }
+  }
+  return lines.join('\n')
+}
+
+/**
+ * 多平台文案模型调用：一次 chat 请求要全部目标平台的结构化 JSON。
+ * 返回 null 表示失败/不可解析（由调用方整份模板降级）；成功时缺失的平台
+ * 用模板补齐（不让一个平台漏写毁掉整包），并给出 warning。
+ */
+async function generatePlatformCopy(
+  task: DramaTask,
+  host: DramaHost,
+  title: string,
+  episode: string,
+  platforms: PublishPlatform[],
+  base: { titles: string[]; summary: string; hashtags: string[] },
+): Promise<{ platforms: PlatformCopy[]; source: 'model' | 'template'; warning?: string }> {
+  const story = String(task.edited_story || task.story || '').replace(/\s+/g, ' ').slice(0, 500)
+  const script = String(task.edited_script || task.script || '').replace(/\s+/g, ' ').slice(0, 600)
+  const shotLines = (task.shots || task.storyboard?.shots || []).slice(0, 8)
+    .map(s => `${s.shot_index}. ${s.scene_desc}：${s.action}${s.dialogue ? `（台词：${s.dialogue}）` : ''}`)
+    .join('\n')
+  const templateAll = (): PlatformCopy[] => templatePlatformCopy({ title, episode, story, script, base }, platforms)
+  const fallback = (warning: string): { platforms: PlatformCopy[]; source: 'template'; warning: string } => ({
+    platforms: templateAll(),
+    source: 'template',
+    warning,
+  })
+  try {
+    const model = task.text_model
+    const res = await host.call(getVendor(model), '/v1/chat/completions', {
+      method: 'POST',
+      timeoutMs: 120_000,
+      body: {
+        model,
+        messages: [
+          { role: 'system', content: PLATFORM_COPY_SYSTEM_PROMPT },
+          {
+            role: 'user',
+            content: buildPlatformCopyPrompt({ title, episode, story, script, shotLines, platforms }),
+          },
+        ],
+        max_tokens: 2048,
+        temperature: 0.8,
+      },
+    })
+    const text = String(res?.choices?.[0]?.message?.content ?? '')
+    const parsed = text !== '' ? parsePlatformCopy(text) : null
+    if (parsed === null) {
+      return fallback('多平台文案模型返回的 JSON 无法解析，已用模板降级生成分平台文案（不阻塞投稿包）')
+    }
+    const tpl = templateAll()
+    const merged: PlatformCopy[] = []
+    const missing: string[] = []
+    for (const p of platforms) {
+      const good = parsed.find(x => x.platform === p.id)
+      const tplEntry = tpl.find(x => x.platform === p.id)
+      if (!good) {
+        missing.push(p.name)
+        if (tplEntry) merged.push(tplEntry)
+        continue
+      }
+      // 模型漏了标题/描述时借模板的同一字段填上，再过平台上限。
+      merged.push(fitPlatformCopy({
+        ...good,
+        title: good.title || tplEntry?.title || title,
+        description: good.description || tplEntry?.description || base.summary || '',
+      }, p))
+    }
+    const warning = missing.length > 0
+      ? `多平台文案模型漏了 ${missing.join('、')}，已用模板补齐该平台文案`
+      : undefined
+    return { platforms: merged, source: 'model', ...(warning ? { warning } : {}) }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    return fallback(`多平台文案模型不可用（${msg}），已用模板降级生成分平台文案（不阻塞投稿包）`)
+  }
+}
+
+/**
+ * 文本模型生成发布文案 + 多平台文案；**失败降级到模板**（不抛）。
  *
  * 文案是投稿包的一部分而不是主流程：模型没 Key、超时、返回格式看不懂时，
  * 降级出一版能用的文案 + 一句 warning，比整包失败好得多。
+ * 基础文案（【标题】【简介】【话题】）保持 1.2.0 的提示词与解析不变；基础
+ * 文案成功后再发一次请求生成多平台结构化 JSON（基础失败就直接模板降级，
+ * 不再多打一次必然失败的模型调用）。
  */
 async function generatePublishCopy(
   task: DramaTask,
   host: DramaHost,
   title: string,
   episode: string,
-): Promise<{ copy: { titles: string[]; summary: string; hashtags: string[] }; source: 'model' | 'template'; warning?: string }> {
+  platforms: PublishPlatform[],
+): Promise<{
+  copy: { titles: string[]; summary: string; hashtags: string[] }
+  source: 'model' | 'template'
+  platforms: PlatformCopy[]
+  platforms_source: 'model' | 'template'
+  platform_warnings: string[]
+  warning?: string
+}> {
   const story = String(task.edited_story || task.story || '').replace(/\s+/g, ' ').slice(0, 500)
   const script = String(task.edited_script || task.script || '').replace(/\s+/g, ' ').slice(0, 600)
   const shotLines = (task.shots || task.storyboard?.shots || []).slice(0, 8)
     .map(s => `${s.shot_index}. ${s.scene_desc}：${s.action}${s.dialogue ? `（台词：${s.dialogue}）` : ''}`)
     .join('\n')
-  const fallback = (): { copy: ReturnType<typeof templatePublishCopy>; source: 'template'; warning: string } => ({
-    copy: templatePublishCopy(task, title, episode),
-    source: 'template',
-    warning: '',
-  })
+  const fallback = (warning: string): {
+    copy: ReturnType<typeof templatePublishCopy>
+    source: 'template'
+    platforms: PlatformCopy[]
+    platforms_source: 'template'
+    platform_warnings: string[]
+    warning: string
+  } => {
+    const base = templatePublishCopy(task, title, episode)
+    const storyRaw = String(task.edited_story || task.story || '')
+    const scriptRaw = String(task.edited_script || task.script || '')
+    return {
+      copy: base,
+      source: 'template',
+      platforms: templatePlatformCopy({ title, episode, story: storyRaw, script: scriptRaw, base }, platforms),
+      platforms_source: 'template',
+      platform_warnings: [],
+      warning,
+    }
+  }
 
   try {
     const model = task.text_model
@@ -2526,34 +2979,21 @@ async function generatePublishCopy(
     })
     const text = String(res?.choices?.[0]?.message?.content ?? '')
     const parsed = text !== '' ? parsePublishCopy(text) : null
-    if (parsed !== null) return { copy: parsed, source: 'model' }
-    const f = fallback()
-    return { ...f, warning: '文案模型返回的格式无法解析，已用模板降级生成（分集名 + 剧本前 N 字）' }
+    if (parsed === null) {
+      return fallback('文案模型返回的格式无法解析，已用模板降级生成（分集名 + 剧本前 N 字；分平台文案同步模板降级）')
+    }
+    const pc = await generatePlatformCopy(task, host, title, episode, platforms, parsed)
+    return {
+      copy: parsed,
+      source: 'model',
+      platforms: pc.platforms,
+      platforms_source: pc.source,
+      platform_warnings: pc.warning ? [pc.warning] : [],
+    }
   } catch (e) {
-    const f = fallback()
     const msg = e instanceof Error ? e.message : String(e)
-    return { ...f, warning: `文案模型不可用（${msg}），已用模板降级生成（不阻塞投稿包）` }
+    return fallback(`文案模型不可用（${msg}），已用模板降级生成（不阻塞投稿包；分平台文案同步模板降级）`)
   }
-}
-
-/** 把文案渲染成 publish-copy.txt 正文。 */
-function renderPublishCopyText(title: string, copy: { titles: string[]; summary: string; hashtags: string[] }, source: 'model' | 'template'): string {
-  const lines = [
-    `投稿包文案 · ${title}`,
-    `生成时间：${new Date().toLocaleString('zh-CN')}`,
-    `来源：${source === 'model' ? '文本模型' : '模板降级（模型不可用）'}`,
-    '',
-    '【标题候选】',
-    ...copy.titles.map((t, i) => `${i + 1}. ${t}`),
-    '',
-    '【简介】',
-    copy.summary || '（无）',
-    '',
-    '【话题标签】',
-    copy.hashtags.length > 0 ? copy.hashtags.join(' ') : '（无）',
-    '',
-  ]
-  return lines.join('\n')
 }
 
 /**
@@ -2573,6 +3013,12 @@ async function runDelivery(task: DramaTask, host: DramaHost, body: any): Promise
 
   const title = deriveTitle(task, body?.title)
   const episode = episodeLabel(task)
+  // 1.3.0 多平台：body.platforms 限定要出的平台（缺省全部）；未知平台只 warning，
+  // 不让脏参数把整个投稿包打挂（路由本身只把 body 原样传进来，这里读取即可）。
+  const platformPick = resolvePublishPlatforms(body?.platforms)
+  if (platformPick.unknown.length > 0) {
+    warnings.push(`未知投稿平台已忽略：${platformPick.unknown.join('、')}（可用：${PUBLISH_PLATFORMS.map(p => p.id).join('、')}）`)
+  }
   const styleKey = typeof body?.style === 'string' && COVER_STYLES.some(s => s.key === String(body.style))
     ? String(body.style)
     : pickCoverStyleKey(task)
@@ -2645,12 +3091,19 @@ async function runDelivery(task: DramaTask, host: DramaHost, body: any): Promise
 
   // ── 发布文案 ──
   let copy: DeliveryCopy | null = null
+  let platformCopies: PlatformCopy[] | undefined
+  let platformsSource: 'model' | 'template' | undefined
+  let copyJson: { file: string; url: string } | null = null
   if (body?.copy !== false) {
-    const gen = await generatePublishCopy(task, host, title, episode)
+    const gen = await generatePublishCopy(task, host, title, episode, platformPick.list)
     if (gen.warning !== undefined && gen.warning !== '') warnings.push(gen.warning)
+    for (const w of gen.platform_warnings) if (w !== '') warnings.push(w)
+    platformCopies = gen.platforms
+    platformsSource = gen.platforms_source
     const file = 'publish-copy.txt'
     try {
-      writeFileSync(join(dir, file), renderPublishCopyText(title, gen.copy, gen.source), 'utf8')
+      // 老的三段格式保持原样，分平台段落追加在文件后半（旧工具仍可读前半）
+      writeFileSync(join(dir, file), renderPublishCopyText(title, gen.copy, gen.source, gen.platforms), 'utf8')
       copy = {
         file,
         url: `/agnes-studio/api/media/${task.drama_id}/delivery/${file}`,
@@ -2661,6 +3114,22 @@ async function runDelivery(task: DramaTask, host: DramaHost, body: any): Promise
       }
     } catch (e) {
       warnings.push(`publish-copy.txt 写入失败：${e instanceof Error ? e.message : String(e)}`)
+    }
+    // 结构化 JSON 独立落盘：txt 写失败不影响它，反之亦然。
+    const jsonFile = 'publish-copy.json'
+    try {
+      writeFileSync(join(dir, jsonFile), JSON.stringify({
+        title,
+        episode,
+        generatedAt: new Date().toISOString(),
+        source: gen.source,
+        platformsSource: gen.platforms_source,
+        copy: { titles: gen.copy.titles, summary: gen.copy.summary, hashtags: gen.copy.hashtags },
+        platforms: gen.platforms,
+      }, null, 2), 'utf8')
+      copyJson = { file: jsonFile, url: `/agnes-studio/api/media/${task.drama_id}/delivery/${jsonFile}` }
+    } catch (e) {
+      warnings.push(`publish-copy.json 写入失败：${e instanceof Error ? e.message : String(e)}`)
     }
   }
 
@@ -2674,7 +3143,18 @@ async function runDelivery(task: DramaTask, host: DramaHost, body: any): Promise
       warnings,
     }
   }
-  return { ok: true, dir: dirRel, covers, copy, warnings }
+  return {
+    ok: true,
+    dir: dirRel,
+    covers,
+    copy,
+    warnings,
+    ...(platformCopies !== undefined ? {
+      platforms: platformCopies,
+      platforms_source: platformsSource,
+      copy_json: copyJson,
+    } : {}),
+  }
 }
 
 export async function handleDramaRoute(method: string, urlPath: string, body: any, host: DramaHost): Promise<{ status: number; data: any } | null> {
