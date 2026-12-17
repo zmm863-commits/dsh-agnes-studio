@@ -15,6 +15,7 @@
  * 在线那层失败（没 Key、网络不通、端点不支持 /models）就静默跳过 ——
  * 列表永远至少等于内置 + 自定义。
  */
+import { t } from './i18n.ts'
 
 /** 一个可选项。 */
 export interface ModelOption {
@@ -131,7 +132,7 @@ export async function loadModelCatalog(force = false): Promise<ModelCatalog> {
       }
       customOptions = (data.customModels ?? []).map(model => ({
         id: model.id,
-        label: `${model.name}（自定义）`,
+        label: t('{0}（自定义）', [model.name]),
         source: 'custom' as const,
       }))
     } catch { /* 没有自定义模型 */ }
@@ -139,7 +140,7 @@ export async function loadModelCatalog(force = false): Promise<ModelCatalog> {
     const builtin = (entries: Record<string, string>): ModelOption[] =>
       Object.entries(entries).map(([id, label]) => ({
         id,
-        label: unavailable.has(id) ? `${label}（未配置 Key）` : label,
+        label: unavailable.has(id) ? t('{0}（未配置 Key）', [label]) : label,
         source: 'builtin' as const,
         usable: !unavailable.has(id),
       }))
@@ -169,13 +170,13 @@ export async function loadModelCatalog(force = false): Promise<ModelCatalog> {
           const payload = await probe.json() as unknown
           const ids = extractModelIds(payload)
           if (ids.length === 0) {
-            failures.push({ vendor: vendor.id, reason: '端点没有返回模型列表' })
+            failures.push({ vendor: vendor.id, reason: t('端点没有返回模型列表') })
             return
           }
           for (const id of ids) {
             live[classifyModel(id)].push({
               id,
-              label: `${id}（${vendor.label}）`,
+              label: t('{0}（{1}）', [id, vendor.label]),
               source: 'live',
               vendor: vendor.id,
               usable: true,

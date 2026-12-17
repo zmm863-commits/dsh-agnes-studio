@@ -16,6 +16,7 @@
  * 数据全部来自宿主半 /agnes-studio/api/ohstory/*（见 src/ohstory-fs.ts）。
  */
 import { useState, useEffect, useCallback, createElement } from './react-shim.ts'
+import { t } from './i18n.ts'
 import { injectStyles } from './styles.ts'
 import {
   fetchWorkspaces, fetchProjects, fetchEntries, readFile, writeFile, createProject,
@@ -60,18 +61,18 @@ function stepsOf(project: CreativeProject, chapterCount: number): Step[] {
     const pad = String(next).padStart(3, '0')
     return [
       {
-        key: 'outline', label: '总纲（写什么）', probe: '大纲/总纲.md', minBytes: 200,
+        key: 'outline', label: t('总纲（写什么）'), probe: '大纲/总纲.md', minBytes: 200,
         open: '大纲/总纲.md',
         intent: `用 story-long-write 技能，为长篇《${name}》写总纲，写入 大纲/总纲.md（保留已成文内容）。至少包含：一句话简介、主角设定、核心冲突、分卷规划。信息不足时先问我题材与主角。`,
       },
       {
-        key: 'world', label: '世界观设定', probe: '设定/世界观.md', minBytes: 200,
+        key: 'world', label: t('世界观设定'), probe: '设定/世界观.md', minBytes: 200,
         open: '设定/世界观.md',
         intent: `用 story-long-write 技能，为长篇《${name}》写世界观设定，写入 设定/世界观.md。包含时代背景、核心规则、势力格局、金手指（若有）。`,
       },
       {
         // 动态：写完一章后这一步自动变成「第 N+1 章」，所以可以一直往下续
-        key: 'chapter', label: next === 1 ? '第一章' : `第 ${next} 章`,
+        key: 'chapter', label: next === 1 ? t('第一章') : t('第 {0} 章', [next]),
         probe: `正文/第${pad}章.md`, minBytes: 500,
         open: `正文/第${pad}章.md`,
         repeatable: true,
@@ -84,12 +85,12 @@ function stepsOf(project: CreativeProject, chapterCount: number): Step[] {
   if (project.kind === 'short') {
     return [
       {
-        key: 'outline', label: '小节大纲', probe: '小节大纲.md', minBytes: 200,
+        key: 'outline', label: t('小节大纲'), probe: '小节大纲.md', minBytes: 200,
         open: '小节大纲.md',
         intent: `用 story-short-write 技能，为短篇《${name}》写小节大纲，写入 小节大纲.md。突出情绪线与反转。`,
       },
       {
-        key: 'body', label: '正文', probe: '正文.md', minBytes: 500, repeatable: true,
+        key: 'body', label: t('正文'), probe: '正文.md', minBytes: 500, repeatable: true,
         open: '正文.md',
         intent: `用 story-short-write 技能，按 小节大纲.md 为《${name}》写正文，写入 正文.md。`,
       },
@@ -135,7 +136,7 @@ export function OhStoryPanel({ sendTask }: Props): unknown {
       const ws = await fetchWorkspaces()
       setWorkspaces(ws)
       if (ws.length > 0) setRoot(ws[0].path)
-      else setError('没读到任何 DSH 工作区（检查 DSH_HOME/storages/workspace.json）')
+      else setError(t('没读到任何 DSH 工作区（检查 DSH_HOME/storages/workspace.json）'))
     })()
   }, [])
 
@@ -151,7 +152,7 @@ export function OhStoryPanel({ sendTask }: Props): unknown {
         setProjects(await fetchProjects(root))
         setError('')
       } catch (e) {
-        setError(e instanceof Error ? e.message : '加载项目失败')
+        setError(e instanceof Error ? e.message : t('加载项目失败'))
       }
     })()
   }, [root])
@@ -164,7 +165,7 @@ export function OhStoryPanel({ sendTask }: Props): unknown {
       setBrowseDir(rel)
       setError('')
     } catch (e) {
-      setError(e instanceof Error ? e.message : '列目录失败')
+      setError(e instanceof Error ? e.message : t('列目录失败'))
     }
   }, [root])
 
@@ -208,7 +209,7 @@ export function OhStoryPanel({ sendTask }: Props): unknown {
     try {
       await scanProject(project)
       await browse(browseDir)
-      setNotice('进度已刷新')
+      setNotice(t('进度已刷新'))
     } finally {
       setBusy(false)
     }
@@ -255,7 +256,7 @@ export function OhStoryPanel({ sendTask }: Props): unknown {
       setNotice('')
       setError('')
     } catch (e) {
-      setError(e instanceof Error ? e.message : '读取失败')
+      setError(e instanceof Error ? e.message : t('读取失败'))
     }
   }, [root])
 
@@ -267,10 +268,10 @@ export function OhStoryPanel({ sendTask }: Props): unknown {
       await writeFile(root, editing.rel, editing.content)
       setEditing({ ...editing, dirty: false })
       if (project !== null) await scanProject(project)
-      setNotice(`已保存 ${editing.rel}`)
+      setNotice(t('已保存 {0}', [editing.rel]))
       setError('')
     } catch (e) {
-      setError(e instanceof Error ? e.message : '保存失败')
+      setError(e instanceof Error ? e.message : t('保存失败'))
     } finally {
       setBusy(false)
     }
@@ -285,13 +286,13 @@ export function OhStoryPanel({ sendTask }: Props): unknown {
       setNewName('')
       const list = await fetchProjects(root)
       setProjects(list)
-      setNotice(`已创建${KIND_LABEL[kind]}项目「${dir}」—— 下面是它的创作流程，第一步点「✨ 生成」`)
+      setNotice(t('已创建{0}项目「{1}」—— 下面是它的创作流程，第一步点「✨ 生成」', [t(KIND_LABEL[kind]), dir]))
       setError('')
       const created = list.find(p => p.dir === dir)
       if (created !== undefined) await pick(created)
       else void browse('')
     } catch (e) {
-      setError(e instanceof Error ? e.message : '创建失败')
+      setError(e instanceof Error ? e.message : t('创建失败'))
     } finally {
       setBusy(false)
     }
@@ -302,7 +303,7 @@ export function OhStoryPanel({ sendTask }: Props): unknown {
     if (sendTask === undefined || taskText.trim() === '') return
     sendTask(taskText.trim())
     setTaskText('')
-    setNotice('已把任务发给当前会话 —— 执行过程在对话框里，结果会写回项目文件')
+    setNotice(t('已把任务发给当前会话 —— 执行过程在对话框里，结果会写回项目文件'))
   }, [sendTask, taskText])
 
   const crumbs = browseDir === '' ? [] : browseDir.split('/')
@@ -319,13 +320,13 @@ export function OhStoryPanel({ sendTask }: Props): unknown {
   const nextIdx = stepState.findIndex(x => !x.done)
 
   return createElement('div', { className: 'agnes-settings', style: { padding: '16px', overflowY: 'auto', height: '100%' } },
-    createElement('div', { style: { fontSize: '16px', fontWeight: 700, marginBottom: '4px' } }, '创作台'),
+    createElement('div', { style: { fontSize: '16px', fontWeight: 700, marginBottom: '4px' } }, t('创作台')),
     createElement('div', { style: { ...HINT, marginBottom: '14px' } },
-      '建项目 → 照流程一步步生成 → 内容都落在项目目录里。生成由模型完成，所以中间会在对话框里看到它执行。'),
+      t('建项目 → 照流程一步步生成 → 内容都落在项目目录里。生成由模型完成，所以中间会在对话框里看到它执行。')),
 
     // ── 工作区 ──
     createElement('div', { className: 'agnes-setting-group' },
-      createElement('div', { className: 'agnes-setting-group-title' }, '工作区'),
+      createElement('div', { className: 'agnes-setting-group-title' }, t('工作区')),
       createElement('div', { style: ROW },
         createElement('select', {
           style: { ...INPUT, minWidth: '260px', flex: 1 },
@@ -333,36 +334,36 @@ export function OhStoryPanel({ sendTask }: Props): unknown {
           onChange: (e: Event) => setRoot((e.target as HTMLSelectElement).value),
         },
           ...(workspaces.length === 0
-            ? [createElement('option', { key: 'none', value: '' }, '（未读到工作区）')]
+            ? [createElement('option', { key: 'none', value: '' }, t('（未读到工作区）'))]
             : workspaces.map(w => createElement('option', { key: w.id, value: w.path }, `${w.title}　${w.path}`))),
         ),
-        createElement('span', { style: HINT }, `${workspaces.length} 个`),
+        createElement('span', { style: HINT }, t('{0} 个', [workspaces.length])),
       ),
     ),
 
     // ── 项目 ──
     createElement('div', { className: 'agnes-setting-group' },
-      createElement('div', { className: 'agnes-setting-group-title' }, '创作项目'),
+      createElement('div', { className: 'agnes-setting-group-title' }, t('创作项目')),
       createElement('div', { style: { ...ROW, marginBottom: '8px' } },
         createElement('input', {
           style: { ...INPUT, flex: 1, minWidth: '180px' },
           value: newName,
-          placeholder: '新项目名，如 都市医仙',
+          placeholder: t('新项目名，如 都市医仙'),
           onChange: (e: Event) => setNewName((e.target as HTMLInputElement).value),
         }),
         createElement('button', {
           className: 'agnes-btn agnes-btn-sm agnes-btn-primary',
           disabled: busy || newName.trim() === '',
           onClick: () => { void makeProject('long') },
-        }, '＋ 长篇'),
+        }, t('＋ 长篇')),
         createElement('button', {
           className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
           disabled: busy || newName.trim() === '',
           onClick: () => { void makeProject('short') },
-        }, '＋ 短篇'),
+        }, t('＋ 短篇')),
       ),
       projects.length === 0
-        ? createElement('div', { style: HINT }, '这个工作区里还没有创作项目。上面输入名字即可一键创建。')
+        ? createElement('div', { style: HINT }, t('这个工作区里还没有创作项目。上面输入名字即可一键创建。'))
         : createElement('div', { style: ROW },
             ...projects.map(p =>
               createElement('button', {
@@ -370,7 +371,7 @@ export function OhStoryPanel({ sendTask }: Props): unknown {
                 className: 'agnes-btn agnes-btn-sm ' + (project?.dir === p.dir ? 'agnes-btn-primary' : 'agnes-btn-ghost'),
                 title: p.dir,
                 onClick: () => { void pick(p) },
-              }, `${KIND_LABEL[p.kind] ?? p.kind}·${p.name}`),
+              }, `${t(KIND_LABEL[p.kind] ?? p.kind)}·${p.name}`),
             ),
           ),
     ),
@@ -380,17 +381,17 @@ export function OhStoryPanel({ sendTask }: Props): unknown {
       ? createElement('div', { className: 'agnes-setting-group' },
           createElement('div', { style: { ...ROW, marginBottom: '8px' } },
             createElement('div', { className: 'agnes-setting-group-title', style: { marginBottom: 0 } },
-              `${project.name} · 创作流程`),
+              t('{0} · 创作流程', [project.name])),
             createElement('button', {
               className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
               disabled: busy,
-              title: 'Agent 写完后点这里重新检查文件',
+              title: t('Agent 写完后点这里重新检查文件'),
               onClick: () => { void refresh() },
-            }, busy ? '刷新中…' : '刷新进度'),
+            }, busy ? t('刷新中…') : t('刷新进度')),
           ),
           nextIdx < 0
             ? createElement('div', { style: { fontSize: '12px', marginBottom: '8px' } },
-                '这几步都有内容了。接着写就往下面的「自由任务」发指令。')
+                t('这几步都有内容了。接着写就往下面的「自由任务」发指令。'))
             : null,
           createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px' } },
             ...stepState.map((x, i) =>
@@ -407,22 +408,22 @@ export function OhStoryPanel({ sendTask }: Props): unknown {
                   `${x.done ? '✅' : i === nextIdx ? '▶' : '·'} ${x.step.label}`),
                 createElement('span', { style: HINT },
                   x.size === undefined
-                    ? '未创建'
-                    : x.size < x.step.minBytes ? `${x.size}B · 还空着` : `${x.size}B`),
+                    ? t('未创建')
+                    : x.size < x.step.minBytes ? t('{0}B · 还空着', [x.size]) : `${x.size}B`),
                 x.done && x.step.open !== undefined
                   ? createElement('button', {
                       className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
                       onClick: () => { void open(`${project.dir}/${x.step.open}`) },
-                    }, '看')
+                    }, t('看'))
                   : null,
                 sendTask !== undefined
                   ? createElement('button', {
                       className: 'agnes-btn agnes-btn-sm ' + (i === nextIdx ? 'agnes-btn-primary' : 'agnes-btn-secondary'),
-                      title: '把这条任务发给会话，由 Agent 按技能执行',
+                      title: t('把这条任务发给会话，由 Agent 按技能执行'),
                       onClick: () => runStep(x.step),
                     }, x.done
-                      ? (x.step.repeatable === true ? '写下一章' : '↻ 重写')
-                      : '生成')
+                      ? (x.step.repeatable === true ? t('写下一章') : t('↻ 重写'))
+                      : t('生成'))
                   : null,
               ),
             ),
@@ -436,28 +437,28 @@ export function OhStoryPanel({ sendTask }: Props): unknown {
                 },
               },
                 task.state === 'running'
-                  ? `正在生成「${task.label}」…面板每 3 秒自己看一次文件，不用切到对话框盯`
+                  ? t('正在生成「{0}」…面板每 3 秒自己看一次文件，不用切到对话框盯', [task.label])
                   : task.state === 'done'
-                    ? `「${task.label}」已写完并落入项目文件。`
-                    : `「${task.label}」超过 5 分钟还没写出内容。可点「🔄 刷新进度」再看看。`,
+                    ? t('「{0}」已写完并落入项目文件。', [task.label])
+                    : t('「{0}」超过 5 分钟还没写出内容。可点「🔄 刷新进度」再看看。', [task.label]),
               )
             : null,
           sendTask === undefined
             ? createElement('div', { style: { ...HINT, marginTop: '6px' } },
-                '当前会话拿不到任务通道（宿主未注入 conversation），只能用下面的文件区手动写。')
+                t('当前会话拿不到任务通道（宿主未注入 conversation），只能用下面的文件区手动写。'))
             : createElement('div', { style: { ...HINT, marginTop: '6px' } },
-                '「生成」由 Agent 按对应技能在后台写文件；过程会出现在会话里（模型必须在那里跑），但进度看这个面板就行。'),
+                t('「生成」由 Agent 按对应技能在后台写文件；过程会出现在会话里（模型必须在那里跑），但进度看这个面板就行。')),
         )
       : null,
 
     // ── 文件 ──
     createElement('div', { className: 'agnes-setting-group' },
       createElement('div', { style: { ...ROW, marginBottom: '8px' } },
-        createElement('div', { className: 'agnes-setting-group-title', style: { marginBottom: 0 } }, '文件'),
+        createElement('div', { className: 'agnes-setting-group-title', style: { marginBottom: 0 } }, t('文件')),
         createElement('button', {
           className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
           onClick: () => { void browse('') },
-        }, '⌂ 工作区根'),
+        }, t('⌂ 工作区根')),
         crumbs.length > 0 ? createElement('span', { style: HINT }, '/ ' + crumbs.join(' / ')) : null,
       ),
       browseDir !== ''
@@ -465,10 +466,10 @@ export function OhStoryPanel({ sendTask }: Props): unknown {
             className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
             style: { marginBottom: '6px' },
             onClick: () => { void browse(browseDir.split('/').slice(0, -1).join('/')) },
-          }, '上一层')
+          }, t('上一层'))
         : null,
       entries.length === 0
-        ? createElement('div', { style: HINT }, '（空目录）')
+        ? createElement('div', { style: HINT }, t('（空目录）'))
         : createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px' } },
             ...entries.map(en =>
               createElement('button', {
@@ -478,7 +479,7 @@ export function OhStoryPanel({ sendTask }: Props): unknown {
                 title: en.rel,
                 onClick: () => {
                   if (en.type === 'dir') void browse(en.rel)
-                  else if (en.editable === false) setError('该文件类型不支持在面板里编辑')
+                  else if (en.editable === false) setError(t('该文件类型不支持在面板里编辑'))
                   else void open(en.rel)
                 },
               }, `${en.type === 'dir' ? '📁' : '📄'} ${en.name}${en.size !== undefined ? `　${en.size}B` : ''}`),
@@ -490,18 +491,18 @@ export function OhStoryPanel({ sendTask }: Props): unknown {
     editing !== null
       ? createElement('div', { className: 'agnes-setting-group' },
           createElement('div', { style: { ...ROW, marginBottom: '6px' } },
-            createElement('div', { className: 'agnes-setting-group-title', style: { marginBottom: 0 } }, '编辑'),
+            createElement('div', { className: 'agnes-setting-group-title', style: { marginBottom: 0 } }, t('编辑')),
             createElement('span', { style: HINT }, editing.rel),
-            editing.dirty ? createElement('span', { style: { ...HINT, color: 'var(--ag-warn, #ffd166)' } }, '未保存') : null,
+            editing.dirty ? createElement('span', { style: { ...HINT, color: 'var(--ag-warn, #ffd166)' } }, t('未保存')) : null,
             createElement('button', {
               className: 'agnes-btn agnes-btn-sm agnes-btn-primary',
               disabled: busy || !editing.dirty,
               onClick: () => { void save() },
-            }, busy ? '保存中…' : '保存'),
+            }, busy ? t('保存中…') : t('保存')),
             createElement('button', {
               className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
               onClick: () => setEditing(null),
-            }, '关闭'),
+            }, t('关闭')),
           ),
           createElement('textarea', {
             style: {
@@ -518,13 +519,13 @@ export function OhStoryPanel({ sendTask }: Props): unknown {
 
     // ── 自由任务 ──
     createElement('div', { className: 'agnes-setting-group' },
-      createElement('div', { className: 'agnes-setting-group-title' }, '自由任务'),
+      createElement('div', { className: 'agnes-setting-group-title' }, t('自由任务')),
       sendTask !== undefined
         ? createElement('div', { style: ROW },
             createElement('input', {
               style: { ...INPUT, flex: 1, minWidth: '220px' },
               value: taskText,
-              placeholder: '不在流程里的需求，例如：把这章去 AI 味 / 帮我拆这本书',
+              placeholder: t('不在流程里的需求，例如：把这章去 AI 味 / 帮我拆这本书'),
               onChange: (e: Event) => setTaskText((e.target as HTMLInputElement).value),
               onKeyDown: (e: Event) => { if ((e as KeyboardEvent).key === 'Enter') fire() },
             }),
@@ -532,9 +533,9 @@ export function OhStoryPanel({ sendTask }: Props): unknown {
               className: 'agnes-btn agnes-btn-sm agnes-btn-primary',
               disabled: taskText.trim() === '',
               onClick: () => fire(),
-            }, '发起'),
+            }, t('发起')),
           )
-        : createElement('div', { style: HINT }, '当前会话拿不到任务通道（宿主未注入 conversation）。'),
+        : createElement('div', { style: HINT }, t('当前会话拿不到任务通道（宿主未注入 conversation）。')),
     ),
 
     notice ? createElement('div', { style: { ...HINT, marginTop: '10px' } }, '' + notice) : null,
