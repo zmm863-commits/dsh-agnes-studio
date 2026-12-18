@@ -95,8 +95,18 @@
 
 ### 验证
 
-- `npm test`：新增 smoke（storage / audio / market / resume / dsh14 / ui14 / p7 / p8）全部通过；
-  既有 smoke 同步更新（toolview 断言、restart-required 文案、dataRoot 测试隔离）。
+- `npm test`：新增 smoke（storage / audio / market / resume / dsh14 / ui14 / p7 / p8 / project）与
+  E2E（e2e-native-audio / e2e-tasks14）全部通过；既有 smoke 同步更新（toolview 断言、restart-required 文案、
+  dataRoot 测试隔离）。
+- **真实浏览器路径**：任务提醒（关闭面板完成 Notification / 拒绝时标题角标）与视频任务刷新后「继续查询」
+  （不重新提交）在真实 Chromium 里点通（外部厂商网络 mock）。
+- **原生音频**：Seedance 火山方舟分支（`/contents/generations/tasks`、`generate_audio` true/false、轮询）
+  在真实浏览器里验证请求体与端点；字段名按官方文档（Seedance `generate_audio`、可灵 `sound`）。
+- **剪映草稿 / 交换格式**：草稿结构按 pyJianYingDraft 模板与真实草稿样例对齐并由 pyJianYingDraft 0.3.1
+  实际加载；EDL / FCPXML / 素材包 EDL 由 OpenTimelineIO 0.18.1 适配器回读验证（修掉 EDL 头部 NOTE、
+  FCPXML asset 缺 `src`、素材包 EDL reel 复用三处问题）。
+- **Project 层**：短剧 task.json（start/import/remake + `/drama/:id/project`）、产物索引、队列、历史、画布
+  全部接入 projectId。
 - 真实 ffmpeg：混音总线循环/淡入淡出/侧链/两遍响度、SFX 生成、音频清洗、MV muxMusic、质检抽帧。
 - 真实 Chromium E2E（`scripts/e2e-shell14.mjs`）：入口连点、切其他 main 面板、停靠→关闭→重开、
   刷新落停靠态，10/10 通过且无 pageerror。

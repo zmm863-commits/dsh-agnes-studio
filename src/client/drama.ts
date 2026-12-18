@@ -3,6 +3,18 @@
 // ─────────────────────────────────────────────────────────────────────────────
 import { t } from './i18n.ts'
 
+/** 1.4.0 D5：当前统一项目 id（localStorage `agnes-current-project`；全部/未归档返回 undefined）。 */
+function currentUnifiedProjectId(): string | undefined {
+  try {
+    if (typeof localStorage === 'undefined') return undefined
+    const raw = localStorage.getItem('agnes-current-project')
+    if (raw === null || raw === '' || raw === 'all' || raw === 'unassigned') return undefined
+    return raw
+  } catch {
+    return undefined
+  }
+}
+
 // ─── 类型定义 ──────────────────────────────────────────────────────────────
 
 /** 短剧任务状态 */
@@ -34,6 +46,8 @@ export interface DramaTask {
   // ── 绑定的创作项目 ──
   project_root?: string;
   project_dir?: string;
+  /** 1.4.0 D5：统一 Project 层 id。 */
+  project_id?: string;
   /** `short-drama.json#/format.aspect_ratio`（真实项目是 9:16）。 */
   aspect_ratio?: string;
   storyboard_notes?: string[];
@@ -279,6 +293,20 @@ export interface CreateDramaRequest {
   image_model?: string;
   video_model?: string;
   shot_duration?: number;
+  /** 1.4.0 D5：统一 Project 层 id（可空）。 */
+  project_id?: string;
+}
+
+/** 1.4.0 D5：把短剧任务归入 / 移出统一项目（空串 = 取消归档）。 */
+export async function assignDramaProject(dramaId: string, projectId: string): Promise<void> {
+  const resp = await fetch(`${API_BASE}/drama/${encodeURIComponent(dramaId)}/project`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project_id: projectId }),
+  });
+  if (!resp.ok) throw new Error(t('归入项目失败'));
+  const data = await resp.json();
+  if (data.error) throw new Error(data.error);
 }
 
 // ─── 1.4.0 · P8 声音 / 审阅 / 交换 / 质检 类型 ──────────────────────────────
@@ -451,11 +479,12 @@ export async function importScript(req: {
   image_model?: string;
   video_model?: string;
   shot_duration?: number;
+  project_id?: string;
 }): Promise<{ drama_id: string }> {
   const resp = await fetch(`${API_BASE}/drama/import`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(req),
+    body: JSON.stringify({ ...req, project_id: req.project_id ?? currentUnifiedProjectId() }),
   });
   if (!resp.ok) throw new Error(t('导入剧本失败'));
   const data = await resp.json();
@@ -1800,9 +1829,13 @@ export async function createRemakeProject(payload: {
   ratio?: string
   shots: Array<{ start: number; end: number; prompt?: string; action?: string; thumb?: string }>
   duration_sec?: number
+  project_id?: string
 }): Promise<RemakeCreateResult> {
   try {
-    const data = await postApi<{ drama_id?: string; shots?: number; status?: string }>('/remake/create', payload)
+    const data = await postApi<{ drama_id?: string; shots?: number; status?: string }>('/remake/create', {
+      ...payload,
+      ...(payload.project_id === undefined && currentUnifiedProjectId() !== undefined ? { project_id: currentUnifiedProjectId() } : {}),
+    })
     return {
       ok: true,
       drama_id: typeof data.drama_id === 'string' ? data.drama_id : undefined,

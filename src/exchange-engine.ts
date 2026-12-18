@@ -4,13 +4,15 @@
  * 导出（只读 task.json，绝不改五份 Markdown）：
  *   - csv    ：UTF-8 BOM 镜头表（镜号、场次、动作、对白、时长、seed、审核状态、视频相对路径）
  *   - edl    ：CMX3600 文本（25fps，短 ASCII reel 名；EDL 对中文注释支持有限，仅写 ASCII 注释）
- *   - fcpxml ：基础 FCPXML（asset-clip、25fps 帧率时基；**尚未在剪辑软件实机验证**）
+ *   - fcpxml ：基础 FCPXML（asset-clip、25fps 帧率时基、asset 带本地 src；**尚未在剪辑软件实机验证**，
+ *              已在 scripts/validate-formats.mjs 用 OpenTimelineIO fcpx_xml 适配器回读校验）
  * 导入（纯 TS 解析，不引第三方库）：
  *   - fountain：标题页 / 场景标题 / 动作 / 对白 / 转场
  *   - fdx     ：Final Draft XML（按 Paragraph Type 映射）
  */
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { containedPath, isSafeId } from './http-guard.js'
 import { dataRoot } from './ffmpeg.js'
 
@@ -109,6 +111,8 @@ interface ShotRow {
   seed: string
   review: string
   videoRel: string
+  /** 导出机器上的绝对路径（用于 FCPXML 的 file:// src）；没有视频文件时为空串。 */
+  videoAbs: string
   clipName: string
 }
 
@@ -189,6 +193,7 @@ function collectRows(task: RawDramaTask, dramaId: string): ShotRow[] {
       seed: seed !== undefined && seed !== null ? String(seed) : '',
       review: reviewLabel(result?.review_status),
       videoRel: file !== null ? `dramas/${dramaId}/${file}` : '',
+      videoAbs: file !== null ? join(dataRoot(), 'dramas', dramaId, file) : '',
       clipName: asciiClipName(shotLabel, `SHOT_${indexNumber}`),
     }
   })
@@ -237,8 +242,8 @@ function buildEdl(rows: ShotRow[], dramaId: string): string {
   lines.push(`TITLE: ${asciiClipName(`DRAMA_${dramaId}`, 'DRAMA').toUpperCase()}`)
   lines.push('FCM: NON-DROP FRAME')
   lines.push('')
-  // CMX3600 的注释行对非 ASCII 支持因软件而异；这里只用 ASCII，中文正文走 CSV 导出
-  lines.push('* NOTE: TEXT COMMENTS ARE ASCII ONLY; USE CSV EXPORT FOR CHINESE ACTION/DIALOGUE')
+  // CMX3600 的注释行对非 ASCII 支持因软件而异；这里只用 ASCII，中文正文走 CSV 导出。
+  // 注意：注释只能跟在事件行之后（OTIO/部分 NLE 不接受第一个事件之前的独立注释）。
   let recordFrame = 0
   rows.forEach((row, i) => {
     const frames = Math.max(1, Math.round(row.seconds * FPS))
@@ -251,7 +256,10 @@ function buildEdl(rows: ShotRow[], dramaId: string): string {
     lines.push(`${eventNo}  ${reel.padEnd(8)} ${'V'.padEnd(5)} ${'C'.padEnd(8)} ${srcIn} ${srcOut} ${recIn} ${recOut}`)
     lines.push(`* FROM CLIP NAME: ${row.clipName}`)
     if (row.videoRel !== '' && /^[\x20-\x7e]+$/.test(row.videoRel)) {
-      lines.push(`* SOURCE FILE: ${row.videoRel.replace(/[^A-Za-z0-9_./-]/g, '_')}`)
+      const source = row.videoRel.replace(/[^A-Za-z0-9_./-]/g, '_')
+      lines.push(`* SOURCE FILE: ${source}`)
+      // FROM FILE 是通用 EDL 媒体链接注释，OpenTimelineIO 的 cmx_3600 适配器靠它建 media reference
+      lines.push(`* FROM FILE: ${source}`)
     }
     recordFrame += frames
   })
@@ -269,29 +277,34 @@ function xmlEscape(value: string): string {
     .replace(/'/g, '&apos;')
 }
 
+function fcpxDuration(frames: number): string {
+  return frames === 0 ? '0s' : `${frames}/${FPS}s`
+}
+
 function buildFcpxml(rows: ShotRow[], dramaId: string): string {
   const lines: string[] = []
   lines.push('<?xml version="1.0" encoding="UTF-8"?>')
   lines.push('<!DOCTYPE fcpxml>')
-  lines.push('<!-- 基础 FCPXML 导出（25fps 时基）：未在 Final Cut Pro / DaVinci Resolve 实机验证，导入前请先备份工程。 -->')
+  lines.push('<!-- 基础 FCPXML 导出（25fps 时基）：未在 Final Cut Pro / DaVinci Resolve 实机验证，导入前请先备份工程。已通过 OpenTimelineIO fcpx_xml 适配器回读校验。 -->')
   lines.push('<fcpxml version="1.9">')
   lines.push('  <resources>')
-  lines.push('    <format id="r1" name="FFVideoFormat1080p25" frameDuration="1/25s" width="1920" height="1080"/>')
+  lines.push('    <format id="r1" name="FFVideoFormat1080p25" frameDuration="1/25s" width="1920" height="1080" colorSpace="1-1-1 (Rec. 709)"/>')
   rows.forEach((row, i) => {
     const frames = Math.max(1, Math.round(row.seconds * FPS))
-    lines.push(`    <asset id="r${i + 2}" name="${xmlEscape(row.clipName)}" start="0s" duration="${frames}/${FPS}s" hasVideo="1" format="r1"/>`)
+    const src = row.videoAbs !== '' ? ` src="${xmlEscape(pathToFileURL(row.videoAbs).href)}"` : ''
+    lines.push(`    <asset id="r${i + 2}" name="${xmlEscape(row.clipName)}" start="0s" duration="${fcpxDuration(frames)}" hasVideo="1" format="r1"${src}/>`)
   })
   lines.push('  </resources>')
   lines.push('  <library>')
   lines.push(`    <event name="${xmlEscape(`短剧 ${dramaId}`)}">`)
   lines.push(`      <project name="${xmlEscape(`短剧 ${dramaId}`)}">`)
   const totalFrames = rows.reduce((sum, row) => sum + Math.max(1, Math.round(row.seconds * FPS)), 0)
-  lines.push(`        <sequence format="r1" duration="${totalFrames}/${FPS}s" tcStart="0s" tcFormat="NDF">`)
+  lines.push(`        <sequence format="r1" duration="${fcpxDuration(totalFrames)}" tcStart="0s" tcFormat="NDF">`)
   lines.push('          <spine>')
   let offset = 0
   rows.forEach((row, i) => {
     const frames = Math.max(1, Math.round(row.seconds * FPS))
-    lines.push(`            <asset-clip ref="r${i + 2}" offset="${offset}/${FPS}s" name="${xmlEscape(row.clipName)}" start="0s" duration="${frames}/${FPS}s" tcFormat="NDF"/>`)
+    lines.push(`            <asset-clip ref="r${i + 2}" offset="${fcpxDuration(offset)}" name="${xmlEscape(row.clipName)}" start="0s" duration="${fcpxDuration(frames)}" tcFormat="NDF"/>`)
     offset += frames
   })
   lines.push('          </spine>')

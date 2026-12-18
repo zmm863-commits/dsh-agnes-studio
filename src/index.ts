@@ -464,6 +464,7 @@ const VIDEO_MODEL_OPTIONS: Record<string, string> = {
   'agnes-video-v2.0': 'Agnes Video 2.0',
   'minimax-video-01': 'MiniMax Video 01',
   'doubao-seaweed-t2v': '豆包 Seaweed T2V',
+  'doubao-seedance-2.5': '豆包 Seedance 2.5（原生音频）',
 }
 
 /** Supported image sizes per model prefix. */

@@ -44,6 +44,7 @@ export const VIDEO_MODEL_OPTIONS: Record<string, string> = {
   'agnes-video-v2.0': 'Agnes Video 2.0',
   'minimax-video-01': 'MiniMax Video 01',
   'doubao-seaweed-t2v': '豆包 Seaweed T2V',
+  'doubao-seedance-2.5': '豆包 Seedance 2.5（原生音频）',
 }
 
 // ─── Size Whitelist ─────────────────────────────────────────────────────────
@@ -229,6 +230,33 @@ export async function generateImage(req: ImageGenRequest, signal?: AbortSignal):
 export async function generateVideo(req: VideoGenRequest): Promise<{ videoId: string; taskId: string }> {
   const model = req.model || 'agnes-video-2.5-flash'
 
+  // ── Doubao Seedance 2.x（火山方舟 Ark）：/contents/generations/tasks ──
+  // 原生音频参数为 `generate_audio`（官方文档：bool，默认 true）；关闭时显式传 false，
+  // 否则「关掉原生音频」不会生效。content 数组里文本与参考图/首尾帧按顺序排列。
+  if (/seedance/i.test(model)) {
+    const content: Array<Record<string, unknown>> = [{ type: 'text', text: req.prompt }]
+    if (req.mode === 'keyframe') {
+      if (req.firstFrame) content.push({ type: 'image_url', image_url: { url: req.firstFrame } })
+      if (req.lastFrame) content.push({ type: 'image_url', image_url: { url: req.lastFrame } })
+    } else if (req.mode === 'reference' && req.images) {
+      for (const image of req.images.slice(0, 50)) content.push({ type: 'image_url', image_url: { url: image } })
+    }
+    const rawSeconds = parseInt(String(req.seconds || '5'), 10)
+    const params: Record<string, unknown> = {
+      model,
+      content,
+      ratio: req.aspectRatio || '16:9',
+      duration: Number.isFinite(rawSeconds) ? Math.max(4, Math.min(30, rawSeconds)) : 5,
+      resolution: String(req.size || '720P').toLowerCase(),
+      // 能力表默认原生音频开启；req.audio === false 才显式关闭
+      generate_audio: req.audio !== false,
+      watermark: false,
+    }
+    const resp = await callHostProxy('/contents/generations/tasks', params)
+    const id = String(resp.id || resp.task_id || '')
+    return { videoId: id, taskId: id }
+  }
+
   // ── Agnes Video 2.5 uses dedicated params ──
   if (model.startsWith('agnes-video-2.5')) {
     const params: Record<string, unknown> = {
@@ -290,7 +318,11 @@ export async function generateVideo(req: VideoGenRequest): Promise<{ videoId: st
   }
   if (req.negative_prompt) params.negative_prompt = req.negative_prompt
   if (req.seed !== undefined) params.seed = req.seed
-  if (req.audio) params.generate_audio = true
+  if (req.audio !== undefined) {
+    // 可灵用 sound on/off；其余通用模型沿用 generate_audio 开关
+    if (/kling/i.test(model)) params.sound = req.audio ? 'on' : 'off'
+    else params.generate_audio = req.audio
+  }
 
   const resp = await callHostProxy('/v1/videos', params)
   return {
@@ -307,6 +339,22 @@ export async function generateVideo(req: VideoGenRequest): Promise<{ videoId: st
  */
 export async function pollVideoStatus(videoId: string, model?: string): Promise<{ status: string; url?: string; progress?: number; error?: string }> {
   const modelName = typeof model === 'string' && model !== '' ? model : 'agnes-video-2.5-flash'
+  // 火山方舟 Seedance：任务查询走 /contents/generations/tasks/{id}，状态是
+  // queued/running/succeeded/failed，成片地址在 content.video_url。
+  if (/seedance/i.test(modelName)) {
+    const resp = await callHostProxy(`/contents/generations/tasks/${encodeURIComponent(videoId)}`, undefined, 'GET')
+    const raw = String(resp.status || '').toLowerCase()
+    if (raw === 'succeeded' || raw === 'success' || raw === 'completed') {
+      const content = resp.content as { video_url?: unknown } | undefined
+      return { status: 'completed', url: String(content?.video_url || ''), progress: 100 }
+    }
+    if (raw === 'failed' || raw === 'canceled' || raw === 'cancelled' || raw === 'expired') {
+      const err = resp.error as { message?: unknown } | string | undefined
+      const msg = typeof err === 'string' ? err : String(err?.message || t('视频生成失败'))
+      return { status: 'failed', error: msg, progress: 0 }
+    }
+    return { status: raw === 'queued' ? 'queued' : 'running', progress: Number(resp.progress || 0) }
+  }
   const resp = await callHostProxy(
     `/agnesapi?video_id=${encodeURIComponent(videoId)}&model_name=${encodeURIComponent(modelName)}`,
     undefined,

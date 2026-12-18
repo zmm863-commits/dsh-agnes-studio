@@ -385,7 +385,7 @@ try {
   try { draftContent = JSON.parse(draftEntries.get('draft_content.json').toString('utf8')) } catch { draftContent = null }
   check('draft_content.json has canvas_config + materials + tracks',
     draftContent?.canvas_config?.width === 1080 && draftContent?.canvas_config?.height === 1920
-    && draftContent?.canvas_config?.ratio === '9:16'
+    && draftContent?.canvas_config?.ratio === 'original'
     && draftContent?.materials?.videos?.length === 1
     && draftContent?.materials?.audios?.length === 2
     && draftContent?.materials?.texts?.length === 1
@@ -398,12 +398,52 @@ try {
     draftContent?._agnes_beta === true
     && draftContent?.materials?.videos?.[0]?.path === join(jianDir, 'shot-1__v1.mp4')
     && draftContent?.materials?.videos?.[0]?._agnes_relpath === '素材/镜头01.mp4')
+  let draftTextMaterial = null
+  try { draftTextMaterial = JSON.parse(draftContent?.materials?.texts?.[0]?.content ?? '') } catch { draftTextMaterial = null }
+  const draftSpeeds = draftContent?.materials?.speeds ?? []
+  check('draft_content.json aligns with real 剪映 draft top-level/track/segment fields',
+    draftContent?.version === 360000 && draftContent?.new_version === '110.0.0'
+    && draftContent?.fps === 30 && draftContent?.duration === 1000000
+    && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(draftContent?.id ?? ''))
+    && typeof draftContent?.name === 'string' && draftContent.name.includes(`短剧 ${jianId}`) && draftContent?.extra_info === null
+    && draftContent?.platform?.app_id === 3704 && draftContent?.last_modified_platform?.app_version === '5.9.0'
+    && draftContent?.config?.maintrack_adsorb === true && draftContent?.config?.multi_language_mode === 'none'
+    && Array.isArray(draftContent?.materials?.canvases) && draftContent?.materials?.canvas === undefined
+    && draftContent?.materials?.bgms === undefined
+    && draftContent?.tracks?.every(t => typeof t.id === 'string' && typeof t.name === 'string'
+      && t.attribute === 0 && t.flag === 0 && t.is_default_name === false && Array.isArray(t.segments)),
+    JSON.stringify({ version: draftContent?.version, new_version: draftContent?.new_version, id: draftContent?.id }))
+  check('draft_content.json materials/segments use 剪映 field shapes (video/audio/text + speed refs)',
+    draftContent?.materials?.videos?.[0]?.type === 'video'
+    && draftContent?.materials?.videos?.[0]?.material_name === '镜头01.mp4'
+    && draftContent?.materials?.videos?.[0]?.check_flag === 63487
+    && typeof draftContent?.materials?.videos?.[0]?.crop === 'object'
+    && draftContent?.materials?.audios?.every(a => a.type === 'extract_music' && a.app_id === 0 && typeof a.music_id === 'string')
+    && draftContent?.materials?.texts?.[0]?.type === 'text'
+    && draftTextMaterial !== null && Array.isArray(draftTextMaterial.styles)
+    && draftTextMaterial.text === '你好世界' && draftTextMaterial.styles?.[0]?.range?.[1] === 4
+    && draftContent?.tracks?.[0]?.segments?.every(s => s.clip && s.source_timerange && s.target_timerange && s.uniform_scale)
+    && draftContent?.tracks?.[1]?.segments?.every(s => s.clip === null && s.hdr_settings === null)
+    && draftContent?.tracks?.[0]?.segments?.every(s => s.extra_material_refs?.every(id => draftSpeeds.some(sp => sp.id === id)))
+    && draftSpeeds.length === 3
+    && draftContent?.tracks?.[0]?.segments?.[0]?.render_index === 0
+    && draftContent?.tracks?.at(-1)?.segments?.[0]?.render_index === 3,
+    JSON.stringify({ materials: Object.keys(draftContent?.materials ?? {}).length, speeds: draftSpeeds.length }))
   let draftMeta = null
   try { draftMeta = JSON.parse(draftEntries.get('draft_meta_info.json').toString('utf8')) } catch { draftMeta = null }
   check('draft_meta_info.json has draft_id/duration/materials',
     typeof draftMeta?.draft_id === 'string' && draftMeta.draft_id.length > 0
     && draftMeta?.tm_duration === 1000000 && draftMeta?._agnes_beta === true
     && Array.isArray(draftMeta?.draft_materials?.[0]?.value) && draftMeta.draft_materials[0].value.length === 1)
+  check('draft_meta_info.json aligns with 剪映 meta template and mirrors content id',
+    draftMeta?.draft_id === draftContent?.id
+    && Array.isArray(draftMeta?.draft_materials) && draftMeta.draft_materials.map(b => b.type).join(',') === '0,1,2,3,6,7,8'
+    && draftMeta?.draft_materials?.[0]?.value?.[0]?.metetype === 'video'
+    && draftMeta?.draft_materials?.find(b => b.type === 8)?.value?.length === 2
+    && draftMeta?.draft_materials_copied_info?.length === 0
+    && draftMeta?.draft_name === draftContent?.name
+    && typeof draftMeta?.tm_draft_create === 'number',
+    JSON.stringify({ id: draftMeta?.draft_id, buckets: draftMeta?.draft_materials?.map(b => b.type) }))
   check('draft zip 分镜表.csv mentions shot + dialogue',
     draftEntries.get('素材/分镜表.csv')?.toString('utf8').includes('SHOT-SMOKE-001')
     && draftEntries.get('素材/分镜表.csv')?.toString('utf8').includes('你好世界'))

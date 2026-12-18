@@ -41,9 +41,23 @@ export interface CanvasDoc {
   edges: CanvasEdge[]
   viewport: { x: number; y: number; scale: number }
   updatedAt: number
+  /** 1.4.0 D5：统一 Project 层 id（可空；保存时跟随当前选择的项目）。 */
+  projectId?: string
 }
 
 const STORAGE_KEY = 'agnes-canvas-v1'
+
+/** 读当前统一项目（localStorage `agnes-current-project`）；「全部/未归档」或读不到返回 undefined。 */
+function currentProjectId(): string | undefined {
+  try {
+    if (typeof localStorage === 'undefined') return undefined
+    const raw = localStorage.getItem('agnes-current-project')
+    if (raw === null || raw === '' || raw === 'all' || raw === 'unassigned') return undefined
+    return raw
+  } catch {
+    return undefined
+  }
+}
 
 // ── 画布文件（导出 / 导入）的信封 ──────────────────────────────────────────
 // 画布导出的是一个带类型、版本、来源的信封，而不是裸的 CanvasDoc：
@@ -189,6 +203,7 @@ function normalizeCanvasDoc(value: unknown): CanvasDoc | null {
     edges,
     viewport,
     updatedAt: typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : Date.now(),
+    ...(typeof raw.projectId === 'string' && raw.projectId !== '' ? { projectId: raw.projectId } : {}),
   }
 }
 
@@ -307,7 +322,8 @@ export function loadCanvas(): CanvasDoc | null {
 
 export function saveCanvas(doc: CanvasDoc): void {
   try {
-    localStorage?.setItem(STORAGE_KEY, JSON.stringify({ ...doc, updatedAt: Date.now() }))
+    const projectId = currentProjectId()
+    localStorage?.setItem(STORAGE_KEY, JSON.stringify({ ...doc, updatedAt: Date.now(), ...(projectId !== undefined ? { projectId } : {}) }))
   } catch { /* 配额满或不可用：忽略，画布不阻塞 */ }
 }
 

@@ -238,6 +238,12 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
         image_model: imageModel,
         video_model: videoModel,
         shot_duration: shotDuration,
+        project_id: (() => {
+          try {
+            const raw = localStorage.getItem('agnes-current-project')
+            return raw !== null && raw !== '' && raw !== 'all' && raw !== 'unassigned' ? raw : undefined
+          } catch { return undefined }
+        })(),
       })
 
       const initialTask: DramaTask = {

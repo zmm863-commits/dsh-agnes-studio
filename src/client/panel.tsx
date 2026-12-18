@@ -137,6 +137,21 @@ function jobLabel(prompt: string, batch: number): string {
 }
 
 /**
+ * 1.4.0 D5：当前统一项目 id（产物库项目栏写入 localStorage `agnes-current-project`）。
+ * 「全部项目」「未归档」或读不到时返回 undefined —— 队列/历史不记 projectId。
+ */
+function currentUnifiedProjectId(): string | undefined {
+  try {
+    if (typeof localStorage === 'undefined') return undefined
+    const raw = localStorage.getItem('agnes-current-project')
+    if (raw === null || raw === '' || raw === 'all' || raw === 'unassigned') return undefined
+    return raw
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * 单调时间源（毫秒）。
  *
  * 用 performance.now 而不是 Date.now：埋点量的是「挂载 → 首帧」这种亚秒级
@@ -501,6 +516,9 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
   const [firstFrame, setFirstFrame] = useState<string>('')
   /** 1.4.0 E1：模型原生音频偏好（仅声明 nativeAudio 的模型可开启）。 */
   const [nativeAudio, setNativeAudio] = useState(false)
+  // 1.4.0 E1：切到支持原生音频的模型时默认开启（Seedance 的 generate_audio 默认 true），
+  // 切到不支持时关闭。用户仍可手动关掉。
+  useEffect(() => { setNativeAudio(supportsNativeAudio(selectedVideoModel)) }, [selectedVideoModel])
   const [lastFrame, setLastFrame] = useState<string>('')
   const [videoResolution, setVideoResolution] = useState('720P')
   const [videoAspectRatio, setVideoAspectRatio] = useState('16:9')
@@ -743,6 +761,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
       batch: total,
       // 参考图可能是 dataURL：只活在内存，落盘时由队列剔除（绝不存 base64）
       images: refImages.length > 0 ? [...refImages] : undefined,
+      projectId: currentUnifiedProjectId(),
       scene: projectRef.current ? { projectId: projectRef.current.id, index: selectedScene } : undefined,
     }
   }, [prompt, selectedImageModel, imageSize, imageRatio, refImages, batch, seedFor, selectedScene])
@@ -762,7 +781,8 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
       lastFrame: videoMode === 'keyframe' ? lastFrame : undefined,
       images: videoMode === 'reference' && refImages.length > 0 ? [...refImages] : undefined,
       seed: usedSeed,
-      audio: supportsNativeAudio(selectedVideoModel) ? (nativeAudio || undefined) : undefined,
+      audio: supportsNativeAudio(selectedVideoModel) ? nativeAudio : undefined,
+      projectId: currentUnifiedProjectId(),
       scene: projectRef.current ? { projectId: projectRef.current.id, index: selectedScene } : undefined,
     }
   }, [prompt, selectedVideoModel, videoMode, videoDuration, videoResolution, videoAspectRatio, firstFrame, lastFrame, refImages, seedFor, selectedScene, nativeAudio])
@@ -803,6 +823,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
             seed: item.seed,
             batchId: item.batchId,
             durationMs: item.durationMs,
+            projectId: currentUnifiedProjectId(),
           }),
         })
         if (!resp.ok) return // 旧宿主 = 404：静默回落

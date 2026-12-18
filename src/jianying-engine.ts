@@ -17,6 +17,13 @@
  * 【安全】dramaId 一律 isSafeId；所有读写都经 containedPath 限制在该短剧目录内。
  * 剪映草稿里的素材 `path` 写的是导出机器上的绝对路径（剪映草稿本身就这样存），
  * 另外附带 `_agnes_relpath` 说明 zip 内的相对位置；换机器/移动目录后需重新链接。
+ *
+ * 【草稿结构对齐】draft_content.json / draft_meta_info.json 对照公开真实剪映草稿模板与样例
+ * （pyJianYingDraft 的 draft_content_template.json：version 360000 / new_version 110.0.0；
+ * 以及 GitHub 上的真实草稿）：materials.canvases、tracks.name/attribute/is_default_name、
+ * segments.clip/uniform_scale/source_timerange/render_index、文本素材的 content 必须是
+ * JSON 字符串（styles + text）、音频素材 type=extract_music、speed 素材由 extra_material_refs
+ * 引用。可重复验证见 scripts/validate-formats.mjs（含 pyJianYingDraft 实际加载）。
  */
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
@@ -514,16 +521,85 @@ function canvasConfig(ratio: string | undefined): { width: number; height: numbe
       // 竖屏按短边 1080 定宽，横屏按长边 1920 定宽，与常见短剧/横屏成片一致
       const width = w >= h ? 1920 : 1080
       const height = Math.round(width * h / w / 2) * 2
-      return { width, height, ratio: raw }
+      // 真实剪映草稿的 canvas_config.ratio 一律写 "original"，画幅由 width/height 决定
+      return { width, height, ratio: 'original' }
     }
   }
-  return { width: 1080, height: 1920, ratio: '9:16' }
+  return { width: 1080, height: 1920, ratio: 'original' }
 }
 
 const US = 1_000_000
 
 function us(sec: number): number {
   return Math.max(0, Math.round(sec * US))
+}
+
+/** 草稿内容版本：与 pyJianYingDraft 真实草稿模板一致（剪映 5.9 / 10.x 均读取 version 360000）。 */
+const DRAFT_FPS = 30
+const DRAFT_VERSION = 360000
+const DRAFT_NEW_VERSION = '110.0.0'
+
+/** 图像调节默认值（ClipSettings），真实剪映片段都带这个结构。 */
+function defaultClip(): Record<string, unknown> {
+  return {
+    alpha: 1.0,
+    flip: { horizontal: false, vertical: false },
+    rotation: 0.0,
+    scale: { x: 1.0, y: 1.0 },
+    transform: { x: 0.0, y: 0.0 },
+  }
+}
+
+/** 剪映音视频/文本片段的公共字段（按 pyJianYingDraft 导出的真实结构）。 */
+function segmentBase(
+  id: string,
+  materialId: string,
+  source: { start: number; duration: number } | null,
+  target: { start: number; duration: number },
+  volume: number,
+  extraRefs: string[],
+): Record<string, unknown> {
+  return {
+    enable_adjust: true,
+    enable_color_correct_adjust: false,
+    enable_color_curves: true,
+    enable_color_match_adjust: false,
+    enable_color_wheels: true,
+    enable_lut: true,
+    enable_smart_color_adjust: false,
+    last_nonzero_volume: 1.0,
+    reverse: false,
+    track_attribute: 0,
+    track_render_index: 0,
+    visible: true,
+    id,
+    material_id: materialId,
+    target_timerange: { start: target.start, duration: target.duration },
+    common_keyframes: [],
+    keyframe_refs: [],
+    source_timerange: source === null ? null : { start: source.start, duration: source.duration },
+    speed: 1.0,
+    volume,
+    extra_material_refs: extraRefs,
+    is_tone_modify: false,
+  }
+}
+
+function speedEntry(id: string): Record<string, unknown> {
+  return { curve_speed: null, id, mode: 0, speed: 1.0, type: 'speed' }
+}
+
+function defaultCrop(): Record<string, number> {
+  return {
+    upper_left_x: 0.0,
+    upper_left_y: 0.0,
+    upper_right_x: 1.0,
+    upper_right_y: 0.0,
+    lower_left_x: 0.0,
+    lower_left_y: 1.0,
+    lower_right_x: 1.0,
+    lower_right_y: 1.0,
+  }
 }
 
 function buildDraftContent(
@@ -540,138 +616,292 @@ function buildDraftContent(
   const videoMaterials: Array<Record<string, unknown>> = []
   const audioMaterials: Array<Record<string, unknown>> = []
   const textMaterials: Array<Record<string, unknown>> = []
+  const speeds: Array<Record<string, unknown>> = []
   const videoSegments: Array<Record<string, unknown>> = []
   const voiceSegments: Array<Record<string, unknown>> = []
   const bgmSegments: Array<Record<string, unknown>> = []
   const textSegments: Array<Record<string, unknown>> = []
+  const videoMetaEntries: Array<Record<string, unknown>> = []
+  const audioMetaEntries: Array<Record<string, unknown>> = []
 
   let fileBytes = 0
   let cursor = 0
-  media.clips.forEach((clip, i) => {
-    const idx = i + 1
-    const videoId = `mat-video-${idx}`
+  media.clips.forEach((clip) => {
+    const videoId = randomUUID()
+    const segmentId = randomUUID()
+    const speedId = randomUUID()
     fileBytes += statSync(clip.file).size
     videoMaterials.push({
-      id: videoId,
-      type: 'video',
-      path: clip.file,
-      material_name: basename(clip.entry),
-      duration: us(clip.duration),
-      width: clip.width,
-      height: clip.height,
-      has_audio: clip.hasAudio,
+      audio_fade: null,
+      category_id: '',
       category_name: 'local',
+      check_flag: 63487,
+      crop: defaultCrop(),
       crop_ratio: 'free',
-      extra_info: `agnes:${task.drama_id}:shot-${clip.shotIndex}`,
-      _agnes_relpath: clip.entry,
-    })
-    videoSegments.push({
-      id: `seg-video-${idx}`,
+      crop_scale: 1.0,
+      duration: us(clip.duration),
+      height: clip.height,
+      id: videoId,
+      local_material_id: '',
       material_id: videoId,
-      source_timerange: { start: 0, duration: us(clip.duration) },
-      target_timerange: { start: us(cursor), duration: us(clip.duration) },
-      visible: true,
-      volume: 1,
-      speed: 1,
-      extra_material_refs: [],
+      material_name: basename(clip.entry),
+      media_path: '',
+      path: clip.file,
+      type: 'video',
+      width: clip.width,
+      has_audio: clip.hasAudio,
+      source_platform: 0,
+      // 自定义（剪映忽略）：zip 内相对位置与原始镜头 ID，方便重新链接与追溯
+      _agnes_relpath: clip.entry,
+      _agnes_shot: clip.shotId,
+    })
+    speeds.push(speedEntry(speedId))
+    videoSegments.push({
+      ...segmentBase(
+        segmentId,
+        videoId,
+        { start: 0, duration: us(clip.duration) },
+        { start: us(cursor), duration: us(clip.duration) },
+        1.0,
+        [speedId],
+      ),
+      clip: defaultClip(),
+      uniform_scale: { on: true, value: 1.0 },
+      hdr_settings: { intensity: 1.0, mode: 1, nits: 1000 },
+    })
+    videoMetaEntries.push({
+      create_time: nowSec,
+      duration: us(clip.duration),
+      extra_info: basename(clip.entry),
+      file_Path: clip.file,
+      height: clip.height,
+      id: videoId,
+      import_time: nowSec,
+      import_time_ms: nowUs,
+      item_source: 1,
+      md5: '',
+      metetype: 'video',
+      roughcut_time_range: { duration: 0, start: 0 },
+      sub_time_range: { duration: -1, start: -1 },
+      type: 0,
+      width: clip.width,
     })
     cursor += clip.duration
   })
   const totalSec = cursor
   const totalUs = us(totalSec)
 
-  media.voices.forEach((voice, i) => {
-    const idx = i + 1
-    const audioId = `mat-voice-${idx}`
+  media.voices.forEach((voice) => {
+    const audioId = randomUUID()
+    const segmentId = randomUUID()
+    const speedId = randomUUID()
     fileBytes += statSync(voice.file).size
-    const dur = Math.min(voice.duration, Math.max(0.04, totalSec - voice.offset))
+    const dur = Math.max(0.04, Math.min(voice.duration, Math.max(0.04, totalSec - voice.offset)))
+    const name = `配音-镜头${voice.shotIndex}`
     audioMaterials.push({
-      id: audioId,
-      type: 'audio',
-      path: voice.file,
-      name: `配音-镜头${voice.shotIndex}`,
-      duration: us(voice.duration),
+      app_id: 0,
+      category_id: '',
       category_name: 'local',
+      check_flag: 3,
+      copyright_limit_type: 'none',
+      duration: us(voice.duration),
+      effect_id: '',
+      formula_id: '',
+      id: audioId,
+      local_material_id: audioId,
+      music_id: audioId,
+      name,
+      path: voice.file,
+      source_platform: 0,
+      type: 'extract_music',
+      wave_points: [],
       _agnes_relpath: voice.entry,
     })
+    speeds.push(speedEntry(speedId))
     voiceSegments.push({
-      id: `seg-voice-${idx}`,
-      material_id: audioId,
-      source_timerange: { start: 0, duration: us(Math.max(0.04, dur)) },
-      target_timerange: { start: us(voice.offset), duration: us(Math.max(0.04, dur)) },
-      visible: true,
-      volume: 1,
-      speed: 1,
-      extra_material_refs: [],
+      ...segmentBase(
+        segmentId,
+        audioId,
+        { start: 0, duration: us(dur) },
+        { start: us(voice.offset), duration: us(dur) },
+        1.0,
+        [speedId],
+      ),
+      clip: null,
+      hdr_settings: null,
+    })
+    audioMetaEntries.push({
+      create_time: nowSec,
+      duration: us(voice.duration),
+      extra_info: basename(voice.entry),
+      file_Path: voice.file,
+      height: 0,
+      id: audioId,
+      import_time: nowSec,
+      import_time_ms: nowUs,
+      item_source: 1,
+      md5: '',
+      metetype: 'music',
+      roughcut_time_range: { duration: 0, start: 0 },
+      sub_time_range: { duration: -1, start: -1 },
+      type: 0,
+      width: 0,
     })
   })
 
   if (media.bgm !== null) {
+    const bgmId = randomUUID()
+    const segmentId = randomUUID()
+    const speedId = randomUUID()
     fileBytes += statSync(media.bgm.file).size
-    const bgmId = 'mat-bgm-1'
     const bgmDur = Math.max(0.04, Math.min(media.bgm.duration > 0 ? media.bgm.duration : totalSec, totalSec))
+    const name = `BGM-${basename(media.bgm.file)}`
     audioMaterials.push({
-      id: bgmId,
-      type: 'audio',
-      path: media.bgm.file,
-      name: `BGM-${basename(media.bgm.file)}`,
-      duration: us(media.bgm.duration),
+      app_id: 0,
+      category_id: '',
       category_name: 'local',
+      check_flag: 3,
+      copyright_limit_type: 'none',
+      duration: us(media.bgm.duration),
+      effect_id: '',
+      formula_id: '',
+      id: bgmId,
+      local_material_id: bgmId,
+      music_id: bgmId,
+      name,
+      path: media.bgm.file,
+      source_platform: 0,
+      type: 'extract_music',
+      wave_points: [],
       _agnes_relpath: media.bgm.entry,
     })
+    speeds.push(speedEntry(speedId))
     bgmSegments.push({
-      id: 'seg-bgm-1',
-      material_id: bgmId,
-      source_timerange: { start: 0, duration: us(bgmDur) },
-      target_timerange: { start: 0, duration: us(bgmDur) },
-      visible: true,
-      volume: typeof task.bgm_volume === 'number' && Number.isFinite(task.bgm_volume) ? Math.max(0, Math.min(1, task.bgm_volume)) : 0.4,
-      speed: 1,
-      extra_material_refs: [],
+      ...segmentBase(
+        segmentId,
+        bgmId,
+        { start: 0, duration: us(bgmDur) },
+        { start: 0, duration: us(bgmDur) },
+        typeof task.bgm_volume === 'number' && Number.isFinite(task.bgm_volume) ? Math.max(0, Math.min(1, task.bgm_volume)) : 0.4,
+        [speedId],
+      ),
+      clip: null,
+      hdr_settings: null,
+    })
+    audioMetaEntries.push({
+      create_time: nowSec,
+      duration: us(media.bgm.duration),
+      extra_info: basename(media.bgm.entry),
+      file_Path: media.bgm.file,
+      height: 0,
+      id: bgmId,
+      import_time: nowSec,
+      import_time_ms: nowUs,
+      item_source: 1,
+      md5: '',
+      metetype: 'music',
+      roughcut_time_range: { duration: 0, start: 0 },
+      sub_time_range: { duration: -1, start: -1 },
+      type: 0,
+      width: 0,
     })
   }
 
-  media.cues.forEach((cue, i) => {
-    const idx = i + 1
-    const textId = `mat-text-${idx}`
+  media.cues.forEach((cue) => {
+    const textId = randomUUID()
+    const segmentId = randomUUID()
     const start = Math.max(0, Math.min(cue.start, totalSec))
     const end = Math.max(start, Math.min(cue.end, totalSec))
     if (end - start < 0.04) return
+    const text = cue.text
+    const contentJson = {
+      styles: [
+        {
+          fill: {
+            alpha: 1.0,
+            content: { render_type: 'solid', solid: { alpha: 1.0, color: [1.0, 1.0, 1.0] } },
+          },
+          range: [0, Array.from(text).length],
+          size: 8.0,
+          bold: false,
+          italic: false,
+          underline: false,
+          strokes: [],
+        },
+      ],
+      text,
+    }
     textMaterials.push({
       id: textId,
-      type: 'subtitle',
-      content: cue.text,
+      // 剪映的文本素材 content 是「JSON 字符串」，不是对象（styles + text）
+      content: JSON.stringify(contentJson),
+      typesetting: 0,
       alignment: 1,
-      font_size: 6,
+      letter_spacing: 0.0,
+      line_spacing: 0.02,
+      line_feed: 1,
+      line_max_width: 0.82,
+      force_apply_line_max_width: false,
+      check_flag: 7,
+      type: 'text',
+      global_alpha: 1.0,
+      fixed_width: -1,
+      fixed_height: -1,
+      font_category_id: '',
+      font_category_name: '',
+      font_id: '',
+      font_name: '',
+      font_path: '',
+      font_resource_id: '',
+      font_size: 15.0,
+      font_source_platform: 0,
+      font_team_id: '',
+      font_title: 'none',
+      font_url: '',
+      fonts: [],
       _agnes_shot: cue.shotIndex,
     })
     textSegments.push({
-      id: `seg-text-${idx}`,
-      material_id: textId,
-      source_timerange: { start: 0, duration: us(end - start) },
-      target_timerange: { start: us(start), duration: us(end - start) },
-      visible: true,
-      volume: 1,
-      speed: 1,
-      extra_material_refs: [],
+      ...segmentBase(
+        segmentId,
+        textId,
+        null,
+        { start: us(start), duration: us(end - start) },
+        1.0,
+        [],
+      ),
+      clip: defaultClip(),
+      uniform_scale: { on: true, value: 1.0 },
     })
   })
 
-  const tracks: Array<Record<string, unknown>> = []
-  if (videoSegments.length > 0) tracks.push({ id: 'track-video-1', type: 'video', segments: videoSegments, flag: 0 })
-  if (voiceSegments.length > 0) tracks.push({ id: 'track-audio-voice', type: 'audio', segments: voiceSegments, flag: 0 })
-  if (bgmSegments.length > 0) tracks.push({ id: 'track-audio-bgm', type: 'audio', segments: bgmSegments, flag: 0 })
-  if (textSegments.length > 0) tracks.push({ id: 'track-text-1', type: 'text', segments: textSegments, flag: 0 })
+  const trackSpecs: Array<{ type: 'video' | 'audio' | 'text'; name: string; segments: Array<Record<string, unknown>> }> = []
+  if (videoSegments.length > 0) trackSpecs.push({ type: 'video', name: 'video', segments: videoSegments })
+  if (voiceSegments.length > 0) trackSpecs.push({ type: 'audio', name: 'voice', segments: voiceSegments })
+  if (bgmSegments.length > 0) trackSpecs.push({ type: 'audio', name: 'bgm', segments: bgmSegments })
+  if (textSegments.length > 0) trackSpecs.push({ type: 'text', name: 'text', segments: textSegments })
+  const tracks = trackSpecs.map((spec, index) => {
+    for (const segment of spec.segments) segment.render_index = index
+    return {
+      attribute: 0,
+      flag: 0,
+      id: randomUUID(),
+      is_default_name: false,
+      name: spec.name,
+      segments: spec.segments,
+      type: spec.type,
+    }
+  })
 
   const platform = {
     app_id: 3704,
     app_source: 'lv',
-    os: 'windows',
-    os_version: '10.0.19045',
+    app_version: '5.9.0',
     device_id: '',
     hard_disk_id: '',
     mac_address: '',
-    app_version: '5.9.0',
+    os: 'windows',
+    os_version: '10.0.19045',
   }
 
   const content: Record<string, unknown> = {
@@ -679,90 +909,156 @@ function buildDraftContent(
     color_space: 0,
     config: {
       adjust_max_index: 1,
-      export_quality: 2,
-      last_export_time: 0,
-      relative_path: '',
-      allow_sync: true,
-      record_audio_last_time: 0,
+      attachment_info: [],
+      combination_max_index: 1,
+      export_range: null,
+      extract_audio_last_index: 1,
+      lyrics_recognition_id: '',
+      lyrics_sync: true,
+      lyrics_taskinfo: [],
+      maintrack_adsorb: true,
+      material_save_mode: 0,
+      multi_language_current: 'none',
+      multi_language_list: [],
+      multi_language_main: 'none',
+      multi_language_mode: 'none',
+      original_sound_last_index: 1,
+      record_audio_last_index: 1,
+      sticker_max_index: 1,
+      subtitle_keywords_config: null,
+      subtitle_recognition_id: '',
+      subtitle_sync: true,
+      subtitle_taskinfo: [],
+      system_font_list: [],
+      video_mute: false,
+      zoom_info_params: null,
     },
     cover: null,
     create_time: nowSec,
     duration: totalUs,
-    extra_info: `agnes-studio:${task.drama_id}`,
-    fps: 30,
+    extra_info: null,
+    fps: DRAFT_FPS,
     free_render_index_mode_on: false,
+    group_container: null,
     id: draftId,
     is_drop_frame_timecode: false,
     keyframe_graph_list: [],
     keyframes: { adjusts: [], audios: [], effects: [], filters: [], handwrites: [], stickers: [], texts: [], videos: [] },
     last_modified_platform: platform,
+    // 与真实草稿相同的素材桶（空桶也必须存在；不要用旧代码的 materials.canvas / materials.bgms）
     materials: {
-      videos: videoMaterials,
-      audios: audioMaterials,
-      texts: textMaterials,
-      bgms: [],
-      effects: [],
-      filters: [],
-      stickers: [],
-      canvas: [],
+      ai_translates: [],
+      audio_balances: [],
       audio_effects: [],
       audio_fades: [],
+      audio_track_indexes: [],
+      audios: audioMaterials,
+      beats: [],
+      canvases: [],
+      chromas: [],
+      color_curves: [],
+      digital_humans: [],
+      drafts: [],
+      effects: [],
+      flowers: [],
+      green_screens: [],
+      handwrites: [],
+      hsl: [],
+      images: [],
+      log_color_wheels: [],
+      loudnesses: [],
+      manual_deformations: [],
+      masks: [],
+      material_animations: [],
+      material_colors: [],
+      multi_language_refs: [],
+      placeholders: [],
+      plugin_effects: [],
+      primary_color_wheels: [],
+      realtime_denoises: [],
+      shapes: [],
+      smart_crops: [],
+      smart_relights: [],
+      sound_channel_mappings: [],
+      speeds,
+      stickers: [],
+      tail_leaders: [],
+      text_templates: [],
+      texts: textMaterials,
+      time_marks: [],
       transitions: [],
       video_effects: [],
-      placeholders: [],
-      speeds: [],
-      sound_channel_mappings: [],
-      material_animations: [],
-      green_screens: [],
-      reverses: [],
-      chromas: [],
-      images: [],
+      video_trackings: [],
+      videos: videoMaterials,
+      vocal_beautifys: [],
+      vocal_separations: [],
     },
+    mutable_config: null,
+    name: title,
+    new_version: DRAFT_NEW_VERSION,
     platform,
-    relations: [],
-    render_index_track_mode_on: true,
+    relationships: [],
+    render_index_track_mode_on: false,
     retouch_cover: null,
     source: 'default',
     static_cover_image_path: '',
     time_marks: null,
     tracks,
     update_time: nowSec,
-    version: 360000,
+    version: DRAFT_VERSION,
     // ── 1.4.0 扩展字段（剪映不认识会忽略；人要能一眼看出这是 beta 导出）──
     _agnes_beta: true,
     _agnes_note: `${JIANYING_NOTE}。素材 path 为导出机器上的绝对路径，移动后需在剪映里重新链接；zip 内相对位置见 _agnes_relpath。`,
   }
 
   const draftMeta: Record<string, unknown> = {
-    draft_id: draftId,
-    draft_name: title,
-    draft_root_path: '',
+    cloud_package_completed_time: '',
+    draft_cloud_capcut_purchase_info: '',
+    draft_cloud_last_action_download: false,
+    draft_cloud_materials: [],
+    draft_cloud_purchase_info: '',
+    draft_cloud_template_id: '',
+    draft_cloud_tutorial_info: '',
+    draft_cloud_videocut_purchase_info: '',
+    draft_cover: '',
+    draft_deeplink_url: '',
+    draft_enterprise_info: {
+      draft_enterprise_extra: '',
+      draft_enterprise_id: '',
+      draft_enterprise_name: '',
+      enterprise_material: [],
+    },
     draft_fold_path: '',
-    draft_timeline_materials_size: fileBytes,
-    tm_draft_create: nowUs,
-    tm_draft_modified: nowUs,
-    tm_duration: totalUs,
-    draft_removable_storage_device: '',
+    draft_id: draftId,
+    draft_is_ai_packaging_used: false,
+    draft_is_ai_shorts: false,
+    draft_is_ai_translate: false,
+    draft_is_article_video_draft: false,
+    draft_is_from_deeplink: 'false',
+    draft_is_invisible: false,
     draft_materials: [
-      {
-        type: 0,
-        value: media.clips.map((clip, i) => ({
-          id: draftId,
-          metetype: 'video',
-          file_Path: clip.file,
-          material_name: basename(clip.entry),
-          duration: us(clip.duration),
-          import_time: nowUs,
-          sort_index: i,
-        })),
-      },
+      { type: 0, value: videoMetaEntries },
+      { type: 1, value: [] },
+      { type: 2, value: [] },
+      { type: 3, value: [] },
+      { type: 6, value: [] },
+      { type: 7, value: [] },
+      { type: 8, value: audioMetaEntries },
     ],
     draft_materials_copied_info: [],
-    draft_cover: '',
-    draft_is_ai_shorts: false,
+    draft_name: title,
     draft_new_version: '',
+    draft_removable_storage_device: '',
+    draft_root_path: '',
+    draft_segment_extra_info: [],
+    draft_timeline_materials_size_: fileBytes,
     draft_type: '',
-    draft_is_invisible: false,
+    tm_draft_cloud_completed: '',
+    tm_draft_cloud_modified: 0,
+    tm_draft_create: nowUs,
+    tm_draft_modified: nowUs,
+    tm_draft_removed: 0,
+    tm_duration: totalUs,
     _agnes_beta: true,
     _agnes_note: `${JIANYING_NOTE}。`,
   }
@@ -804,9 +1100,10 @@ function readmeFor(kind: ExportKind, task: DramaTask, media: CollectedMedia, dra
   if (kind === 'draft') {
     lines.push(
       '## 导入提示（beta，需实测）',
-      '1. 将压缩包解压为以草稿 ID 命名的目录，放入剪映的草稿目录（例如 Windows 常见为 `%LOCALAPPDATA%\\JianyingPro\\User Data\\Projects\\com.lveditor.draft\\<draft_id>`，macOS 路径随版本不同）。',
+      '1. 将压缩包解压为以草稿 ID 命名的目录（zip 根目录直接就是 `draft_content.json` 等文件，不要再套一层），放入剪映的草稿目录（例如 Windows 常见为 `%LOCALAPPDATA%\\JianyingPro\\User Data\\Projects\\com.lveditor.draft\\<draft_id>`，macOS 路径随版本不同）。',
       `2. 用剪映 11.9.1+ 打开；若素材离线，按文件名在 \`素材/\` 目录里重新链接。`,
       `3. 草稿 ID：${draftId}。`,
+      '4. `draft_content.json` / `draft_meta_info.json` 按公开的真实剪映草稿模板填充（`version: 360000` / `new_version: "110.0.0"`，与 pyJianYingDraft 模板一致）；带 `_agnes_` 前缀的字段是导出记录，剪映会忽略。若你的剪映只认目录名与草稿名一致，可把目录名改成上面的草稿标题。',
       '',
     )
   }
@@ -825,12 +1122,15 @@ function edlFor(task: DramaTask, media: CollectedMedia): string {
   let cursor = 0
   media.clips.forEach((clip, i) => {
     const n = String(i + 1).padStart(3, '0')
+    const reel = `R${String(i + 1).padStart(3, '0')}`
     const srcIn = '00:00:00:00'
     const srcOut = formatTimecode(clip.duration)
     const recIn = formatTimecode(cursor)
     const recOut = formatTimecode(cursor + clip.duration)
-    lines.push(`${n}  AX       V     C        ${srcIn} ${srcOut} ${recIn} ${recOut}`)
+    // 每个事件使用独立 reel：否则不同素材共用 AX + 相同源时码，NLE 会误判成同一段源素材
+    lines.push(`${n}  ${reel.padEnd(8)} ${'V'.padEnd(5)} ${'C'.padEnd(8)} ${srcIn} ${srcOut} ${recIn} ${recOut}`)
     lines.push(`* FROM CLIP NAME: ${basename(clip.entry)}`)
+    lines.push(`* FROM FILE: ${clip.entry}`)
     lines.push('')
     cursor += clip.duration
   })
@@ -876,7 +1176,8 @@ async function writeExport(
   mkdirSync(deliveryDir, { recursive: true })
 
   const now = new Date()
-  const draftId = `AGR${now.getTime().toString(36).toUpperCase()}${randomUUID().slice(0, 6).toUpperCase()}`
+  // 真实剪映草稿的 draft_id 是 UUID（大写、带连字符）；这里用标准 UUID 生成。
+  const draftId = randomUUID().toUpperCase()
   const title = titleFor(task)
   const entries: ZipSource[] = []
 

@@ -71,7 +71,7 @@
   "scripts": {
     "build": "tsdown && node build.mjs && node scripts/smoke-host.mjs && node scripts/smoke-client.mjs",
     "bundle": "tsdown && node build.mjs",
-    "test": "node scripts/smoke-host.mjs && node scripts/smoke-client.mjs && node scripts/smoke-grid.mjs && node scripts/smoke-agent-image.mjs && node scripts/smoke-update.mjs && node scripts/smoke-file-actions.mjs && node scripts/smoke-canvas-envelope.mjs && node scripts/smoke-quality.mjs && node scripts/smoke-post.mjs && node scripts/smoke-ui13.mjs && node scripts/smoke-storage.mjs && node scripts/smoke-audio.mjs && node scripts/smoke-market.mjs && node scripts/smoke-resume.mjs && node scripts/smoke-dsh14.mjs && node scripts/smoke-ui14.mjs && node scripts/smoke-p7.mjs && node scripts/smoke-p8.mjs && node scripts/style-audit.mjs --check",
+    "test": "node scripts/smoke-host.mjs && node scripts/smoke-client.mjs && node scripts/smoke-grid.mjs && node scripts/smoke-agent-image.mjs && node scripts/smoke-update.mjs && node scripts/smoke-file-actions.mjs && node scripts/smoke-canvas-envelope.mjs && node scripts/smoke-quality.mjs && node scripts/smoke-post.mjs && node scripts/smoke-ui13.mjs && node scripts/smoke-storage.mjs && node scripts/smoke-audio.mjs && node scripts/smoke-market.mjs && node scripts/smoke-resume.mjs && node scripts/smoke-dsh14.mjs && node scripts/smoke-ui14.mjs && node scripts/smoke-p7.mjs && node scripts/smoke-p8.mjs && node scripts/e2e-native-audio.mjs && node scripts/e2e-tasks14.mjs && node scripts/smoke-project.mjs && node scripts/validate-formats.mjs && node scripts/style-audit.mjs --check",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "host:harness": "node scripts/host-harness.mjs"
   },

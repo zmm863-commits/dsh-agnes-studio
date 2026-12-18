@@ -55,6 +55,8 @@ export interface ImageJobParams {
   batch: number
   /** 参考图；dataURL 只活在内存里，落盘时被剔除。 */
   images?: string[]
+  /** 1.4.0 D5：统一 Project 层 id（入队时快照）。 */
+  projectId?: string
   /** 场景回写目标（提交时锁定，避免跑的时候用户换了项目还写错地方）。 */
   scene?: { projectId: string; index: number }
 }
@@ -74,6 +76,8 @@ export interface VideoJobParams {
   seed?: number
   /** 1.4.0 E1：模型支持原生音频时请求「音画同出」。 */
   audio?: boolean
+  /** 1.4.0 D5：统一 Project 层 id（入队时快照）。 */
+  projectId?: string
   scene?: { projectId: string; index: number }
 }
 

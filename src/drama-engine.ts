@@ -27,6 +27,7 @@ import { renderMixTrack, type MixVoicePart, type MixSfxPart } from './audio-mix.
 import { ensureSfxFile, getSfxDefinition, isAudioFx, isSfxType, SFX_TYPES, AUDIO_FX_TYPES } from './sfx-engine.js'
 import { synthesizeTts, parseAudioDataUrl, type TtsWord } from './tts-engine.js'
 import { resolveMusicRel } from './music-engine.js'
+import { stampProjectRef } from './project-engine.js'
 
 // ─── Host 能力注入 ──────────────────────────────────────────────────────────
 
@@ -290,6 +291,8 @@ export interface DramaTask {
   project_root?: string
   /** 项目目录（相对 project_root，如 `剧集/EP001`）。 */
   project_dir?: string
+  /** 1.4.0 D5：统一 Project 层 id（可空；为空表示未归档）。 */
+  project_id?: string
   /** `short-drama.json#/format.aspect_ratio`；真实项目是 `9:16`，此前从未被读过。 */
   aspect_ratio?: string
   /** 《分镜.md》里首个镜头之前的文档级 bullet（`- 未拍场次：…`），原样留档。 */
@@ -4028,7 +4031,9 @@ export async function handleDramaRoute(method: string, urlPath: string, body: an
 
   if (method === 'POST' && dp === 'start') {
     const id = randomUUID().slice(0, 12)
-    const task: DramaTask = { drama_id: id, prompt: body.prompt || '', status: 'started', step: '', message: '正在启动...', text_model: modelFor('text', body.text_model), image_model: modelFor('image', body.image_model), video_model: modelFor('video', body.video_model), shot_duration: body.shot_duration || 5, created_at: Date.now(), updated_at: Date.now() }
+    const projectId = typeof body.project_id === 'string' && body.project_id.trim() !== '' ? body.project_id.trim() : undefined
+    const task: DramaTask = { drama_id: id, prompt: body.prompt || '', status: 'started', step: '', message: '正在启动...', text_model: modelFor('text', body.text_model), image_model: modelFor('image', body.image_model), video_model: modelFor('video', body.video_model), shot_duration: body.shot_duration || 5, ...(projectId !== undefined ? { project_id: projectId } : {}), created_at: Date.now(), updated_at: Date.now() }
+    if (projectId !== undefined) { try { stampProjectRef(projectId, { dramaId: id }) } catch { /* 项目层失败不影响主流程 */ } }
     dramaTasks.set(id, task); saveToDisk(task)
     resolveApiKey(getVendor(task.text_model)).then(k => { runningDramas.add(id); runPipeline(task, k) }).catch(e => updateTask(task, { status: 'failed', message: `API Key 获取失败: ${e}` }))
     return { status: 200, data: { drama_id: id, status: 'started' } }
@@ -4039,14 +4044,17 @@ export async function handleDramaRoute(method: string, urlPath: string, body: an
     const id = randomUUID().slice(0, 12)
     const scriptContent = body.script || ''
     if (!scriptContent.trim()) return { status: 400, data: { error: '剧本内容为空' } }
+    const importProjectId = typeof body.project_id === 'string' && body.project_id.trim() !== '' ? body.project_id.trim() : undefined
     const task: DramaTask = {
       drama_id: id, prompt: body.prompt || scriptContent.slice(0, 100), status: 'started', step: '',
       message: '正在从导入的剧本生成分镜...',
       script: scriptContent, // 直接设置剧本，流水线会跳过故事+剧本步骤
       text_model: modelFor('text', body.text_model), image_model: modelFor('image', body.image_model),
       video_model: modelFor('video', body.video_model), shot_duration: body.shot_duration || 5,
+      ...(importProjectId !== undefined ? { project_id: importProjectId } : {}),
       created_at: Date.now(), updated_at: Date.now(),
     }
+    if (importProjectId !== undefined) { try { stampProjectRef(importProjectId, { dramaId: id }) } catch { /* 项目层失败不影响主流程 */ } }
     dramaTasks.set(id, task); saveToDisk(task)
     // 导入的剧本已经落盘，入口必须是「分镜」而不是「故事」：走错一步就会把
     // 用户刚导入的稿子当成待生成的东西重新跑一遍
@@ -4203,6 +4211,18 @@ export async function handleDramaRoute(method: string, urlPath: string, body: an
   task = normalizeTask(task)
 
   if (method === 'GET' && parts.length === 1) return { status: 200, data: task }
+  // 1.4.0 D5：把任务归入 / 移出统一项目（空串 = 取消归档），同时回写项目引用的 dramaIds
+  if (method === 'POST' && parts[1] === 'project') {
+    const raw = typeof body?.project_id === 'string' ? body.project_id.trim() : ''
+    if (raw === '') {
+      delete task.project_id
+      updateTask(task, { project_id: undefined })
+      return { status: 200, data: { ok: true, project_id: null } }
+    }
+    try { stampProjectRef(raw, { dramaId: id }) } catch { /* 项目层失败不影响任务本身 */ }
+    updateTask(task, { project_id: raw })
+    return { status: 200, data: { ok: true, project_id: raw } }
+  }
   if (method === 'POST' && parts[1] === 'stop') { updateTask(task, { status: 'stopped', message: '已停止' }); runningDramas.delete(id); return { status: 200, data: { ok: true } } }
   // POST /drama/:id/resume —— 按**已有产物**续跑，绝不回退到 Step 1 覆盖产物
   if (method === 'POST' && parts[1] === 'resume') {

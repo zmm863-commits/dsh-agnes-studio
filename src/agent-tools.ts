@@ -1583,12 +1583,34 @@ export function listMediaIndex(opts: MediaIndexOptions = {}): MediaIndexItem[] {
     return historyProjects.get(rel)
   }
 
+  // 1.4.0 D5：短剧任务没有侧车，projectId 记在 task.json 里；按需惰性读取一次
+  let dramaProjects: Map<string, string> | null = null
+  const dramaProjectOf = (rel: string): string | undefined => {
+    if (!rel.startsWith('dramas/')) return undefined
+    const id = rel.split('/')[1]
+    if (!id) return undefined
+    if (dramaProjects === null) {
+      dramaProjects = new Map()
+      try {
+        const root = join(dataRoot(), 'dramas')
+        for (const entry of readdirSync(root, { withFileTypes: true })) {
+          if (!entry.isDirectory()) continue
+          try {
+            const raw = JSON.parse(readFileSync(join(root, entry.name, 'task.json'), 'utf8')) as { project_id?: unknown }
+            if (typeof raw.project_id === 'string' && raw.project_id !== '') dramaProjects.set(entry.name, raw.project_id)
+          } catch { /* 单个任务坏了不影响索引 */ }
+        }
+      } catch { /* 没有 dramas 目录 */ }
+    }
+    return dramaProjects.get(id)
+  }
+
   const decorate = (item: MediaItem): MediaIndexItem => {
     const rel = relative(dataRoot(), item.absolutePath).split('\\').join('/')
     const sidecar = readAssetSidecar(item.absolutePath)
     const projectId = sidecar?.projectId !== undefined && sidecar.projectId !== ''
       ? sidecar.projectId
-      : historyProjectOf(rel)
+      : (historyProjectOf(rel) ?? dramaProjectOf(rel))
     const params = sidecar !== undefined && sidecar !== null ? summarizeAssetParams(sidecar) : undefined
     return {
       rel,

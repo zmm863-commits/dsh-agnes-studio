@@ -23,6 +23,7 @@ import { containedPath, isSafeId } from './http-guard.js'
 import { modelFor } from './model-defaults.js'
 import { dataRoot } from './ffmpeg.js'
 import { normalizeTask, rehydrateDramas, type DramaShot, type DramaTask, type VideoResult } from './drama-engine.js'
+import { stampProjectRef } from './project-engine.js'
 
 /** 单镜提示词上限（字符）。 */
 export const REMAKE_MAX_PROMPT_CHARS = 2000
@@ -46,6 +47,8 @@ export interface RemakeCreateInput {
   ratio?: unknown
   shots?: unknown
   duration_sec?: unknown
+  /** 1.4.0 D5：直接归入某个统一项目（可空）。 */
+  project_id?: unknown
 }
 
 export interface RemakeCreateSuccess {
@@ -151,7 +154,7 @@ function normalizeShots(raw: unknown, totalDuration: number | undefined): { ok: 
 
 function buildRemakeTask(
   dramaId: string,
-  input: { title: string; sourceName: string; ratio: string | undefined; durationSec: number; shots: NormalizedShot[] },
+  input: { title: string; sourceName: string; ratio: string | undefined; durationSec: number; shots: NormalizedShot[]; projectId?: string },
   now: number,
 ): DramaTask & { source: 'remake'; source_name: string; remake: Record<string, unknown> } {
   const shots: Array<DramaShot & Record<string, unknown>> = []
@@ -215,6 +218,7 @@ function buildRemakeTask(
     updated_at: now,
     source: 'remake' as const,
     source_name: input.sourceName,
+    ...(input.projectId !== undefined ? { project_id: input.projectId } : {}),
     remake: {
       title: input.title,
       source_name: input.sourceName,
@@ -259,6 +263,7 @@ export function createRemakeProject(body: RemakeCreateInput): RemakeCreateOutcom
   if (!shotsCheck.ok) return { ok: false, status: 400, error: shotsCheck.error }
   const shots = shotsCheck.shots
   const effectiveDuration = durationSec ?? Math.max(...shots.map(s => s.end))
+  const projectId = typeof input.project_id === 'string' && input.project_id.trim() !== '' ? input.project_id.trim().slice(0, 120) : undefined
 
   const dramasRoot = join(dataRoot(), 'dramas')
   const id = randomUUID().slice(0, 12)
@@ -275,7 +280,9 @@ export function createRemakeProject(body: RemakeCreateInput): RemakeCreateOutcom
     ratio: ratioCheck.ratio,
     durationSec: effectiveDuration,
     shots,
+    projectId,
   }, now)
+  if (projectId !== undefined) { try { stampProjectRef(projectId, { dramaId: id }) } catch { /* 项目层失败不影响任务创建 */ } }
 
   try {
     mkdirSync(dir, { recursive: true })
