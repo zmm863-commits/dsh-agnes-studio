@@ -1350,6 +1350,7 @@ export const THEMES_CSS = `/* ════════════════�
   --ag-surface-3: rgba(45, 58, 96, 0.72);
   --ag-surface-4: rgba(58, 74, 118, 0.8);
   --ag-text: #eaf1ff;
+  --ag-text-1: #eef2fb;
   --ag-text-2: #b9c6e4;
   --ag-text-3: #8496be;
   --ag-line-strong: rgba(125, 170, 255, 0.30);
@@ -1651,6 +1652,7 @@ export const THEMES_CSS = `/* ════════════════�
   --ag-t1: #0c1a33;
   --ag-t2: #2a3c5e;
   --ag-text: #0c1a33;
+  --ag-text-1: #0c1a33;
   --ag-text-2: #2a3c5e;
   --ag-text-3: #6e80a3;
   --ag-muted: #566a8d;

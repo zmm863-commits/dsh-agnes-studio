@@ -2163,6 +2163,11 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
     createElement('div', { className: 'agnes-statusbar' },
       createElement('div', { className: 'agnes-status-dot' }),
       createElement('span', null, keyStatus === 'missing' ? t('API 未连接（缺 Key）') : t('API 已连接')),
+      // 1.4.0 D3：首启三步清单收进状态栏（胶囊触发 + 点开浮层），不占内容区、不遮控件
+      createElement(OnboardingChecklist, {
+        onOpenPage: (id: string) => { if (isKnownTab(id)) setTab(id as TabType) },
+        onOpenSettings: () => setTab('settings'),
+      }),
       keyStatus === 'missing' ? createElement('button', {
         className: 'agnes-statusbar-link',
         onClick: () => setGuideOpen(true),
@@ -2189,10 +2194,6 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
     // ── Modals ──
     // 1.4.0 · P7 契约：命令面板 ⌘K 与首启三步清单（桩阶段返回 null，不占位）
     createElement(CommandPalette, {
-      onOpenPage: (id: string) => { if (isKnownTab(id)) setTab(id as TabType) },
-      onOpenSettings: () => setTab('settings'),
-    }),
-    createElement(OnboardingChecklist, {
       onOpenPage: (id: string) => { if (isKnownTab(id)) setTab(id as TabType) },
       onOpenSettings: () => setTab('settings'),
     }),

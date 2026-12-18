@@ -19,6 +19,14 @@ export interface ReleaseEntry {
 
 export const RELEASE_HISTORY: ReleaseEntry[] = [
   {
+    version: '1.4.1',
+    date: '2026-12-18',
+    highlights: [
+      '首启「三步上手」从浮在面板上的半透明卡片改成状态栏小胶囊，点开才看清单，不再遮挡参数区和更多浮层',
+      '浅色主题补齐文字变量，命令面板 / 配方库 / CSV 批量 / 首启清单在浅色下清晰可读',
+    ],
+  },
+  {
     version: '1.4.0',
     date: '2026-12-18',
     highlights: [

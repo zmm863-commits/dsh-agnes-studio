@@ -1,7 +1,7 @@
 {
   "name": "dsh-agnes-studio",
-  "version": "1.4.0",
-  "description": "🎬 泡泡猫的影视工具 — DSH 面板里的生图、生视频、短剧、口播、封面与提示词创作工作站，使用你已在 DSH 配好的各厂商 API Key。v1.4.0（第三轮调研 43 条）：数据根迁出 /tmp（$DSH_PROFILE_DIR/agnes-studio 或 $DSH_HOME/agnes-studio）、常驻 7 入口 +「更多」浮层、首用 Key 引导、更新提示区分重启、长任务完成提醒、视频任务刷新后继续查询不重新提交；混音总线/BGM、MiniMax Speech 2.8 + Edge TTS、逐词字幕、对口型、角色声线、多语言配音；配方包、批量变量、Project 层、产物库资产化、剧本/分镜交换；视频模型能力表、短剧 Agent 工具、剪映草稿（beta）、成片质检 3.0、视频解析复刻；接入 DSH 图片工具卡、会话面板、右键菜单、/studio 命令、快捷键与主题跟随。兼容 DSH 0.3.0-rc.2（CI 覆盖 rc.2/rc.3/rc.4 宿主侧检查）。",
+  "version": "1.4.1",
+  "description": "🎬 泡泡猫的影视工具 — DSH 面板里的生图、生视频、短剧、口播、封面与提示词创作工作站，使用你已在 DSH 配好的各厂商 API Key。v1.4.0（第三轮调研 43 条）：数据根迁出 /tmp（$DSH_PROFILE_DIR/agnes-studio 或 $DSH_HOME/agnes-studio）、常驻 7 入口 +「更多」浮层、首用 Key 引导、更新提示区分重启、长任务完成提醒、视频任务刷新后继续查询不重新提交；混音总线/BGM、MiniMax Speech 2.8 + Edge TTS、逐词字幕、对口型、角色声线、多语言配音；配方包、批量变量、Project 层、产物库资产化、剧本/分镜交换；视频模型能力表、短剧 Agent 工具、剪映草稿（beta）、成片质检 3.0、视频解析复刻；接入 DSH 图片工具卡、会话面板、右键菜单、/studio 命令、快捷键与主题跟随。v1.4.1：首启清单收进状态栏（不再遮挡面板）、浅色主题文字变量修复。兼容 DSH 0.3.0-rc.2（CI 覆盖 rc.2/rc.3/rc.4 宿主侧检查）。",
   "type": "module",
   "license": "MIT",
   "author": "zmm863-commits",
