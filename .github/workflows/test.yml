@@ -65,6 +65,10 @@ jobs:
       - name: Style layer audit gate
         run: node scripts/style-audit.mjs --check
 
+      - name: Install ffmpeg + CJK font (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-noto-cjk
+
       - name: Full suite including real ffmpeg (Linux only)
         if: runner.os == 'Linux'
         run: |
