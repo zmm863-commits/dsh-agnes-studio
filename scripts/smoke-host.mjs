@@ -97,29 +97,41 @@ if (typeof mod.apply !== 'function') process.exit(1)
 }
 
 // ── merged plugin entry (what the profile's bundle row loads) ──────────
-let merged
+// vendor/oh-story 在运行期依赖 DSH 宿主提供的 @deepseek-ai/dsh-* 运行时包。
+// 真实 profile 里它们由 DSH 安装提升可见；独立仓库/CI 的 node_modules 可能没有。
+// 这种情况下只跳过合并入口断言（其余宿主断言照跑），而不是把整个冒烟判红。
+// 兼容矩阵 CI 的 dsh-compat job 会把对应 DSH 版本的全部运行时包链接进来，
+// 那里会真正执行下面的合并入口断言。
+let merged = null
 try {
   merged = await import(mergedEntry)
 } catch (error) {
-  check('merged entry imports (agnes + vendored oh-story)', false, error.message)
-  console.log('')
-  console.log(`FAILED: ${failures.length} check(s) — ${failures.join('; ')}`)
-  process.exit(1)
+  const message = String(error?.message ?? error)
+  if (/Cannot find package ['"]@deepseek-ai\//.test(message)) {
+    console.log(`  ⏭ merged entry import skipped — 当前环境未安装 DSH 运行时包（${message.slice(0, 140)}）`)
+  } else {
+    check('merged entry imports (agnes + vendored oh-story)', false, message)
+    console.log('')
+    console.log(`FAILED: ${failures.length} check(s) — ${failures.join('; ')}`)
+    process.exit(1)
+  }
 }
-check('merged entry imports (agnes + vendored oh-story)', true)
-check('merged entry keeps the fiber name', merged.name === 'agnes-studio', `got "${merged.name}"`)
-check('merged entry exports apply', typeof merged.apply === 'function')
+if (merged !== null) {
+  check('merged entry imports (agnes + vendored oh-story)', true)
+  check('merged entry keeps the fiber name', merged.name === 'agnes-studio', `got "${merged.name}"`)
+  check('merged entry exports apply', typeof merged.apply === 'function')
 
-const mergedInject = merged.inject ?? []
-for (const service of ['webServer', 'systemPrompt', 'credentials']) {
-  check(`merged inject keeps ${service}`, mergedInject.includes(service))
+  const mergedInject = merged.inject ?? []
+  for (const service of ['webServer', 'systemPrompt', 'credentials']) {
+    check(`merged inject keeps ${service}`, mergedInject.includes(service))
+  }
+  for (const service of ['skills', 'subagents', 'tools', 'typert']) {
+    check(`merged inject adds oh-story's ${service}`, mergedInject.includes(service))
+  }
+  check('merged inject has no duplicates', new Set(mergedInject).size === mergedInject.length,
+    mergedInject.join(','))
+  check('merged entry re-exports buildUpstreamUrl', typeof merged.buildUpstreamUrl === 'function')
 }
-for (const service of ['skills', 'subagents', 'tools', 'typert']) {
-  check(`merged inject adds oh-story's ${service}`, mergedInject.includes(service))
-}
-check('merged inject has no duplicates', new Set(mergedInject).size === mergedInject.length,
-  mergedInject.join(','))
-check('merged entry re-exports buildUpstreamUrl', typeof merged.buildUpstreamUrl === 'function')
 
 // ── upstream URL joining (the /v1/v1 404 regression) ──────────────────
 if (typeof mod.buildUpstreamUrl === 'function') {
