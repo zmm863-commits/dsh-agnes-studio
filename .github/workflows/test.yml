@@ -54,6 +54,12 @@ jobs:
       - name: Build bundle
         run: npm run bundle
 
+      # smoke-host 会 import 合并入口 lib/host-entry.js；vendor/oh-story 在运行期
+      # 依赖 DSH 宿主提供的这几个包（真实 profile 里由 DSH 安装提升可见）。
+      # 独立仓库的 node_modules 没有它们，这里按需补装（不写入 package.json）。
+      - name: Install DSH runtime packages for merged-entry smoke
+        run: npm install --no-save --legacy-peer-deps @deepseek-ai/dsh-llm@^0.3.0-rc.2 @deepseek-ai/dsh-tools@^0.3.0-rc.2 @deepseek-ai/dsh-fs@^0.3.0-rc.2 @deepseek-ai/dsh-session@^0.3.0-rc.2
+
       - name: Cross-platform smoke suite
         run: |
           node scripts/smoke-host.mjs
@@ -194,6 +200,17 @@ jobs:
           }
           console.log(`\nDSH ${expected} compatibility check passed.`)
           NODE
+
+      # 把本版本 DSH 安装里的 @deepseek-ai/* 链接进仓库 node_modules，
+      # 让合并入口 import 到的正是这个 DSH 版本的运行时包（而不是缺包/旧版本）。
+      - name: Link this DSH version's runtime packages for merged-entry smoke
+        run: |
+          DSH_DIR="$RUNNER_TEMP/dsh-${{ matrix.dsh }}"
+          mkdir -p node_modules/@deepseek-ai
+          for d in "$DSH_DIR"/node_modules/@deepseek-ai/*; do
+            name=$(basename "$d")
+            ln -sfn "$d" "node_modules/@deepseek-ai/$name"
+          done
 
       - name: Host smoke with stub context
         run: node scripts/smoke-host.mjs
