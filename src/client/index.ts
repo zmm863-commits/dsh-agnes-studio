@@ -33,6 +33,16 @@ import {
 } from './panel-chrome.tsx'
 import { setFileActionsContext } from './file-actions'
 import { installI18n, subscribeI18n, t } from './i18n.ts'
+import { AgnesImageToolView } from './tool-view.tsx'
+import { activityStore } from './activity.ts'
+import { registerImageContextMenu } from './context-menu.ts'
+import { registerStudioCommand } from './commands.ts'
+import { registerStudioShortcut } from './shortcuts.ts'
+import { setWorkspaceStarter } from './workspace-sender.ts'
+import { setFileDragActions } from './drag-image.tsx'
+import { MEDIA_TAB_ID, MediaTabBody, setSidebarRight, setSidebarRightHost } from './sidebar-tab.tsx'
+import { setColorScheme } from './theme-store.ts'
+import { getUpdateInfo, refreshUpdateInfo, subscribeUpdateInfo } from './update-store.ts'
 
 /** Required services. */
 // sessions / uiConversation 是为了「从面板发起创作任务」：
@@ -153,11 +163,72 @@ function sendIntoSession(ctx: ClientContext, sessionId: string, text: string): v
 }
 
 /**
+ * 1.4.0 可选官方服务接入的公共护栏：
+ * `ctx.inject([...], onReady)` 等服务就绪后注册；服务缺失时回调不执行（不挂起、
+ * 不抛错），回调自身或子 fiber 的异常也一律吞成告警。
+ * 所有依赖都不写进顶层 inject：可选服务缺失不能拖住整个插件。
+ * @param ctx - 客户端根上下文。
+ * @param services - 需要的官方服务名。
+ * @param label - 告警里的功能名。
+ * @param onReady - 服务就绪后的注册回调（scope 上可直接取服务）。
+ */
+function injectSafely(
+  ctx: ClientContext,
+  services: string[],
+  label: string,
+  onReady: (scope: Record<string, any>) => void,
+): void {
+  try {
+    const inject = (ctx as unknown as {
+      inject?: (deps: string[], callback: (scope: Record<string, any>) => void) => unknown
+    }).inject
+    if (typeof inject !== 'function') return
+    const fiber = inject.call(ctx, services, (scope: Record<string, any>) => {
+      try {
+        onReady(scope)
+      } catch (error) {
+        console.warn('[dsh-agnes-studio] ' + label + ' registration failed:', error)
+      }
+    })
+    // 子 fiber 启动失败（声明冲突等）也不该冒泡成未处理的 rejection。
+    try {
+      if (fiber !== null && typeof fiber === 'object' && typeof (fiber as PromiseLike<unknown>).then === 'function') {
+        (fiber as PromiseLike<unknown>).then(undefined, (error: unknown) => {
+          console.warn('[dsh-agnes-studio] ' + label + ' injection failed:', error)
+        })
+      }
+    } catch { /* thenable 形状异常：忽略 */ }
+  } catch (error) {
+    console.warn('[dsh-agnes-studio] ' + label + ' unavailable:', error)
+  }
+}
+
+/**
+ * 在注入作用域里登记一个 effect（拿不到 scope.effect 的降级环境直接执行一次）。
+ * @param scope - `ctx.inject` 给出的子作用域。
+ * @param label - effect 标签。
+ * @param fn - effect 体（可返回清理函数）。
+ */
+function scopeEffect(scope: Record<string, any>, label: string, fn: () => unknown): void {
+  try {
+    if (scope !== null && typeof scope === 'object' && typeof scope.effect === 'function') {
+      scope.effect(fn, label)
+      return
+    }
+    fn()
+  } catch (error) {
+    console.warn('[dsh-agnes-studio] ' + label + ' failed:', error)
+  }
+}
+
+/**
  * Register the panel seat, then mount the sidebar entry that toggles it.
  * @param ctx - client root context.
  */
 export function apply(ctx: ClientContext): void {
   setFileActionsContext(ctx)
+  // 右侧栏 tab 正文运行时按需取 sidebarRight（与 file-actions 同一个模式）。
+  setSidebarRightHost(ctx)
   // 界面语言跟随 DSH：注册词典并订阅 locale 变化。拿不到 locale 服务时静默保持
   // 中文（离线冒烟 / 精简 profile），绝不因它抛错或阻塞面板。
   ctx.effect(() => installI18n(ctx), 'dsh-agnes-studio: i18n')
@@ -169,6 +240,115 @@ export function apply(ctx: ClientContext): void {
   registerUpdateBadgeSlot(ctx)
 
   const slots = (ctx as unknown as { slots: SlotService }).slots
+
+  // ── 1.4.0 · DSH 官方能力接入（全部可选服务，防御式）──────────────────
+  // 以下依赖都不进顶层 inject（smoke 断言锁死 ['slots','layout']，且可选服务
+  // 缺失不能让 apply 挂起）：`ctx.inject` 等服务就绪后再注册；服务缺失时回调
+  // 静默不执行，服务重启时自动重跑。回调内任何异常只告警，绝不让 apply 抛错。
+
+  // B10 · 主题跟随：ctx.theme → theme-store → panel.tsx 的 data-ag-theme。
+  injectSafely(ctx, ['theme'], 'theme', (scope) => {
+    const applySnapshot = (snapshot: unknown): void => {
+      const scheme = (snapshot as { active?: { colorScheme?: unknown } } | null | undefined)?.active?.colorScheme
+      if (scheme === 'light' || scheme === 'dark') setColorScheme(scheme)
+    }
+    try {
+      const theme = scope.theme as { getTheme?: () => unknown } | undefined
+      if (typeof theme?.getTheme === 'function') applySnapshot(theme.getTheme())
+    } catch (error) {
+      console.warn('[dsh-agnes-studio] reading initial theme failed:', error)
+    }
+    scopeEffect(scope, 'dsh-agnes-studio: theme change', () => {
+      if (typeof scope.on !== 'function') return undefined
+      const dispose = scope.on('theme/change', (snapshot: unknown) => {
+        try {
+          applySnapshot(snapshot)
+        } catch (error) {
+          console.warn('[dsh-agnes-studio] theme change failed:', error)
+        }
+      })
+      return typeof dispose === 'function' ? dispose : undefined
+    })
+  })
+
+  // B2 · 会话面板活动源：生成队列 → 会话面板 / 会话岛「影视生成」。
+  injectSafely(ctx, ['sessionPanelActivities'], 'session panel activity', (scope) => {
+    const activities = scope.sessionPanelActivities as { register?: (activity: unknown) => unknown } | undefined
+    const registerActivity = activities !== undefined && typeof activities.register === 'function'
+      ? activities.register.bind(activities)
+      : undefined
+    if (registerActivity === undefined) return
+    scopeEffect(scope, 'dsh-agnes-studio: activity', () => registerActivity({
+      id: 'agnes-studio',
+      order: 350,
+      title: () => t('影视生成'),
+      observe: () => activityStore,
+    }))
+  })
+
+  // B3 · 聊天图片右键菜单：图生图 / 作为视频首帧。
+  injectSafely(ctx, ['contextMenus'], 'image context menu', (scope) => {
+    scopeEffect(scope, 'dsh-agnes-studio: image context menu', () => registerImageContextMenu(scope.contextMenus))
+  })
+
+  // B4 · /studio 斜杠命令：17 个页面选择器。
+  injectSafely(ctx, ['commandUi'], 'studio command', (scope) => {
+    scopeEffect(scope, 'dsh-agnes-studio: studio command', () => registerStudioCommand(scope.commandUi))
+  })
+
+  // B5 · 全局快捷键：studio.toggle 打开/关闭面板（冲突自动跳过）。
+  injectSafely(ctx, ['shortcuts'], 'studio shortcut', (scope) => {
+    scopeEffect(scope, 'dsh-agnes-studio: studio shortcut', () => registerStudioShortcut(scope.shortcuts, togglePanel))
+  })
+
+  // B6 · 无会话发送出口：uiWorkspace.startSession 把提示词放进新会话草稿。
+  injectSafely(ctx, ['uiWorkspace'], 'workspace sender', (scope) => {
+    scopeEffect(scope, 'dsh-agnes-studio: workspace sender', () => setWorkspaceStarter(scope.uiWorkspace))
+  })
+
+  // B8 · 产物图可拖拽：fileDrag.actions 交给 AgnesImage（缺 DraggableImage 回退 img）。
+  injectSafely(ctx, ['fileDrag'], 'file drag', (scope) => {
+    scopeEffect(scope, 'dsh-agnes-studio: file drag', () => {
+      setFileDragActions((scope.fileDrag as { actions?: unknown } | undefined)?.actions)
+      return () => { setFileDragActions(undefined) }
+    })
+  })
+
+  // B9 · 右侧栏产物查看：tab 类型 + keyed 正文；openContent 走 sidebarRight 服务。
+  injectSafely(ctx, ['sidebarRight'], 'sidebar right', (scope) => {
+    scopeEffect(scope, 'dsh-agnes-studio: sidebar right service', () => setSidebarRight(scope.sidebarRight))
+  })
+  injectSafely(ctx, ['sidebarRightTabs', 'slots'], 'media sidebar tab', (scope) => {
+    const tabs = scope.sidebarRightTabs as { register?: (definition: unknown) => unknown } | undefined
+    const slotService = scope.slots as SlotService | undefined
+    const registerTab = tabs !== undefined && typeof tabs.register === 'function'
+      ? tabs.register.bind(tabs)
+      : undefined
+    if (registerTab !== undefined) {
+      scopeEffect(scope, 'dsh-agnes-studio: media sidebar type', () => registerTab({
+        id: MEDIA_TAB_ID,
+        kind: 'agnes-media',
+        title: () => t('影视产物'),
+        keepMounted: true,
+      }))
+    }
+    if (slotService !== undefined && typeof slotService.inject === 'function') {
+      scopeEffect(scope, 'dsh-agnes-studio: media sidebar body', () => slotService.inject('sidebar.right.pane.tab', () => slotService.register({
+        name: 'sidebar.right.pane.tab',
+        key: MEDIA_TAB_ID,
+      }, MediaTabBody)))
+    }
+  })
+
+  // B1 · 生图工具卡：keyed slot `tool.call.toolview`（不声明 tool.call.images 子槽）。
+  try {
+    ctx.effect(() => slots.inject('tool.call.toolview', () => slots.register({
+      name: 'tool.call.toolview',
+      key: 'agnes_generate_image',
+    }, AgnesImageToolView)) as () => void, 'dsh-agnes-studio: image tool view')
+  } catch (error) {
+    console.warn('[dsh-agnes-studio] image tool view registration failed:', error)
+  }
 
   // ── The panel seat ──────────────────────────────────────────────────
   // ① 面板座位。`shell.overlay` 是 root 作用域，所以**不能**在这里声明
@@ -420,6 +600,52 @@ export function apply(ctx: ClientContext): void {
   entry.innerHTML =
     '<span class="agnes-entry-icon">' + SIDEBAR_ICON + '</span>' +
     '<span class="agnes-entry-label">' + entryLabel + '</span>'
+
+  // 1.4.0 · 侧栏入口更新圆点：订阅 update-store（P4）；有更新才加小圆点，
+  // 点击入口照常开面板。圆点用原生 DOM 挂进入口按钮，不改变其点击逻辑。
+  const updateDot = document.createElement('span')
+  updateDot.className = 'agnes-entry-dot'
+  updateDot.dataset.agnesUpdateDot = ''
+  updateDot.setAttribute('aria-hidden', 'true')
+  updateDot.style.width = '7px'
+  updateDot.style.height = '7px'
+  updateDot.style.borderRadius = '50%'
+  updateDot.style.background = 'var(--dsw-alias-brand-primary, #f59e0b)'
+  updateDot.style.flex = '0 0 7px'
+  updateDot.style.marginLeft = 'auto'
+  updateDot.style.display = 'inline-block'
+  const syncUpdateDot = (): void => {
+    try {
+      const info = getUpdateInfo()
+      // hasUpdate 才亮圆点；P4 store 的「稍后」（dismissed）与「已应用待刷新」（applied）
+      // 不应再提示（字段缺失时按未设置处理，保持旧宿主兼容）。
+      const flags = info as (typeof info & { dismissed?: unknown; applied?: unknown }) | null
+      const hasUpdate = info !== null && info !== undefined && info.hasUpdate === true
+        && flags?.dismissed !== true && flags?.applied !== true
+      if (hasUpdate) {
+        const latest = typeof info.latest === 'string' && info.latest !== '' ? info.latest : ''
+        updateDot.setAttribute('title', latest !== '' ? t('{0} 可用', [latest]) : t('有新版本可用'))
+        if (updateDot.parentElement !== entry) entry.appendChild(updateDot)
+        entry.dataset.agnesUpdate = 'true'
+      } else {
+        if (updateDot.parentElement === entry) updateDot.remove()
+        delete entry.dataset.agnesUpdate
+      }
+    } catch { /* 更新状态不可读时保持现状 */ }
+  }
+  let unsubscribeUpdateInfo: (() => void) | null = null
+  try {
+    unsubscribeUpdateInfo = subscribeUpdateInfo(syncUpdateDot)
+    syncUpdateDot()
+    try {
+      if (typeof refreshUpdateInfo === 'function') {
+        Promise.resolve(refreshUpdateInfo()).then(() => { syncUpdateDot() }, () => {})
+      }
+    } catch { /* 更新检查不可用：圆点保持隐藏 */ }
+  } catch (error) {
+    console.warn('[dsh-agnes-studio] update dot unavailable:', error)
+  }
+
   // 语言切换后这个命令式 DOM 不会自己重建：订阅一次，就地改文案。
   ctx.effect(() => subscribeI18n(() => {
     const lab = t('泡泡猫的影视工具')
@@ -427,6 +653,7 @@ export function apply(ctx: ClientContext): void {
     entry.setAttribute('title', t('泡泡猫的影视工具 — AI 生图 / 生视频 / 短剧 / 口播 / 画布 / 封面'))
     const span = entry.querySelector('.agnes-entry-label')
     if (span !== null) span.textContent = lab
+    syncUpdateDot()
   }), 'dsh-agnes-studio: entry i18n')
 
   const onEntryClick = (event: MouseEvent): void => {
@@ -614,6 +841,8 @@ export function apply(ctx: ClientContext): void {
     unsubscribeEntry()
     document.removeEventListener('dsh-panel-activate', onOtherActivate)
     entry.removeEventListener('click', onEntryClick)
+    try { unsubscribeUpdateInfo?.() } catch { /* ignore */ }
+    try { updateDot.remove() } catch { /* ignore */ }
     entry.remove()
     hidePanel()
   }, 'dsh-agnes-studio: sidebar entry')

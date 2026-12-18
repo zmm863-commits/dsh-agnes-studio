@@ -1,5 +1,109 @@
 # 更新日志
 
+## v1.4.0 — 2026-12-18
+
+主题：**第三轮调研 43 条全量交付**（A 痛点根治 / B DSH 官方能力 / C 声音与表演 / D 工作流与资产复用 / E 市场新面孔）。
+
+### A 组 · 痛点根治
+
+- **数据根迁出 `/tmp`**：`dataRoot()` 解析顺序 `DSH_AGNES_STUDIO_DATA` → `$DSH_PROFILE_DIR/agnes-studio`
+  → `$DSH_HOME/agnes-studio` → `~/.dsh-agnes-studio` → 最后才回落系统临时目录。首次启动时把旧
+  `/tmp/dsh-agnes-studio` 递归复制到新根（幂等、保留旧目录作回滚）；设置页显示当前数据目录与占用。
+- **面板入口/停靠状态机收敛**：`panel-state.ts` 成为唯一状态源（可见性 / 显示方式 / main 选中态 /
+  停靠页挂载 → 派生 `shell`）；保留 1.2.2 三处兜底；新增真实 Chromium E2E
+  （`scripts/e2e-shell14.mjs`）覆盖「连点入口 / 切其他 main 面板 / 停靠→关闭→重开 / 刷新落停靠态」。
+- **底部导航重排**：常驻 7 个高频入口（生图 / 生视频 / 短剧 / 口播 / 画布 / 产物库 / 设置）+「更多」
+  浮层（其余 10 个）；英文短标签不再截断；补 `设置 → Settings`；窄屏可横向滚动。
+- **首用 Key 引导统一**：引导卡改为「打开面板设置 → 厂商密钥」，文案说明任一厂商 Key 即可 / Ollama
+  免 Key / 口播另需 `MIMO_API_KEY`；路径动态取当前数据目录，不再写死 `/dsh/.env`。
+- **更新提示**：`applyUpdate` 按 `restartRequired` 区分「已更新，需完全重启 DSH 后生效」/「刷新页面后
+  生效」；徽标与面板顶条共用 `update-store`，侧栏入口显示更新圆点；支持「稍后」。
+- **兼容矩阵**：新增 `.github/workflows/test.yml` —— Windows + Ubuntu 冒烟矩阵，以及 DSH
+  `0.3.0-rc.2 / rc.3 / rc.4` 宿主侧检查（本机三版本真实 WebServer 挂载实测通过）。
+- **发布信息同步**：README / DETAIL 更新到 17 入口、1.4 功能、数据目录与卸载说明；向
+  awesome-dsh-plugin 提交 PR #24156 复核过期的「HTTP 路由无访问检查」描述。
+- **旧遗留修复**：5 处面板轮询卸载清理（bgvideo / novel-split / mv / toolbox / videoparse）；
+  `tp-` 前缀 MiMo Token-Plan Key 配音 401（按 key 切 token-plan 集群直连）；短剧 BGM 循环；
+  逐镜 `dialogue_speaker` 编辑；口播目录媒体路由放行 `crops/` 子目录（一版多裁不再 400）。
+- **视频任务刷新后可续查**：`JobRecord` 增加 `remoteId/providerModel`，`pollVideoStatus(videoId, model?)`
+  支持模型参数；`queue.resumeRemote(id)` 只续查不重新提交；队列抽屉加「继续查询」按钮。
+- **长任务完成提醒**：seat 层订阅队列；`running/queued → done/failed` 且面板不可见或页面隐藏时，
+  优先浏览器 `Notification`，回退标题角标 + 提示音；设置页可开关与请求权限。
+
+### B 组 · DSH 官方能力接入
+
+- **图片工具卡**：注册 `tool.call.toolview`（key `agnes_generate_image`）——会话里显示生成图、参数摘要、
+  「在影视工具中打开」「下载」；失败/无图块回退参数摘要。
+- **会话面板活动**：注册 `sessionPanelActivities` —— 面板关闭后队列仍显示在会话面板/会话岛，可停止、
+  可回到面板。
+- **聊天图片右键菜单**：图生图 / 作为视频首帧（blob 转 dataURL 后带种子进面板）。
+- **`/studio` 斜杠命令**：输入框 `/studio` 弹 17 页选择。
+- **全局快捷键**：`ctx.shortcuts` 注册 `studio.toggle`（6 profile 默认键位，冲突自动跳过）。
+- **无会话发送**：`uiWorkspace.startSession` 新建会话并把提示词放进草稿。
+- **present 交付**：系统提示词引导模型在成片/封面/投稿包完成后用 `present` 交付 1–4 个文件。
+- **可拖拽图片**：`AgnesImage` 使用官方 `DraggableImage` + `fileDrag`，失败回退普通 `<img>`。
+- **右侧栏查看**：注册 `agnes-media` 右侧栏 tab，`openMediaInSidebar` 失败回退面板内查看器。
+- **主题跟随**：订阅 `ctx.theme` 的 `colorScheme`，`data-ag-theme` 跟随 light/dark；补齐浅色令牌。
+
+### C 组 · 声音与表演
+
+- **混音总线**：BGM `-stream_loop -1` 循环、淡入淡出、人声侧链避让（sidechain apad 到全片）、
+  `alimiter`、可选两遍 `loudnorm`；短剧/口播/MV 接入；短剧新增 BGM 上传与曲库选择。
+- **TTS provider**：统一 `tts-engine`（MiMo / MiniMax Speech 2.8 / Edge Read Aloud），
+  `voice_map` 支持 `provider:voiceId`；`tp-` MiMo 直连修复。
+- **角色声线档案**：`voice-library.json` + 声线 CRUD + 试听（`/audio/preview`）+ MiniMax 音色设计/复刻；
+  短剧 `voice_profiles`（角色级）与镜头覆盖；口播同享。
+- **配音先行 + 对白节奏**：`/drama/:id/voice-first` 按镜头合成并返回时长 vs 画面时长建议（带缓存）；
+  `pause_ms` / `reaction_tail` / `speech_rate` 可配。
+- **逐词字幕**：TTS 词级时间戳写入镜头；字幕样式 `default/vertical/cinema/bilingual/karaoke`（ASS
+  `\kf`）；上传音频对齐优先 MiniMax ASR，回退旧算法并标注来源。
+- **音效层**：内置 whoosh/riser/impact/heartbeat/ambience（ffmpeg 程序合成），镜头 `sfx` 与
+  `audio_fx`（telephone/auditorium/echo/robot）混入总线。
+- **对口型**：口播可选 `lipsync`（Wan2.2-S2V / Sync.so 适配器）；缺 Key/公网 URL 明确失败不静默降级。
+- **多语言配音 + 双语字幕**：`/drama/:id/translate` 逐镜翻译写 `translations[lang]`；配音带 `language`。
+- **BGM 曲库 + Mureka**：`/music/library|upload|generate|status`。
+- **音频清洗**：`/audio/clean` 三档（降噪/去齿音/响度/采样率），明确不支持去混响与人声分离。
+
+### D 组 · 工作流与资产复用
+
+- **参数随文件走**：产物写 `<name>.agnes.json` 侧车（recipe/sha256/projectId/user 元数据）；PNG 写入
+  `AgnesStudio` iTXt；`/asset/inspect` 可读自有、A1111、ComfyUI 元数据（只展示解析）。
+- **配方包 + 玩法库**：`recipes.json` + `/recipe/list|save|delete|export|import`（版本校验、去重、
+  敏感字段剔除、missingModels）；客户端配方库弹窗。
+- **命令面板 + 搜索 + 首启清单**：⌘K 命令面板（17 页 + 搜索 + 最近）；宿主 `/search` 聚合
+  history/media/drama/recipe；首启三步清单（Key / 首次生成 / 项目）。
+- **批量变量 + CSV**：`{{变量}}` 面板 + CSV 一行一任务（保留列 `_model/_size/_ratio/_seed/_seconds/_mode/_file`），
+  预览确认后入现有队列，上限 200 行。
+- **统一 Project 层**：`projects.json` + `/project/*`；projectId 写入历史、侧车、媒体索引过滤。
+- **审阅批注 + 版本对比**：`VideoVersion.comments`；`/drama/:id/comment`（add/resolve/update/delete）
+  与 `/comments/export` CSV；客户端版本并排对比与差异字段。
+- **产物库资产化**：标签/备注/来源编辑、按 tag/project 过滤、存储统计、`/storage/cleanup` 移入 `.trash/`。
+- **剧本/分镜交换**：`/exchange/export`（CSV / CMX3600 EDL / 基础 FCPXML）；`/exchange/import`
+  （Fountain / FDX 解析为分场）。
+
+### E 组 · 市场新面孔
+
+- **视频模型能力表 + 原生音频**：`model-capabilities.ts` 校验秒数/分辨率/模式/参考图数；原生音频开关；
+  短剧 `keep_native_audio`（replace/mix）保留镜头原声。
+- **短剧 Agent 工具组**：`agnes_drama_list/get/update_shot/generate/review/compose`；付费生成必须
+  `ctx.approval.request` 批准（fail-closed）。
+- **剪映草稿（beta）+ 剪辑素材包**：`/jianying/export` 自写 ZIP（draft_content.json、draft_meta_info.json、
+  素材/字幕/分镜表）；标注需剪映 11.9.1+ 实测。
+- **成片质检 3.0**：`/recon/check` 逐镜抽 3 帧交视觉模型 + 配音回听转写比对；只作建议，不改预检/任务状态。
+- **视频解析复刻**：`/remake/create` 把镜头清单写成短剧任务（`paused_video`，不自动生成）；
+  视频解析页支持勾选/微调/合并镜头、导出 JSON/CSV、一键建复刻项目。
+
+### 验证
+
+- `npm test`：新增 smoke（storage / audio / market / resume / dsh14 / ui14 / p7 / p8）全部通过；
+  既有 smoke 同步更新（toolview 断言、restart-required 文案、dataRoot 测试隔离）。
+- 真实 ffmpeg：混音总线循环/淡入淡出/侧链/两遍响度、SFX 生成、音频清洗、MV muxMusic、质检抽帧。
+- 真实 Chromium E2E（`scripts/e2e-shell14.mjs`）：入口连点、切其他 main 面板、停靠→关闭→重开、
+  刷新落停靠态，10/10 通过且无 pageerror。
+- DSH 0.3.0-rc.2 / rc.3 / rc.4 宿主侧挂载实测通过（CI 同样覆盖）。
+- 未真机验证项见 `docs/开发周期-1.4.0-20261218.md` 第 6 节（MiniMax/Edge/Mureka/对口型真实调用、
+  剪映草稿导入、FCPXML/EDL 在 NLE 回环、FCPXML 未实机等）。
+
 ## v1.3.1 — 2026-12-17
 
 ### 界面

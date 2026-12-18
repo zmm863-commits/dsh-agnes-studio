@@ -117,6 +117,8 @@ export interface VideoGenRequest {
   images?: string[]    // reference images
   negative_prompt?: string
   seed?: number
+  /** 1.4.0 E1：请求模型生成原生音频（仅支持的模型生效）。 */
+  audio?: boolean
   width?: number       // pixel width (generic fallback)
   height?: number      // pixel height (generic fallback)
   num_frames?: number  // frame count (generic fallback)
@@ -245,6 +247,7 @@ export async function generateVideo(req: VideoGenRequest): Promise<{ videoId: st
       if (req.images && req.images.length > 0) params.images = req.images
     }
     if (req.seed !== undefined) params.seed = req.seed
+    if (req.audio) params.audio = true
 
     const resp = await callHostProxy('/v1/videos', params)
     return {
@@ -264,6 +267,7 @@ export async function generateVideo(req: VideoGenRequest): Promise<{ videoId: st
     }
     if (req.firstFrame) params.first_frame = req.firstFrame
     if (req.lastFrame) params.last_frame = req.lastFrame
+    if (req.audio) params.audio = true
 
     const resp = await callHostProxy('/v2/video_generation', params)
     return {
@@ -286,6 +290,7 @@ export async function generateVideo(req: VideoGenRequest): Promise<{ videoId: st
   }
   if (req.negative_prompt) params.negative_prompt = req.negative_prompt
   if (req.seed !== undefined) params.seed = req.seed
+  if (req.audio) params.generate_audio = true
 
   const resp = await callHostProxy('/v1/videos', params)
   return {
@@ -294,10 +299,16 @@ export async function generateVideo(req: VideoGenRequest): Promise<{ videoId: st
   }
 }
 
-/** Poll video task status. */
-export async function pollVideoStatus(videoId: string): Promise<{ status: string; url?: string; progress?: number; error?: string }> {
+/**
+ * Poll video task status.
+ * @param videoId - platform task id.
+ * @param model - submitted provider model (used as `model_name`); defaults to
+ *   `agnes-video-2.5-flash` so older callers keep the original behavior.
+ */
+export async function pollVideoStatus(videoId: string, model?: string): Promise<{ status: string; url?: string; progress?: number; error?: string }> {
+  const modelName = typeof model === 'string' && model !== '' ? model : 'agnes-video-2.5-flash'
   const resp = await callHostProxy(
-    `/agnesapi?video_id=${encodeURIComponent(videoId)}&model_name=agnes-video-2.5-flash`,
+    `/agnesapi?video_id=${encodeURIComponent(videoId)}&model_name=${encodeURIComponent(modelName)}`,
     undefined,
     'GET',
   )

@@ -1,12 +1,12 @@
 # 🎬 dsh-agnes-studio — 泡泡猫的影视工具
 
 [![npm version](https://img.shields.io/npm/v/dsh-agnes-studio)](https://www.npmjs.com/package/dsh-agnes-studio)
-[![DSH](https://img.shields.io/badge/DSH-0.3.0--rc.2%20tested-2ea44f)](#兼容性)
+[![DSH](https://img.shields.io/badge/DSH-0.3.0--rc.2%20tested%20%7C%20CI%20rc.2--rc.4-2ea44f)](#兼容性)
 [![License](https://img.shields.io/badge/license-MIT-3b82f6)](LICENSE)
 
 一个 DSH 侧边栏插件：把**生图 → 生视频 → 短剧 / 口播 / 封面 / 提示词**这条创作流水线放进同一个浮层面板，并全量并入 Oh Story 的短剧、网文、视频解说、小说改游戏技能集（原 `@oh-story/dsh` 不再是独立插件行）。
 
-需要 DSH `^0.3.0-rc.2`（本机实测 `0.3.0-rc.2`）。**插件包里不含任何 API Key**，Key 由你在各厂商申请后配置，宿主进程读取，浏览器不接触。
+需要 DSH `^0.3.0-rc.2`（本机运行环境 `0.3.0-rc.2` 实测；CI 覆盖 `0.3.0-rc.2` / `0.3.0-rc.3` / `0.3.0-rc.4` 的宿主侧兼容检查）。**插件包里不含任何 API Key**，Key 由你在各厂商申请后配置，宿主进程读取，浏览器不接触。
 
 ## 3 步上手
 
@@ -64,7 +64,7 @@ dsh plugin --profile web add dsh-agnes-studio
 
 ## 界面
 
-15 个功能页 + 5 张功能特写，**全部为真机实拍**（1280×735、深色皮肤）。
+17 个入口（16 个功能页 + 设置页）。以下 20 张为真机实拍（1280×735、深色皮肤）。
 
 | 🎨 生图 | 🎬 生视频 |
 |---|---|
@@ -93,6 +93,15 @@ dsh plugin --profile web add dsh-agnes-studio
 | 📕 封面 | ✨ 提示词 |
 |---|---|
 | ![📕 封面](screenshots/13-cover.png) | ![✨ 提示词](screenshots/14-prompt.png) |
+
+### 1.4 新增：第三轮调研 43 条全量
+
+- **数据与面板体验**：数据根从系统临时目录迁出到 `$DSH_PROFILE_DIR/agnes-studio`（或 `$DSH_HOME/agnes-studio`、`~/.dsh-agnes-studio`），首次启动自动迁移旧数据并保留旧目录；设置页显示存储目录与占用。面板入口与停靠切换更稳定（含真实 Chromium E2E）；底部导航改为常驻 7 个 +「更多」浮层（共 17 个入口）；首次使用 Key 引导统一在面板内完成；更新提示按是否需要重启区分，并前移到侧栏入口与面板顶条；长任务完成可用系统通知 / 标题角标 / 提示音提醒。
+- **旧遗留与续查**：后台轮询在组件卸载后立即停止；修复 MiMo 配音 401、BGM 循环、逐镜说话人编辑、口播多裁 400；视频任务提交后立即保存远程任务 ID，刷新页面后可「继续查询」——只查结果，不重新提交、不重复扣费；新增 Windows CI 与 DSH `0.3.0-rc.2` / `0.3.0-rc.3` / `0.3.0-rc.4` 兼容矩阵。
+- **接入 DSH 官方能力**：`agnes_generate_image` 专属图片工具卡；生成队列上报会话面板 / 会话岛；聊天图片右键可直接「图生图 / 作为视频首帧」；`/studio` 斜杠命令与全局快捷键；无会话时自动发送到新会话；系统提示词引导 `present` 交付卡片；产物图可拖进输入框、产物可在右侧栏打开；面板颜色跟随 DSH 主题（浅色 / 深色）。
+- **声音与表演**：混音总线（BGM 循环、淡入淡出、侧链避让、两遍响度，可上传 BGM）；TTS 新增 MiniMax Speech 2.8 主引擎与 Edge TTS 兜底；角色声线档案、试听与音色设计 / 复刻；配音先行与对白节奏（时长协商、停顿、语速）；逐词字幕、卡拉 OK、样式模板与上传音频句级对齐；逐镜音效与场景听感；对口型（口播 Wan2.2-S2V / 已有视频 Sync.so）；多语言配音与双语字幕；BGM 曲库与 Mureka 生成（可选）；素材音频清洗（降噪、去齿音、响度）。
+- **工作流与资产复用**：参数随文件走（PNG iTXt + `.agnes.json` 侧车，可读取外部带参图）；配方包 Recipe 与玩法库；命令面板 ⌘K、跨页搜索与首启清单；批量变量 `{{变量}}` 与 CSV 一行一任务；统一 Project 层串起历史 / 产物 / 短剧 / 画布；审阅批注与版本对比；产物库资产化（标签、备注、来源、智能集合、体积看板与清理）；剧本 / 分镜交换（Fountain / FDX 进，CSV / EDL / FCPXML 出）。
+- **市场新面孔**：视频模型能力表与原生音频；短剧 Agent 工具组（对话读写短剧项目，付费走审批）；成片导出剪映草稿（beta）与剪辑素材包；成片质检 3.0（抽帧视觉自检 + 配音回听校验）；视频解析 → 镜头清单 → 一键建复刻项目。
 
 ### 1.3 新增：C/D 组全量（界面双语、质量与下游）
 
@@ -201,12 +210,13 @@ vendor/oh-story/    ← 上游 ~23MB 原样存放（index.js/client.js/四套技
 
 | 项目 | 要求 |
 |---|---|
-| **DSH 版本** | **0.3.0-rc.2（本机实测）**；声明范围 `^0.3.0-rc.2`（`engines.dsh`） |
+| **DSH 版本** | **0.3.0-rc.2（本机实测运行）**；CI 覆盖 `0.3.0-rc.2` / `0.3.0-rc.3` / `0.3.0-rc.4` 的宿主侧兼容检查（真实 WebServer 挂载 + `apply()`）；声明范围 `^0.3.0-rc.2`（`engines.dsh`） |
 | 官方包范围 | `dsh-host-webserver`：`^0.3.0-rc.2`（`dsh-client-runtime` 已从 DSH 移除，客户端上下文类型改用 `@deepseek-ai/cordis` 的 `Context`） |
 | Cordis | `^4.0.1` |
 | 客户端注入 | ui-conversation / ui-layout / ui-tool（缺一不可） |
 | 平台 | web（桌面版与 `dsh web` 均可） |
 | 本机依赖 | ffmpeg + ffprobe、任一 CJK 字体；口播另需 `MIMO_API_KEY` |
+| CI | GitHub Actions：`ubuntu-latest` / `windows-latest`（Node 22）构建 + 跨平台冒烟；`0.3.0-rc.2` / `0.3.0-rc.3` / `0.3.0-rc.4` 宿主侧兼容矩阵 |
 
 > 宿主半改动需**重启 DSH**；客户端半刷新页面即可。
 
@@ -228,6 +238,20 @@ apt-get install -y ffmpeg fonts-wqy-zenhei
 brew install ffmpeg && brew install --cask font-noto-sans-cjk-sc
 # Windows: 安装 ffmpeg 加入 PATH（或设 AGNES_FFMPEG），系统自带微软雅黑即可
 ```
+
+## 数据目录与卸载
+
+插件配置（`model-config.json`）与全部产物（短剧 / 口播 / 背景视频 / 产物库等）都放在同一个数据根下，按以下顺序解析（1.4.0 起）：
+
+1. `DSH_AGNES_STUDIO_DATA`（测试 / 多实例显式覆盖）
+2. `$DSH_PROFILE_DIR/agnes-studio`
+3. `$DSH_HOME/agnes-studio`
+4. `~/.dsh-agnes-studio`
+5. 以上都不可用时才回落系统临时目录（`/tmp/dsh-agnes-studio`）
+
+1.4.0 已把默认数据根从 `/tmp/dsh-agnes-studio` 迁出：首次使用新目录且旧目录有内容时，会自动递归复制到新目录并写迁移标记（幂等）；**旧目录保留、不删除**，确认新目录正常后可手动清理。设置页会显示当前数据目录与占用。
+
+卸载：`dsh plugin --profile web remove dsh-agnes-studio` → 重启 DSH → 刷新页面。卸载**不会**自动删除数据根，需要彻底清理时请手动删除上面解析到的 `agnes-studio` 目录（常见为 `$DSH_PROFILE_DIR/agnes-studio` 或 `$DSH_HOME/agnes-studio`；旧的 `/tmp/dsh-agnes-studio` 如仍在也可一起删）。画布节点等浏览器端数据存在 localStorage，清站点数据即可。
 
 ## 技术亮点
 
@@ -294,9 +318,8 @@ npm install dsh-agnes-studio
 10. **设置**：切到「⚙ 设置」→ 各厂商 Key 与 Base URL、自定义模型、按用途的默认模型、DSH 已配置模型；模型清单已并入这一页
 11. 关闭：标题栏 ✕、Esc，或再次点击侧边栏入口
 
-> **导航分三组**：生成（生图 / 生视频）· 创作（创作台 / 短剧 / 背景视频 / MTV / 小说工具 / 多能宝箱 / 视频解析 / 公众号 / 画布 / 口播 / 封面 / 提示词 / 转提示词）· 配置（设置）。
+> **底部导航**：常驻 7 个（生图 / 生视频 / 短剧 / 口播 / 画布 / 产物库 / 设置）+「更多」浮层（创作台 / 背景视频 / MTV / 小说工具 / 多能宝箱 / 视频解析 / 公众号 / 封面 / 提示词 / 转提示词），共 17 个入口。
 > **标题栏 🪟** 切换面板尺寸；**生图/生视频右侧参数栏**可点「⇥ 收起参数」让预览占满。
 
 > ⚠️ 改动了插件**宿主半**（`lib/index.js`）后需**重启 DSH** 才生效；只改客户端刷新页面即可。
 > 画布状态保存在浏览器 localStorage，无需后端。
-

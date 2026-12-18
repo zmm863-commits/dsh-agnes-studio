@@ -39,7 +39,12 @@ import {
 
 // 创作台路径白名单判定对外可见：smoke 测试要在非 Windows 上验证 Windows 规则。
 export { isAllowedStoryRoot, evaluateStoryRoot, safeJoin }
-import { dataRoot, ffmpegStatus, interpolateFps, probeSuperResolution, superResolve } from './ffmpeg.js'
+import { anchorDir, dataRoot, ffmpegStatus, interpolateFps, probeSuperResolution, superResolve } from './ffmpeg.js'
+import type { V14Host } from './v14-host.js'
+import { handleStorageRoute } from './routes-storage.js'
+import { handleAudioRoute } from './routes-audio.js'
+import { handleMarketRoute } from './routes-market.js'
+import { registerDramaAgentTools } from './drama-tools.js'
 import { statSync, createReadStream, mkdirSync } from 'node:fs'
 import { basename, dirname, extname, join, relative, resolve as resolvePath, sep } from 'node:path'
 import { VENDOR_BASE_URLS, getVendorFromModel } from './vendors.js'
@@ -100,7 +105,9 @@ const AGNES_STUDIO_GUIDANCE =
   '注意：Oh Story 的图形工作台页签已从面板撤下（功能不完善），上述技能仍可正常使用；' +
   '短剧项目的创作真相是项目目录里 剧集/EPxxx 的五份 Markdown，直接编辑文件即可。' +
   '用户提到「泡泡猫的影视工具 / Agnes 创意站 / 创意工作站 / 生图 / 生视频 / agnes studio / 短剧插件 / short 插件 / oh-story / 短剧 / 漫剧 / 视频解说 / 小说改游戏」时即指本插件，可引导其从侧边栏入口打开；' +
-  '短剧项目的创作真相仍是项目目录里 剧集/EPxxx 的五份 creator-first Markdown（剧本/视觉设定/分镜/图片提示词/视频提示词），由上述技能维护。'
+  '短剧项目的创作真相仍是项目目录里 剧集/EPxxx 的五份 creator-first Markdown（剧本/视觉设定/分镜/图片提示词/视频提示词），由上述技能维护。' +
+  '生成视频、短剧成片、封面或投稿包并落盘后，如果当前会话有 present 工具，请用它交付最重要的 1–4 个文件（路径用工具返回的绝对路径）；' +
+  '图片已在对话里显示，无需重复 present。等最终文件完成后再调用，不要用它替代工具结果。'
 
 const SECTION_ORDER = 310
 
@@ -957,6 +964,36 @@ export function apply(ctx: Context, config?: Config): void {
   }
   registerAgentTools(ctx, tools, toolHost)
 
+  // ── 1.4.0 E2：短剧 Agent 工具组（对话读写短剧项目，付费走审批）──────
+  // 工具只需要 resolveKey / call / resolveCredential；视觉与语音调用只在 HTTP
+  // 路由里用，这里放会抛可读错误的占位实现。
+  {
+    const toolV14Host: V14Host = {
+      resolveKey: (vendor) => resolveApiKeyForVendor(ctx, vendor),
+      call: async (vendor, endpoint, opts = {}) => {
+        const apiKey = await resolveApiKeyForVendor(ctx, vendor)
+        const url = buildUpstreamUrl(getVendorBaseUrl(vendor), endpoint)
+        const upstreamMethod = opts.method === 'GET' ? 'GET' : 'POST'
+        return vendorFetch(url, {
+          method: upstreamMethod,
+          headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+          body: upstreamMethod === 'GET' ? undefined : JSON.stringify(opts.body ?? {}),
+          timeoutMs: opts.timeoutMs || 120_000,
+        })
+      },
+      resolveCredential: async (_name, envName) => {
+        const fromCredential = await readCredential(ctx, envName)
+        if (fromCredential !== undefined) return fromCredential
+        const ambient = process.env[envName]
+        if (ambient !== undefined && ambient.length > 0) return ambient
+        throw new Error(`未配置 ${envName}：请在 DSH 设置里的模型页填入，或在本机 .env 写入 ${envName}=...。`)
+      },
+      callVision: async () => { throw new Error('视觉调用仅在 HTTP 路由中可用') },
+      callSpeech: async () => { throw new Error('语音识别仅在 HTTP 路由中可用') },
+    }
+    registerDramaAgentTools(ctx, tools, toolV14Host)
+  }
+
   // 本服务对外宣称的地址，用来判定「同源」。取不到就退回 localhost 判定。
   let selfOrigin = ''
   try { selfOrigin = String(ctx.webServer.getOrigin() || '') } catch { selfOrigin = '' }
@@ -1482,6 +1519,54 @@ export function apply(ctx: Context, config?: Config): void {
           }
         }
 
+        // ── 1.4.0 扩展路由（存储 / 音频 / 市场）─────────────────────────
+        // 各功能域各写一个 V14RouteHandler 模块，这里只按顺序问一遍；
+        // 返回 null 就继续走下面的老路由。这样多个功能包可以并行开发，
+        // 不必同时改这个巨型 handler。
+        {
+          const v14Host: V14Host = {
+            resolveKey: (vendor) => resolveApiKeyForVendor(ctx, vendor),
+            call: async (vendor, endpoint, opts = {}) => {
+              const apiKey = await resolveApiKeyForVendor(ctx, vendor)
+              const url = buildUpstreamUrl(getVendorBaseUrl(vendor), endpoint)
+              const upstreamMethod = opts.method === 'GET' ? 'GET' : 'POST'
+              return vendorFetch(url, {
+                method: upstreamMethod,
+                headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+                body: upstreamMethod === 'GET' ? undefined : JSON.stringify(opts.body ?? {}),
+                timeoutMs: opts.timeoutMs || 120_000,
+              })
+            },
+            resolveCredential: async (_name, envName) => {
+              const fromCredential = await readCredential(ctx, envName)
+              if (fromCredential !== undefined) return fromCredential
+              const ambient = process.env[envName]
+              if (ambient !== undefined && ambient.length > 0) return ambient
+              throw new Error(`未配置 ${envName}：请在 DSH 设置里的模型页填入，或在本机 .env 写入 ${envName}=...。`)
+            },
+            callVision,
+            callSpeech,
+          }
+          for (const handler of [handleStorageRoute, handleAudioRoute, handleMarketRoute]) {
+            try {
+              const result = await handler({
+                method,
+                path,
+                url: reqUrl,
+                readJson: async () => (method === 'POST' ? JSON.parse(await readBody(req)) : {}),
+                host: v14Host,
+              })
+              if (result) {
+                jsonResponse(res, result.status, result.data)
+                return
+              }
+            } catch (e) {
+              jsonResponse(res, 500, { error: e instanceof Error ? e.message : String(e) })
+              return
+            }
+          }
+        }
+
         // ── Drama pipeline API ──────────────────────────────────────────
         if (path.startsWith('/agnes-studio/api/drama')) {
           try {
@@ -1551,6 +1636,15 @@ export function apply(ctx: Context, config?: Config): void {
               },
               callVision,
               callSpeech,
+              // 1.4.0：口播的 MiniMax 区域回退 / 对口型 Key 读取走宿主凭据
+              resolveCredential: async (_name, envName) => {
+                const fromCredential = await readCredential(ctx, envName)
+                if (fromCredential !== undefined) return fromCredential
+                const ambient = process.env[envName]
+                if (ambient !== undefined && ambient.length > 0) return ambient
+                throw new Error(`未配置 ${envName}：请在 DSH 设置里的模型页填入，或在本机 .env 写入 ${envName}=...。`)
+              },
+              resolveKey: (vendor) => resolveApiKeyForVendor(ctx, vendor),
             }
             const result = await handleAnchorRoute(method, path, body, anchorHost)
             if (result) {
@@ -1721,6 +1815,7 @@ export function apply(ctx: Context, config?: Config): void {
                 prompt: typeof body.prompt === 'string' ? body.prompt : '',
                 model: typeof body.model === 'string' ? body.model : '',
                 batchId: typeof body.batchId === 'string' ? body.batchId : undefined,
+                projectId: typeof body.projectId === 'string' ? body.projectId : undefined,
                 timeoutMs: AGENT_SAVE_TIMEOUT_MS,
               }),
               AGENT_SAVE_TIMEOUT_MS,
@@ -1750,6 +1845,8 @@ export function apply(ctx: Context, config?: Config): void {
               Promise.resolve().then(() => listMediaIndex({
                 source: params.get('source') ?? undefined,
                 q: params.get('q') ?? undefined,
+                projectId: params.get('projectId') ?? undefined,
+                tag: params.get('tag') ?? undefined,
                 limit: Number.isFinite(limitRaw) ? limitRaw : undefined,
               })),
               MEDIA_INDEX_TIMEOUT_MS,
@@ -1781,7 +1878,9 @@ export function apply(ctx: Context, config?: Config): void {
           } else if (parts[0] === 'anchor' && parts.length >= 3) {
             const id = parts[1]
             const name = parts.slice(2).join('/')
-            file = isSafeId(id) && name === safeBasename(name) ? resolveAnchorMedia(id, name) : null
+            // 1.4.0：口播目录同样放行一层子目录（crops/ 一版多裁产物）。
+            // 安全由 containedPath 的逐段校验保证（.. / . / 空段 / 越界一律拒绝）。
+            file = isSafeId(id) ? containedPath(anchorDir(id), name) : null
           } else if (parts.length >= 2) {
             const id = parts[0]
             const name = parts.slice(1).join('/')
@@ -2363,6 +2462,17 @@ export function apply(ctx: Context, config?: Config): void {
               if (audio === '') { jsonResponse(res, 400, { error: '缺少 audio（音频路径）' }); return }
               const result = await alignLyrics(lyrics, audio, {
                 snapWindowSec: body.snapWindowSec === undefined ? undefined : Number(body.snapWindowSec),
+                // 1.4.0 C5：让 MiniMax ASR 能读 DSH 凭据里的 Key（拿不到会回退旧算法）
+                host: {
+                  resolveCredential: async (name: string, envName: string) => {
+                    const fromCredential = await readCredential(ctx, envName)
+                    if (fromCredential !== undefined) return fromCredential
+                    const ambient = process.env[envName]
+                    if (ambient !== undefined && ambient.length > 0) return ambient
+                    throw new Error(`未配置 ${envName}`)
+                  },
+                  resolveKey: (vendor: string) => resolveApiKeyForVendor(ctx, vendor),
+                },
               })
               jsonResponse(res, 200, {
                 ok: true,

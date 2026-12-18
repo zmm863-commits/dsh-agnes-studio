@@ -32,7 +32,7 @@ HARNESS_PORT=3101 npm run host:harness
 
 ## 注意
 
-harness 与真实运行时**共用同一份**插件数据目录（`<tmp>/dsh-agnes-studio`），
+harness 与真实运行时**共用同一份**插件数据目录（1.4.0 起默认 `$DSH_PROFILE_DIR/agnes-studio` 或 `$DSH_HOME/agnes-studio`；可用 `DSH_AGNES_STUDIO_DATA` 覆盖，测试用临时目录隔离），
 测试时写入的密钥/自定义模型会留在里面，测完记得清理：
 
 ```bash

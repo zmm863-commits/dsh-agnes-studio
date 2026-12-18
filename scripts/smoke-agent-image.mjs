@@ -16,12 +16,12 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-// 这个冒烟会真的让工具把 1x1 测试图落盘到 dataRoot（os.tmpdir()/dsh-agnes-studio）。
+// 这个冒烟会真的让工具把 1x1 测试图落盘到 dataRoot。
 // 不隔离的话每跑一次 npm test 就往用户的产物库塞 7 张 1x1 垃圾图（2026-12-17 踩到）。
-// 做法：把 TMPDIR 指到本次测试自己的临时目录（dataRoot() 是调用时读 os.tmpdir()），
-// 跑完整体删掉。
+// 做法（1.4.0 A1 起）：把 DSH_AGNES_STUDIO_DATA 指到本次测试自己的临时目录
+// （dataRoot() 调用时读环境变量，显式设置时还会跳过旧 /tmp 迁移），跑完整体删掉。
 const isolatedTmp = mkdtempSync(join(tmpdir(), 'dsh-agent-image-smoke-'))
-process.env.TMPDIR = isolatedTmp
+process.env.DSH_AGNES_STUDIO_DATA = isolatedTmp
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const entry = pathToFileURL(join(root, 'lib', 'index.js')).href

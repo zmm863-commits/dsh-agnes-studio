@@ -3,10 +3,11 @@
  * 功能：视频下载、文本转音频
  */
 
-import { React, useState, useEffect, useCallback, createElement } from './react-shim.ts'
+import { React, useState, useEffect, useCallback, useRef, createElement } from './react-shim.ts'
 import { t } from './i18n.ts'
 import { StudioSplit } from './split-layout.tsx'
-import { copyTextToClipboard } from './file-actions'
+import { copyTextToClipboard, downloadViaFileActions } from './file-actions'
+import { cleanAudioInput, readFileAsDataUrl } from './drama.ts'
 
 // ─── API 调用 ──────────────────────────────────────────────────────────────
 
@@ -26,7 +27,7 @@ async function apiCall<T>(method: string, path: string, body?: unknown): Promise
 // ─── 组件 ──────────────────────────────────────────────────────────────────
 
 export function ToolboxPanel() {
-  const [activeTab, setActiveTab] = useState<'vidbee' | 'tts' | 'broll' | 'lyric' | 'animate'>('vidbee')
+  const [activeTab, setActiveTab] = useState<'vidbee' | 'tts' | 'broll' | 'lyric' | 'animate' | 'clean'>('vidbee')
 
   return createElement('div', { className: 'toolbox-page' },
     // 标题
@@ -57,6 +58,10 @@ export function ToolboxPanel() {
         className: `toolbox-tab ${activeTab === 'animate' ? 'active' : ''}`,
         onClick: () => setActiveTab('animate'),
       }, t('动作迁移')),
+      createElement('button', {
+        className: `toolbox-tab ${activeTab === 'clean' ? 'active' : ''}`,
+        onClick: () => setActiveTab('clean'),
+      }, t('音频清洗')),
     ),
 
     // 内容
@@ -68,7 +73,9 @@ export function ToolboxPanel() {
           ? createElement(BrollPanel)
           : activeTab === 'lyric'
             ? createElement(LyricPanel)
-            : createElement(AnimatePanel),
+            : activeTab === 'clean'
+              ? createElement(CleanPanel)
+              : createElement(AnimatePanel),
   )
 }
 
@@ -80,6 +87,25 @@ function VidbeePanel() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [log, setLog] = useState<string[]>([])
+
+  // 轮询生命周期：面板卸载 / 新一轮下载时清掉旧的 setTimeout（模式同 bgvideo-panel）。
+  const alive = useRef(true)
+  const pollSeq = useRef(0)
+  const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const stopPolling = useCallback(() => {
+    pollSeq.current += 1
+    if (pollTimer.current !== null) {
+      clearTimeout(pollTimer.current)
+      pollTimer.current = null
+    }
+  }, [])
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+      stopPolling()
+    }
+  }, [stopPolling])
 
   const handleDownload = useCallback(async () => {
     if (!url.trim()) {
@@ -95,24 +121,38 @@ function VidbeePanel() {
       const data = await apiCall<{ task_id: string }>('POST', '/vidbee/download', { url, quality })
 
       // 轮询状态
+      if (!alive.current) return
+      stopPolling()
+      const seq = pollSeq.current
       const pollStatus = async () => {
-        const statusData = await apiCall<{ status: string; log: string[] }>('GET', `/vidbee/status?task_id=${data.task_id}`)
-        setLog(statusData.log)
-        if (statusData.status === 'done') {
+        if (!alive.current || seq !== pollSeq.current) return
+        try {
+          const statusData = await apiCall<{ status: string; log: string[] }>('GET', `/vidbee/status?task_id=${data.task_id}`)
+          if (!alive.current || seq !== pollSeq.current) return
+          setLog(statusData.log)
+          if (statusData.status === 'done') {
+            setLoading(false)
+          } else if (statusData.status === 'failed') {
+            setLoading(false)
+            setError(t('下载失败'))
+          } else {
+            pollTimer.current = setTimeout(() => {
+              pollTimer.current = null
+              void pollStatus()
+            }, 2000)
+          }
+        } catch (e) {
+          if (!alive.current || seq !== pollSeq.current) return
           setLoading(false)
-        } else if (statusData.status === 'failed') {
-          setLoading(false)
-          setError(t('下载失败'))
-        } else {
-          setTimeout(pollStatus, 2000)
+          setError(e instanceof Error ? e.message : t('下载失败'))
         }
       }
-      pollStatus()
+      void pollStatus()
     } catch (e) {
       setError(e instanceof Error ? e.message : t('下载失败'))
       setLoading(false)
     }
-  }, [url, quality])
+  }, [url, quality, stopPolling])
 
   return createElement(StudioSplit, {
     title: t('视频下载'),
@@ -443,6 +483,105 @@ function AnimatePanel() {
     children: [
       createElement('div', { className: 'agnes-empty' },
         t('说明：生成要几分钟，期间可以切到别的页签。平台若没有上架动作迁移模型，这里会直接报出平台原文，不会假装成功。')),
+    ],
+  })
+}
+
+// ─── 素材音频清洗（C10）────────────────────────────────────────────────────
+
+function CleanPanel() {
+  const [file, setFile] = useState<File | null>(null)
+  const [preset, setPreset] = useState<'light' | 'medium' | 'strong'>('medium')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [note, setNote] = useState('')
+  const [result, setResult] = useState<{
+    ok: boolean; rel?: string; url?: string; bytes?: number; durationMs?: number; preset?: string; error?: string
+  } | null>(null)
+
+  const handleClean = useCallback(async () => {
+    if (!file) { setError(t('请先选择音频文件')); return }
+    setBusy(true); setError(''); setNote(''); setResult(null)
+    try {
+      const dataUrl = await readFileAsDataUrl(file)
+      const r = await cleanAudioInput(dataUrl, preset)
+      setResult(r)
+      if (!r.ok) {
+        setError(r.error || t('音频清洗失败'))
+        return
+      }
+      setNote(t('清洗完成：{0} · {1} KB{2}', [
+        r.preset || preset,
+        String(Math.round((r.bytes || 0) / 1024)),
+        typeof r.durationMs === 'number' ? t(' · {0}s', [(r.durationMs / 1000).toFixed(1)]) : '',
+      ]))
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t('音频清洗失败'))
+    } finally {
+      setBusy(false)
+    }
+  }, [file, preset])
+
+  return createElement(StudioSplit, {
+    title: t('素材音频清洗'),
+    desc: t('降噪 / 去齿音 / 响度归一（ffmpeg）。只做这三件事：去混响与人声分离明确不支持。'),
+    params: [
+      error && createElement('div', { className: 'tts-error' }, error),
+      note !== '' && createElement('div', { className: 'toolbox-desc' }, note),
+      createElement('label', { className: 'tts-label' },
+        t('音频文件'),
+        createElement('input', {
+          type: 'file',
+          accept: 'audio/*',
+          onChange: (e: React.ChangeEvent<HTMLInputElement>) => {
+            setFile(e.target.files?.[0] ?? null)
+            setError('')
+            setNote('')
+            setResult(null)
+          },
+        }),
+      ),
+      file ? createElement('div', { className: 'toolbox-desc' }, `${file.name} · ${Math.round(file.size / 1024)} KB`) : null,
+      createElement('label', { className: 'tts-label' },
+        t('清洗档位'),
+        createElement('select', {
+          value: preset,
+          onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setPreset(e.target.value as 'light' | 'medium' | 'strong'),
+        },
+          createElement('option', { value: 'light' }, t('轻度（保留气声）')),
+          createElement('option', { value: 'medium' }, t('标准（降噪 + 去齿音 + 响度 -16 LUFS）')),
+          createElement('option', { value: 'strong' }, t('强力（底噪很大时）')),
+        ),
+      ),
+      createElement('div', { className: 'tts-actions' },
+        createElement('button', {
+          className: 'agnes-btn agnes-btn-primary',
+          disabled: busy || !file,
+          onClick: () => { void handleClean() },
+        }, busy ? t('清洗中…') : t('开始清洗')),
+      ),
+    ],
+    children: [
+      result && result.ok && result.url
+        ? createElement('div', { className: 'tts-result' },
+            createElement('h4', null, t('清洗结果')),
+            createElement('audio', { controls: true, src: result.url, className: 'tts-audio' }, t('您的浏览器不支持音频播放')),
+            createElement('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', marginTop: '6px', flexWrap: 'wrap' as const } },
+              createElement('button', {
+                className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
+                onClick: () => {
+                  const url = result.url
+                  if (!url) return
+                  const tail = (result.rel || 'audio.wav').split('/').pop() || 'audio.wav'
+                  void downloadViaFileActions(url, `音频清洗-${tail}`)
+                },
+              }, t('下载结果')),
+              result.rel
+                ? createElement('span', { style: { fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)' } }, result.rel)
+                : null,
+            ),
+          )
+        : createElement('div', { className: 'agnes-empty' }, t('上传音频并选择档位，清洗后的结果会出现在这里（可试听 / 下载）。')),
     ],
   })
 }

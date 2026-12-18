@@ -10,12 +10,16 @@
  * 与改造前行为不一致。代价是 props 较多，但每一个都是显式的。
  */
 import { iconSvg } from './icons.ts'
-import { createElement, useState } from './react-shim.ts'
+import { createElement, useEffect, useRef, useState } from './react-shim.ts'
 import { t } from './i18n.ts'
 import { TEXT_MODEL_OPTIONS, medianDuration, type GenHistoryItem, type KeyStatus, type PromptHistoryItem, type SeedMode, type StudioPreset, type StudioProject } from './studio.ts'
 import { DramaPanel } from './drama-panel.tsx'
 import { BatchSelector, ModelSelector, SeedSelector, SizeSelector, VideoModeSelector, type VideoMode } from './selector-sections.tsx'
 import { copyImageViaFileActions } from './file-actions'
+import type { PanelSeed } from './nav-bus.ts'
+import { supportsNativeAudio, validateVideoParams } from '../model-capabilities.ts'
+import { CsvBatchDialog, extractVariables, type CsvBuildContext } from './batch-csv.tsx'
+import { RecipeActions, type RecipeView } from './recipe-ui.tsx'
 
 /** 生成结果。 */
 export interface GenerationResult {
@@ -204,6 +208,17 @@ export interface ImageVideoWorkspaceProps {
   /** 正在对比的两张图；null 表示没有在对比。 */
   compare: [string, string] | null
   onCompareChange: (pair: [string, string] | null) => void
+
+  // ── 1.4.0 B3 / B6：外部入口带入的种子 ──────────────────────────────────
+  /** 聊天图片右键「图生图 / 作为视频首帧」等外部入口保存的种子；消费后回调清空。 */
+  panelSeed?: PanelSeed | null
+  /** 种子消费完毕（panel 据此清空待处理种子）。 */
+  onPanelSeedConsumed?: () => void
+  /** 把种子里的首帧写回 panel 的 firstFrame state。 */
+  onFirstFrameChange?: (url: string) => void
+  /** 1.4.0 E1：原生音频偏好（受控时由 panel 持有，未传则组件内部状态）。 */
+  nativeAudio?: boolean
+  onNativeAudioChange?: (value: boolean) => void
 }
 
 /**
@@ -318,6 +333,8 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
     onApplyHistory, onStarHistory, onDeleteHistory,
     elapsedMs, medianMs, lastDurationMs, onCopyDiag,
     compare, onCompareChange,
+    panelSeed, onPanelSeedConsumed, onFirstFrameChange,
+    nativeAudio: nativeAudioProp, onNativeAudioChange,
   } = props
 
   /**
@@ -354,6 +371,18 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
   /** 「存为预设」的内联输入态（面板是浮层，能不弹模态就不弹）。 */
   const [presetDraftOpen, setPresetDraftOpen] = useState(false)
   const [presetDraft, setPresetDraft] = useState('')
+  /** 1.4.0 D4：提示词里 `{{变量}}` 的填值（纯 UI 草稿，不持久化）。 */
+  const [variableValues, setVariableValues] = useState({} as Record<string, string>)
+  /** 1.4.0 D4：已读取的 CSV（弹窗展示预览，确认后才入队）。 */
+  const [csvDialog, setCsvDialog] = useState(null as null | { name: string; text: string })
+  /** CSV 批量入队后的本地提示。 */
+  const [csvMessage, setCsvMessage] = useState('')
+  /** 1.4.0 E1：原生音频开关（仅支持原生音频的模型显示；受控时由 panel 持有）。 */
+  const [nativeAudioLocal, setNativeAudioLocal] = useState(false)
+  const nativeAudio = nativeAudioProp ?? nativeAudioLocal
+  const setNativeAudio = onNativeAudioChange ?? setNativeAudioLocal
+  /** 1.4.0 B3/B6：记录已消费的种子对象，防 React 严格模式 / 重渲染重复追加参考图。 */
+  const consumedSeedRef = useRef(null as PanelSeed | null)
   /**
    * 短剧页是否已经激活过（T3）。
    *
@@ -369,6 +398,182 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
   const currentScene = project?.scenes[selectedScene]
   /** 只显示当前页签那一类预设：生图页不会想看到视频的时长参数。 */
   const visiblePresets = presets.filter((p: StudioPreset) => p.kind === (tab === 'video' ? 'video' : 'image'))
+
+  /**
+   * 1.4.0 B3 / B6：消费外部入口（聊天右键 / 命令面板 / 快捷键）带进来的种子。
+   * 参考图追加进现有列表；首帧写回 panel 并切到 keyframe 模式；最后通知 panel 清空。
+   * 依赖只放 panelSeed：其他回调/列表都是本次渲染的闭包值，种子一变就会用新值重跑。
+   */
+  useEffect(() => {
+    if (panelSeed === null || panelSeed === undefined) return
+    if (consumedSeedRef.current === panelSeed) return
+    consumedSeedRef.current = panelSeed
+    const seed = panelSeed
+    if (Array.isArray(seed.refImages) && seed.refImages.length > 0) {
+      const incoming = seed.refImages.filter((u): u is string => typeof u === 'string' && u !== '')
+      if (incoming.length > 0) onRefImagesChange([...refImages, ...incoming])
+    }
+    if (typeof seed.firstFrame === 'string' && seed.firstFrame !== '') {
+      onFirstFrameChange?.(seed.firstFrame)
+      onVideoModeChange('keyframe')
+    }
+    if (seed.videoMode === 'text' || seed.videoMode === 'keyframe' || seed.videoMode === 'reference') {
+      onVideoModeChange(seed.videoMode)
+    }
+    onPanelSeedConsumed?.()
+  }, [panelSeed])
+
+  /**
+   * 1.4.0 D1 回填：产物库的「回填到生图」通过 window 事件把 prompt / 模型 / 尺寸 / 比例送进来。
+   * 事件由面板内页面派发；工作区从首次进入就常驻挂载，所以不会丢。
+   */
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const handler = (ev: Event): void => {
+      const detail = (ev as CustomEvent).detail
+      if (detail === null || typeof detail !== 'object') return
+      const d = detail as Record<string, unknown>
+      if (typeof d.prompt === 'string') onPromptChange(d.prompt)
+      const model = typeof d.model === 'string' ? d.model.trim() : ''
+      const size = typeof d.size === 'string' ? d.size.trim() : ''
+      const ratio = typeof d.ratio === 'string' ? d.ratio.trim() : ''
+      const isVideoModel = model !== '' && videoModels[model] !== undefined
+      const isImageModel = model !== '' && imageModels[model] !== undefined
+      if (isImageModel) onSelectImageModel(model)
+      else if (isVideoModel) onSelectVideoModel(model)
+      if (size !== '') {
+        if (isVideoModel && !isImageModel) onVideoResolutionChange(size)
+        else {
+          if (!availableImageSizes.includes(size)) onAvailableSizesChange([...availableImageSizes, size])
+          onImageSizeChange(size)
+        }
+      }
+      if (ratio !== '') {
+        if (isVideoModel && !isImageModel) onVideoAspectRatioChange(ratio)
+        else onImageRatioChange(ratio)
+      }
+    }
+    window.addEventListener('agnes-fill-prompt', handler as EventListener)
+    return () => window.removeEventListener('agnes-fill-prompt', handler as EventListener)
+  }, [
+    imageModels, videoModels, availableImageSizes,
+    onPromptChange, onSelectImageModel, onSelectVideoModel, onAvailableSizesChange,
+    onImageSizeChange, onImageRatioChange, onVideoResolutionChange, onVideoAspectRatioChange,
+  ])
+
+  /** 1.4.0 D4：提示词里的变量名（去重、保序）。 */
+  const promptVariables = extractVariables(prompt)
+
+  /**
+   * 1.4.0 E1：按模型能力表校验当前视频参数。
+   * 未知模型不拦（能力表只对已知模型断言）；错误合并进控件旁的提示。
+   */
+  const videoCapabilityErrors = tab === 'video'
+    ? validateVideoParams(selectedVideoModel, {
+        seconds: videoDuration,
+        size: videoResolution,
+        ratio: videoAspectRatio,
+        mode: videoMode,
+        images: videoMode === 'reference' ? refImages : undefined,
+        firstFrame: videoMode === 'keyframe' ? firstFrame : undefined,
+        lastFrame: videoMode === 'keyframe' ? lastFrame : undefined,
+      }).errors
+    : []
+  /** 控件旁的合并阻止原因（panel 的原有校验 + 模型能力校验）。 */
+  const capabilityBlockReason = (() => {
+    const parts: string[] = []
+    if (blockReason) parts.push(blockReason)
+    for (const err of videoCapabilityErrors) if (!parts.includes(err)) parts.push(err)
+    return parts.join('；')
+  })()
+  /** 原生音频开关只在模型能力表声明 nativeAudio 时显示（未知模型按不支持）。 */
+  const audioSupported = tab === 'video' && supportsNativeAudio(selectedVideoModel)
+
+  /** 1.4.0 D4：读取 CSV 文件（UTF-8，去 BOM 在 parseCsv 里做）。 */
+  const openCsvPicker = (): void => {
+    if (typeof document === 'undefined') return
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = '.csv,text/csv,text/plain'
+    input.onchange = (e) => {
+      const files = Array.from((e.target as HTMLInputElement).files ?? [])
+      const file = files[0]
+      if (!file) return
+      setCsvMessage('')
+      void file.text()
+        .then((text) => { setCsvDialog({ name: file.name, text }) })
+        .catch((err: unknown) => {
+          setCsvMessage(t('读取 CSV 失败：{0}', [err instanceof Error ? err.message : String(err)]))
+        })
+    }
+    input.click()
+  }
+
+  /** 当前表单参数 → CSV 构建上下文。 */
+  const buildCsvContext = (): CsvBuildContext => {
+    const projectRef = project ? { projectId: project.id, index: selectedScene } : undefined
+    if (tab === 'video') {
+      return {
+        kind: 'video',
+        template: prompt,
+        variables: variableValues,
+        video: {
+          model: selectedVideoModel,
+          size: videoResolution,
+          ratio: videoAspectRatio,
+          seconds: videoDuration,
+          mode: videoMode,
+          firstFrame: videoMode === 'keyframe' ? firstFrame : undefined,
+          lastFrame: videoMode === 'keyframe' ? lastFrame : undefined,
+          images: refImages,
+          seedMode,
+          seed,
+          lastSeed,
+          projectRef,
+        },
+      }
+    }
+    return {
+      kind: 'image',
+      template: prompt,
+      variables: variableValues,
+      image: {
+        model: selectedImageModel,
+        size: imageSize,
+        ratio: imageRatio,
+        batch,
+        images: refImages,
+        seedMode,
+        seed,
+        lastSeed,
+        projectRef,
+      },
+    }
+  }
+
+  /** 1.4.0 D2：套用配方只回填表单，不自动生成。 */
+  const applyRecipe = (recipe: RecipeView): void => {
+    onPromptChange(recipe.promptTemplate)
+    const p = recipe.params ?? {}
+    if (recipe.kind === 'image') {
+      if (typeof p.model === 'string' && p.model !== '' && imageModels[p.model] !== undefined) onSelectImageModel(p.model)
+      if (typeof p.size === 'string' && p.size !== '') {
+        if (!availableImageSizes.includes(p.size)) onAvailableSizesChange([...availableImageSizes, p.size])
+        onImageSizeChange(p.size)
+      }
+      if (typeof p.ratio === 'string' && p.ratio !== '') onImageRatioChange(p.ratio)
+    } else {
+      if (typeof p.model === 'string' && p.model !== '' && videoModels[p.model] !== undefined) onSelectVideoModel(p.model)
+      if (typeof p.size === 'string' && p.size !== '') onVideoResolutionChange(p.size)
+      if (typeof p.ratio === 'string' && p.ratio !== '') onVideoAspectRatioChange(p.ratio)
+      if (p.mode === 'text' || p.mode === 'keyframe' || p.mode === 'reference') onVideoModeChange(p.mode)
+      if (p.seconds !== undefined && p.seconds !== null && String(p.seconds).trim() !== '') onVideoDurationChange(String(p.seconds))
+    }
+    if (typeof p.seed === 'number' && Number.isFinite(p.seed)) {
+      onSeedModeChange('fixed')
+      onSeedChange(Math.trunc(p.seed))
+    }
+  }
 
   /**
    * T3：历史的渲染层过滤（关键词 × 类型 × 收藏，三者是「与」的关系）。
@@ -886,6 +1091,27 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
                 title: t('把当前的模型 / 尺寸 / 比例（视频还含模式与时长）存成一个名字'),
                 onClick: () => { setPresetDraftOpen(true); setPresetDraft('') },
               }, t('＋ 存为预设')),
+          // 1.4.0 D2：配方（提示词模板 + 参数；存 / 套用 / 导入导出，套用不自动生成）
+          createElement(RecipeActions, {
+            kind: tab === 'video' ? 'video' : 'image',
+            prompt,
+            params: tab === 'video'
+              ? {
+                  model: selectedVideoModel,
+                  size: videoResolution,
+                  ratio: videoAspectRatio,
+                  mode: videoMode,
+                  seconds: videoDuration,
+                  ...(typeof seed === 'number' ? { seed } : {}),
+                }
+              : {
+                  model: selectedImageModel,
+                  size: imageSize,
+                  ratio: imageRatio,
+                  ...(typeof seed === 'number' ? { seed } : {}),
+                },
+            onApply: applyRecipe,
+          }),
         ) : null,
 
         isMedia ? createElement('div', { className: 'agnes-section' },
@@ -899,6 +1125,36 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
               : t('描述你想要生成的视频...\n\n例如：雨后的未来城市街道，霓虹灯倒映在地面，一辆银色跑车缓慢驶过，电影级运镜'),
             rows: 5,
           }),
+          // 1.4.0 D4：提示词里的 {{变量}} → 变量面板（填值；CSV 批量的同名列优先）
+          promptVariables.length > 0
+            ? createElement('div', {
+                style: { display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '8px' },
+              },
+                createElement('div', { style: { fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)' } },
+                  t('变量（提示词里的 {{变量}} 在这里填值；CSV 批量时同名列优先）')),
+                ...promptVariables.map((name: string) =>
+                  createElement('label', {
+                    key: name,
+                    style: { display: 'flex', alignItems: 'center', gap: '6px' },
+                  },
+                    createElement('span', {
+                      title: name,
+                      style: { flex: '0 0 92px', fontSize: '11px', color: 'var(--ag-text-2, #c3cbe0)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+                    }, `{{${name}}}`),
+                    createElement('input', {
+                      className: 'agnes-seed-input',
+                      value: variableValues[name] ?? '',
+                      placeholder: name,
+                      'aria-label': t('变量 {0}', [name]),
+                      onChange: (e: Event) => {
+                        const value = (e.target as HTMLInputElement).value
+                        setVariableValues((prev: Record<string, string>) => ({ ...prev, [name]: value }))
+                      },
+                    }),
+                  ),
+                ),
+              )
+            : null,
           createElement('div', {
             style: { display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center', marginTop: '8px' },
           },
@@ -911,7 +1167,16 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
                 onClick: () => onPromptChange(ex.text),
               }, t(ex.short)),
             ),
+            // 1.4.0 D4：CSV 批量（一行一个任务，保留列覆盖参数，其余列填 {{变量}}）
+            createElement('button', {
+              className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+              title: t('上传 CSV：一行一个任务；保留列 _model / _size / _ratio / _seed / _seconds / _mode / _file，其余列填充 {{变量}}'),
+              onClick: openCsvPicker,
+            }, t('CSV 批量')),
           ),
+          csvMessage !== ''
+            ? createElement('div', { style: { ...HINT_STYLE, color: 'var(--ag-accent, #6aa3ff)' } }, csvMessage)
+            : null,
           /*
            * 示例解决「第一次写什么」，解决不了「上次那句写得不错，叫什么来着」。
            * 社区前端（InvokeAI Prompt history / A1111 Styles）是同一需求的两半：
@@ -994,7 +1259,8 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
           onAspectRatioChange: onVideoAspectRatioChange,
           duration: videoDuration,
           onDurationChange: onVideoDurationChange,
-          blockReason,
+          // 1.4.0 E1：panel 的原有校验 + 模型能力表校验（时长 / 分辨率 / 模式 / 参考图数量）
+          blockReason: capabilityBlockReason,
           // 运镜：追加而不是替换，且同一句只加一次（连点不会堆一排重复描述）
           onAppendPrompt: (text: string) => {
             if (prompt.includes(text)) return
@@ -1002,6 +1268,24 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
             onPromptChange(base ? `${base}，${text}` : text)
           },
         }) : null,
+        // 1.4.0 E1：原生音频开关只在模型声明支持时出现（当前宿主请求尚未透传 audio 字段，UI 先记录偏好）
+        audioSupported ? createElement('div', { className: 'agnes-section', style: { paddingTop: 0, paddingBottom: 0 } },
+          createElement('label', {
+            style: { display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: 'var(--ag-text-2, #c3cbe0)', cursor: 'pointer' },
+            title: t('该模型支持原生音频（视频自带音轨）'),
+          },
+            createElement('input', {
+              type: 'checkbox',
+              checked: nativeAudio,
+              onChange: (e: Event) => setNativeAudio((e.target as HTMLInputElement).checked),
+            }),
+            t('原生音频（模型自带音轨）'),
+          ),
+          nativeAudio
+            ? createElement('div', { style: { ...HINT_STYLE, marginTop: '4px' } },
+                t('已开启：生成请求会带上原生音频参数（仅模型支持时生效）。'))
+            : null,
+        ) : null,
         isMedia ? createElement('div', { className: 'agnes-divider' }) : null,
 
         // ── 种子：图片和视频都吃 seed，放在同一位置，用户不用换页找 ──
@@ -1073,6 +1357,16 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
 
           ),
         )
+      : null,
+    // 1.4.0 D4：CSV 批量确认弹窗（预览行数 × 张数、坏行列表、确认后逐行入队）
+    csvDialog !== null
+      ? createElement(CsvBatchDialog, {
+          fileName: csvDialog.name,
+          csvText: csvDialog.text,
+          ctx: buildCsvContext(),
+          onClose: () => setCsvDialog(null),
+          onEnqueued: (message: string) => setCsvMessage(message),
+        })
       : null,
   )
 }

@@ -3,12 +3,12 @@
  * 管理短剧任务的创建、状态、持久化和异步执行。
  */
 
-import { randomUUID } from 'node:crypto'
+import { randomUUID, createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync, readdirSync, existsSync, statSync, createReadStream, rmSync, renameSync } from 'node:fs'
 import { join, resolve, basename, extname } from 'node:path'
 import { modelFor } from './model-defaults.js'
 import {
-  concatVideos, buildSrt, burnSubtitles, probeMedia, ffmpegStatus, ffmpeg,
+  concatVideos, buildSrt, buildAss, wrapForAss, burnSubtitles, probeMedia, ffmpegStatus, ffmpeg,
   dramaDir, dataRoot,
   // 1.1.9 T3 字幕交付包 / T4 画面修复链
   srtToVtt, applyPictureFixes, hasPictureFix, type PictureFixReport, type PictureFixOptions,
@@ -22,6 +22,11 @@ import { normalizeCut, normalizeSpecProfile, runSpecCheck, type SpecProfile } fr
 import { COVER_STYLES, buildCoverPrompt, type NovelMeta } from './cover-engine.js'
 import { VENDOR_BASE_URLS as VENDOR_URLS, getVendorFromModel as getVendor } from './vendors.js'
 import { listDshWorkspaces, evaluateStoryRoot, safeJoin } from './ohstory-fs.js'
+// 1.4.0 声音与表演（C1/C2/C4/C5/C6/C7/C8/C9/C10）
+import { renderMixTrack, type MixVoicePart, type MixSfxPart } from './audio-mix.js'
+import { ensureSfxFile, getSfxDefinition, isAudioFx, isSfxType, SFX_TYPES, AUDIO_FX_TYPES } from './sfx-engine.js'
+import { synthesizeTts, parseAudioDataUrl, type TtsWord } from './tts-engine.js'
+import { resolveMusicRel } from './music-engine.js'
 
 // ─── Host 能力注入 ──────────────────────────────────────────────────────────
 
@@ -46,6 +51,47 @@ export type DramaStatus =
   | 'started' | 'step1' | 'paused_story' | 'paused_script'
   | 'step2' | 'step3' | 'paused_assets' | 'step4'
   | 'paused_video' | 'merging' | 'completed' | 'failed' | 'stopped'
+
+export interface DramaVoiceProfile {
+  provider?: string
+  voice_id?: string
+  voiceId?: string
+  speed?: number
+  pitch?: number
+  emotion?: string
+  style_prompt?: string
+  stylePrompt?: string
+  language?: string
+}
+
+export interface DramaSfxItem {
+  type: string
+  /** start / end 或相对镜头起点的秒数。 */
+  at: 'start' | 'end' | number
+  gain?: number
+}
+
+export interface DramaSubtitleWord {
+  text: string
+  startMs: number
+  endMs: number
+}
+
+export type SubtitleStyle = 'default' | 'vertical' | 'cinema' | 'bilingual' | 'karaoke'
+
+/** D6 审阅批注（挂在具体视频版本上，旧版本保留自己的评论）。 */
+export interface DramaComment {
+  id: string
+  timecodeStart?: string | number
+  timecodeEnd?: string | number
+  text: string
+  category?: string
+  severity?: string
+  resolved: boolean
+  author?: string
+  createdAt: number
+  updatedAt?: number
+}
 
 export interface DramaShot {
   shot_index: number; scene_desc: string; characters: string[]; action: string
@@ -86,6 +132,21 @@ export interface DramaShot {
   voice_id?: string
   /** 本镜配音文件名（basename）。 */
   audio_file?: string
+  /** 本镜 TTS provider（留痕；缺省按 mimo）。 */
+  voice_provider?: string
+  /** 本镜声线覆盖（优先于 task.voice_profiles / voice_map）。 */
+  voice_profile?: DramaVoiceProfile
+  /** TTS 返回的逐词时间戳（相对本镜配音起点，毫秒）。 */
+  subtitle_words?: DramaSubtitleWord[]
+  /** 逐镜音效层（C6）。 */
+  sfx?: DramaSfxItem[]
+  /** 对白听感滤镜（C6）：telephone / auditorium / echo / robot。 */
+  audio_fx?: 'telephone' | 'auditorium' | 'echo' | 'robot'
+  /** 对白节奏（C4）：本镜覆盖任务设置。 */
+  pause_ms?: number
+  reaction_tail?: number
+  speech_rate?: number
+  language?: string
 
   /** 种子覆盖；未设置时用 task.global_seed，再没有就不传。 */
   seed?: number
@@ -175,6 +236,8 @@ export interface VideoVersion {
   attempts: number
   status: 'generating' | 'completed' | 'failed'
   note?: string
+  /** D6：针对本版本的审阅批注（旧版本各自保留）。 */
+  comments?: DramaComment[]
 }
 
 export interface VideoResult {
@@ -241,6 +304,36 @@ export interface DramaTask {
   bgm_file?: string
   /** BGM 混音音量，0~1，缺省 0.4。 */
   bgm_volume?: number
+  /** BGM 是否循环铺满（缺省 true）。 */
+  bgm_loop?: boolean
+  /** BGM 淡入秒数（缺省 0.5）。 */
+  bgm_fade_in?: number
+  /** BGM 淡出秒数（缺省 1.5）。 */
+  bgm_fade_out?: number
+  /** 人声侧链避让 BGM 强度 0~1（缺省 0.4；0 关闭）。 */
+  bgm_ducking?: number
+  /** 响度目标 LUFS（缺省 -14；0 关闭两遍 loudnorm）。 */
+  loudness_target?: number
+  /** E1：保留镜头视频原生音轨（默认 false，保持全 TTS 行为）。 */
+  keep_native_audio?: boolean
+  /** E1：原生音轨策略 —— replace=有原声的镜头用原声、无声镜头用 TTS；mix=两者混音。 */
+  native_audio_mode?: 'replace' | 'mix'
+  /** 角色 → 声线档案（覆盖 voice_map；镜头可再覆盖）。 */
+  voice_profiles?: Record<string, DramaVoiceProfile>
+  /** 项目级口播风格提示词（覆盖默认 TTS 风格）。 */
+  style_prompt?: string
+  /** 任务级语言（C8 多语言配音）。 */
+  language?: string
+  /** C4：任务级语速 / 段间停顿 ms / 句末留白秒。 */
+  speech_rate?: number
+  pause_ms?: number
+  reaction_tail?: number
+  /** C8：翻译缓存 lang → { shotIndex: 译文 }。 */
+  translations?: Record<string, Record<string, string>>
+  /** 当前双语字幕使用的译文语言。 */
+  translate_lang?: string
+  /** C5：字幕样式模板。 */
+  subtitle_style?: SubtitleStyle
   /** 全局种子；空表示随机。每镜可用 shot.seed 覆盖。 */
   global_seed?: number
 
@@ -1648,7 +1741,7 @@ interface MergeItem { shotIndex: number; file: string; shot?: DramaShot }
 
 // ─── 统一声纹配音（P1-5）────────────────────────────────────────────────────
 
-/** MiMo 口播风格指令，与 anchor-engine 同口径：两条流水线听起来不该是两个人。 */
+/** 默认口播风格指令（与 tts-engine 同口径；项目级 style_prompt 可覆盖）。 */
 const VOICE_STYLE = '自然、清晰、适合中文口播解说。语气有感染力、有起伏，像在给观众讲故事，不要平淡机械。语速中等，节奏稳定。'
 
 /** 素材子目录路径（防逃逸：只接受 drama 目录内的相对路径）。 */
@@ -1660,105 +1753,286 @@ function dramaSubPath(dramaId: string, rel: string): string | null {
   return abs.startsWith(dir + '/') || abs.startsWith(dir + '\\') ? abs : null
 }
 
+function normalizeTtsProvider(value: unknown): 'mimo' | 'minimax' | 'edge' | null {
+  const p = String(value ?? '').trim().toLowerCase()
+  if (p === 'mimo' || p === 'mimo-tts' || p === 'mimo_tts') return 'mimo'
+  if (p === 'minimax' || p === 'minimax-speech' || p === 'speech') return 'minimax'
+  if (p === 'edge' || p === 'edge-tts' || p === 'edge_tts') return 'edge'
+  return null
+}
+
+interface ResolvedVoiceConfig {
+  provider: 'mimo' | 'minimax' | 'edge'
+  voiceId?: string
+  speed?: number
+  pitch?: number
+  emotion?: string
+  stylePrompt?: string
+  language?: string
+}
+
+/** 解析一镜的声线配置：shot.voice_profile > task.voice_profiles[speaker] > voice_map / voice_id。 */
+function resolveShotVoice(task: DramaTask, shot: DramaShot): ResolvedVoiceConfig {
+  const speaker = String(shot.dialogue_speaker || shot.characters?.[0] || '').trim()
+  const profile: DramaVoiceProfile | undefined = shot.voice_profile
+    ?? (speaker ? task.voice_profiles?.[speaker] : undefined)
+  let providerRaw = String(profile?.provider ?? shot.voice_provider ?? '').trim().toLowerCase()
+  let voiceId = String(
+    profile?.voice_id ?? profile?.voiceId ?? shot.voice_id
+    ?? (speaker ? task.voice_map?.[speaker] : '') ?? '',
+  ).trim()
+  // voice_map 里允许写 "provider:voiceId"
+  if (voiceId.includes(':')) {
+    const [p, ...rest] = voiceId.split(':')
+    const pn = normalizeTtsProvider(p)
+    if (pn) {
+      if (!providerRaw) providerRaw = pn
+      voiceId = rest.join(':').trim()
+    }
+  }
+  const provider = normalizeTtsProvider(providerRaw) ?? 'mimo'
+  if (provider === 'mimo' && voiceId === '') voiceId = 'mimo_default'
+  if (provider !== 'mimo' && voiceId.startsWith('mimo_')) voiceId = ''
+  const num = (v: unknown): number | undefined => {
+    const n = Number(v)
+    return Number.isFinite(n) ? n : undefined
+  }
+  const speedRaw = num(shot.speech_rate ?? profile?.speed ?? task.speech_rate)
+  const pitchRaw = num(profile?.pitch)
+  const stylePrompt = profile?.style_prompt ?? profile?.stylePrompt ?? task.style_prompt
+  const language = shot.language ?? profile?.language ?? task.language
+  return {
+    provider,
+    voiceId: voiceId || undefined,
+    speed: speedRaw !== undefined ? Math.min(2, Math.max(0.5, speedRaw)) : undefined,
+    pitch: pitchRaw !== undefined ? Math.min(12, Math.max(-12, pitchRaw)) : undefined,
+    emotion: profile?.emotion,
+    stylePrompt: typeof stylePrompt === 'string' && stylePrompt.trim() !== '' ? stylePrompt.trim() : undefined,
+    language: typeof language === 'string' && language.trim() !== '' ? language.trim() : undefined,
+  }
+}
+
+function ttsOptsFor(cfg: ResolvedVoiceConfig, text: string) {
+  return {
+    provider: cfg.provider,
+    voiceId: cfg.voiceId,
+    voice: cfg.voiceId,
+    text,
+    speed: cfg.speed,
+    pitch: cfg.pitch,
+    emotion: cfg.emotion,
+    stylePrompt: cfg.stylePrompt,
+    language: cfg.language,
+    timeoutMs: 180_000,
+  }
+}
+
 /**
- * 合成一镜的配音。
+ * 合成一镜的配音并落盘。
  *
- * 走 `dramaHost.resolveCredential` 拿 MIMO_API_KEY：**没配就在这里抛出带变量名的
- * 错误**，而不是生成一条空音轨让人到合成时才发现没声音。
+ * 1.4.0 起走统一 TTS 层（MiMo / MiniMax / Edge）；`tp-` MiMo Key 由 tts-engine
+ * 直连 `mimoBaseUrl(key)` 修复 401。多行台词（显式换行）按 pause_ms 拆段合成再拼。
  */
-async function synthesizeShotVoice(task: DramaTask, shot: DramaShot, host: DramaHost): Promise<{ ok: boolean; error?: string }> {
+async function synthesizeShotVoice(task: DramaTask, shot: DramaShot, host: DramaHost): Promise<{ ok: boolean; error?: string; durationSec?: number }> {
   const text = String(shot.dialogue || '').trim()
   if (!text) return { ok: false, error: '本镜没有台词，跳过配音' }
 
-  // 先取 Key：凭据缺失要在**这一镜**就报出来，别等 20 镜跑完才发现全废
-  const apiKey = await host.resolveCredential('mimo-tts', 'MIMO_API_KEY')
+  const cfg = resolveShotVoice(task, shot)
   const speaker = String(shot.dialogue_speaker || shot.characters?.[0] || '').trim()
-  const voice = String(shot.voice_id || task.voice_map?.[speaker] || 'mimo_default').trim() || 'mimo_default'
+  const dir = dramaDir(task.drama_id)
+  const lines = text.split(/\r?\n+/).map(s => s.trim()).filter(Boolean)
 
-  const out = join(dramaDir(task.drama_id), `voice-${shot.shot_index}.wav`)
-  const res = await host.call('mimo', '/chat/completions', {
-    method: 'POST',
-    timeoutMs: 180_000,
-    body: {
-      model: modelFor('tts'),
-      messages: [
-        { role: 'user', content: VOICE_STYLE },
-        { role: 'assistant', content: text },
-      ],
-      audio: { format: 'wav', voice },
-    },
-  })
-  const b64 = res?.choices?.[0]?.message?.audio?.data
-  if (typeof b64 !== 'string' || b64.length === 0) return { ok: false, error: 'TTS 响应缺少 audio.data' }
-  // 不用 Buffer：仓库基线缺 @types/node，每写一次 `Buffer.from` 就多一条 TS2591，
-  // 这里用 atob 解 base64 效果一样，也不引入新的类型噪音
-  let bytes: Uint8Array
-  try { bytes = Uint8Array.from(atob(b64), ch => ch.charCodeAt(0)) }
-  catch { return { ok: false, error: 'TTS 返回的 base64 无法解码' } }
-  if (bytes.length === 0) return { ok: false, error: 'TTS 返回的音频为空' }
-  writeFileSync(out, bytes)
-  shot.audio_file = `voice-${shot.shot_index}.wav`
-  shot.voice_id = voice
+  if (lines.length > 1) {
+    // 多行台词：逐行合成 + 按 pause_ms 停顿拼接（单行不受影响，保持旧行为）
+    const pauseMsRaw = Number(shot.pause_ms ?? task.pause_ms ?? 0)
+    const pauseMs = Number.isFinite(pauseMsRaw) && pauseMsRaw > 0 ? pauseMsRaw : 0
+    const tmpFiles: string[] = []
+    const parts: Array<{ file: string; dur: number }> = []
+    try {
+      for (let i = 0; i < lines.length; i++) {
+        const r = await synthesizeTts(host, ttsOptsFor(cfg, lines[i]!))
+        if (!r.ok || !r.audio) {
+          return { ok: false, error: `第 ${i + 1} 行 TTS 失败：${r.error || '未知错误'}` }
+        }
+        const ext = (r.mime || '').includes('wav') ? '.wav' : '.mp3'
+        const f = join(dir, `voice-${shot.shot_index}-line-${i}${ext}`)
+        writeFileSync(f, r.audio)
+        tmpFiles.push(f)
+        const probe = await probeMedia(f)
+        const dur = probe.ok && probe.duration > 0 ? probe.duration : 0
+        parts.push({ file: f, dur })
+      }
+      const mixParts: MixVoicePart[] = []
+      let cursorMs = 0
+      for (const part of parts) {
+        mixParts.push({ file: part.file, delayMs: cursorMs })
+        cursorMs += Math.round(part.dur * 1000) + pauseMs
+      }
+      const totalSec = Math.max(0.1, cursorMs / 1000)
+      const outWav = join(dir, `voice-${shot.shot_index}.wav`)
+      const mixed = await renderMixTrack({
+        durationSec: totalSec,
+        voice: mixParts,
+        loudness: false,
+        output: outWav,
+        timeoutMs: 300_000,
+      })
+      if (!mixed.ok || !mixed.file) return { ok: false, error: mixed.error || '多行台词汇总失败' }
+      if (shot.audio_file) {
+        const old = dramaSubPath(task.drama_id, shot.audio_file)
+        if (old && old !== outWav) { try { rmSync(old, { force: true }) } catch { /* ignore */ } }
+      }
+      shot.audio_file = basename(outWav)
+      shot.voice_id = cfg.voiceId || undefined
+      shot.voice_provider = cfg.provider
+      shot.subtitle_words = undefined
+      if (speaker) shot.dialogue_speaker = speaker
+      return { ok: true, durationSec: totalSec }
+    } finally {
+      for (const f of tmpFiles) { try { rmSync(f, { force: true }) } catch { /* ignore */ } }
+    }
+  }
+
+  const r = await synthesizeTts(host, ttsOptsFor(cfg, text))
+  if (!r.ok || !r.audio) return { ok: false, error: r.error || 'TTS 失败' }
+  const ext = (r.mime || '').includes('wav') ? '.wav' : '.mp3'
+  const out = join(dir, `voice-${shot.shot_index}${ext}`)
+  writeFileSync(out, r.audio)
+  if (shot.audio_file) {
+    const old = dramaSubPath(task.drama_id, shot.audio_file)
+    if (old && old !== out) { try { rmSync(old, { force: true }) } catch { /* ignore */ } }
+  }
+  shot.audio_file = basename(out)
+  shot.voice_id = r.voiceId || cfg.voiceId || undefined
+  shot.voice_provider = cfg.provider
+  shot.subtitle_words = r.words && r.words.length > 0
+    ? r.words.map(w => ({ text: w.text, startMs: w.startMs, endMs: w.endMs }))
+    : undefined
   if (speaker) shot.dialogue_speaker = speaker
   return { ok: true }
 }
 
 /**
- * 把逐镜配音按时间轴铺成一条音轨（`adelay` 定位 + `amix` 混合）。
+ * 把逐镜配音 / 原生音轨 / 音效 / BGM 在混音总线上铺成一条音轨。
  *
- * 【为什么不逐镜 mux 再 concat】逐镜 mux 会把每一段都重编码一遍，20 个镜头就是
- * 20 次重编码；铺成一条轨再 mux 只有一次。定位用**该镜在成片里的起始偏移**，
- * 而不是「上一条音频结束」—— 两者在有空镜（无台词）时会差出好几秒。
+ * 时间定位用**该镜在成片里的起始偏移**；BGM 循环铺满；人声侧链避让（sidechain
+ * 支路已补到全片时长）；SFX 按 at 定位；对白按 audio_fx 套滤镜；末端两遍 loudnorm。
+ * E1：keep_native_audio 为 true 时探测每镜是否有原声音轨（replace 用原声替 TTS，
+ * mix 两者都留）。
  */
-async function buildVoiceTrack(task: DramaTask, items: MergeItem[]): Promise<{ ok: boolean; file?: string; error?: string; placed: number }> {
+async function buildVoiceTrack(
+  task: DramaTask,
+  items: MergeItem[],
+): Promise<{ ok: boolean; file?: string; error?: string; placed: number; skipped?: boolean; warnings?: string[]; totalDurationSec?: number; native?: number }> {
   const dir = dramaDir(task.drama_id)
-  const parts: Array<{ file: string; delayMs: number }> = []
+  const probes = await Promise.all(items.map(async it => {
+    const probe = await probeMedia(it.file)
+    const dur = probe.ok && probe.duration > 0 ? Number(probe.duration.toFixed(2)) : await probeDurationSeconds(it.file)
+    return { probe, dur }
+  }))
+  let total = 0
+  const durations = probes.map(p => { total += p.dur; return p.dur })
+  if (!(total > 0)) return { ok: false, error: '无法读取镜头时长，音轨合成中止', placed: 0 }
+
+  const keepNative = task.keep_native_audio === true
+  const nativeMode = task.native_audio_mode === 'mix' ? 'mix' : 'replace'
+  const voiceParts: MixVoicePart[] = []
+  const sfxParts: MixSfxPart[] = []
+  const warnings: string[] = []
+  let placed = 0
+  let nativeCount = 0
   let cursor = 0
-  for (const it of items) {
-    const videoDur = await probeDurationSeconds(it.file)
-    const rel = it.shot?.audio_file
+
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i]!
+    const dur = durations[i]!
+    const shot = it.shot
+    const startMs = Math.round(cursor * 1000)
+    let ttsFile: string | null = null
+    const rel = shot?.audio_file
     if (rel) {
       const abs = dramaSubPath(task.drama_id, rel)
-      if (abs && existsSync(abs) && statSync(abs).size > 0) {
-        parts.push({ file: abs, delayMs: Math.max(0, Math.round(cursor * 1000)) })
-      }
+      if (abs && existsSync(abs) && statSync(abs).size > 0) ttsFile = abs
     }
-    cursor += videoDur
+    const hasNative = keepNative && probes[i]!.probe.ok && probes[i]!.probe.hasAudio
+    if (hasNative) nativeCount++
+    let useTts = ttsFile !== null
+    if (keepNative && hasNative) {
+      // 有原声的镜头：replace 模式用原声（丢 TTS）；mix 模式两者都混
+      if (nativeMode === 'replace') useTts = false
+      voiceParts.push({ file: it.file, delayMs: startMs })
+    }
+    if (useTts && ttsFile) {
+      const fx = shot?.audio_fx && isAudioFx(shot.audio_fx) ? shot.audio_fx : undefined
+      voiceParts.push({ file: ttsFile, delayMs: startMs, gain: 1, ...(fx ? { audioFx: fx } : {}) })
+      placed++
+    }
+    for (const item of shot?.sfx ?? []) {
+      if (!item || typeof item !== 'object') continue
+      const type = String(item.type ?? '')
+      if (!isSfxType(type)) { warnings.push(`镜头 ${it.shotIndex} 的音效类型「${type}」不支持，已跳过`); continue }
+      const ensured = await ensureSfxFile(type)
+      if (!ensured.ok || !ensured.file) { warnings.push(`镜头 ${it.shotIndex} 的音效 ${type} 生成失败：${ensured.error || '未知原因'}`); continue }
+      const def = getSfxDefinition(type)!
+      let atSec = 0
+      if (item.at === 'end') atSec = Math.max(0, dur - def.durationSec)
+      else if (typeof item.at === 'number' && Number.isFinite(item.at)) atSec = Math.min(dur, Math.max(0, item.at))
+      const gainRaw = Number(item.gain)
+      const gain = Number.isFinite(gainRaw) ? Math.min(4, Math.max(0, gainRaw)) : 1
+      sfxParts.push({ file: ensured.file, delayMs: startMs + Math.round(atSec * 1000), gain })
+    }
+    cursor += dur
   }
-  if (parts.length === 0) return { ok: false, error: '没有可用的配音文件', placed: 0 }
 
-  const out = join(dir, 'voice-track.m4a')
-  const inputs: string[] = []
-  const filters: string[] = []
-  parts.forEach((p, i) => {
-    inputs.push('-i', p.file)
-    // `all=1` 让单声道与立体声都按同一毫秒数延后，省得按声道数拼参数
-    filters.push(`[${i}:a]adelay=${p.delayMs}:all=1[a${i}]`)
-  })
-
+  let bgm: { file: string; volume: number; loop: boolean; fadeIn?: number; fadeOut?: number; ducking?: number } | undefined
   const bgmRel = String(task.bgm_file || '')
   const bgmAbs = bgmRel ? dramaSubPath(task.drama_id, bgmRel) : null
-  const hasBgm = Boolean(bgmAbs && existsSync(bgmAbs) && statSync(bgmAbs).size > 0)
-  if (hasBgm) {
-    const n = parts.length
-    inputs.push('-i', bgmAbs!)
+  if (bgmAbs && existsSync(bgmAbs) && statSync(bgmAbs).size > 0) {
     const vol = Number(task.bgm_volume)
-    const gain = isFinite(vol) && vol >= 0 ? Math.min(1, vol) : 0.4
-    filters.push(`[${n}:a]volume=${gain}[bg]`)
-    filters.push(`${parts.map((_, i) => `[a${i}]`).join('')}[bg]amix=inputs=${n + 1}:duration=longest:normalize=0[out]`)
-  } else {
-    filters.push(`${parts.map((_, i) => `[a${i}]`).join('')}amix=inputs=${parts.length}:duration=longest:normalize=0[out]`)
+    bgm = {
+      file: bgmAbs,
+      volume: Number.isFinite(vol) && vol >= 0 ? Math.min(1, vol) : 0.4,
+      loop: task.bgm_loop !== false,
+      fadeIn: task.bgm_fade_in,
+      fadeOut: task.bgm_fade_out,
+      ducking: task.bgm_ducking === undefined ? 0.4 : task.bgm_ducking,
+    }
   }
 
-  const r = await ffmpeg([...inputs, '-filter_complex', filters.join(';'), '-map', '[out]', '-c:a', 'aac', '-b:a', '192k', out], 600_000)
-  if (!r.ok || !existsSync(out)) return { ok: false, error: r.error || '音轨合成失败', placed: parts.length }
-  return { ok: true, file: out, placed: parts.length }
+  if (voiceParts.length === 0 && sfxParts.length === 0 && !bgm) {
+    return { ok: false, skipped: true, error: '没有可用的音源（无配音 / BGM / 音效）', placed: 0, warnings }
+  }
+
+  const out = join(dir, 'voice-track.m4a')
+  const targetRaw = task.loudness_target
+  const targetNum = Number(targetRaw)
+  const loudnessTarget = targetRaw === undefined ? -14 : (Number.isFinite(targetNum) ? targetNum : -14)
+  const mix = await renderMixTrack({
+    durationSec: total,
+    voice: voiceParts,
+    sfx: sfxParts,
+    bgm,
+    loudnessTarget,
+    output: out,
+    timeoutMs: 600_000,
+  })
+  if (!mix.ok || !mix.file) {
+    return { ok: false, error: mix.error || '音轨合成失败', placed, warnings, totalDurationSec: total, native: nativeCount }
+  }
+  return {
+    ok: true,
+    file: mix.file,
+    placed,
+    warnings,
+    totalDurationSec: total,
+    native: nativeCount,
+  }
 }
 
 /** 配音铺轨 + 混入成片。返回可直接播放的成片路径。 */
-async function muxVoiceIntoCut(task: DramaTask, videoFile: string, items: MergeItem[]): Promise<{ ok: boolean; file?: string; placed: number; error?: string }> {
+async function muxVoiceIntoCut(task: DramaTask, videoFile: string, items: MergeItem[]): Promise<{ ok: boolean; file?: string; placed: number; error?: string; warnings?: string[] }> {
   const track = await buildVoiceTrack(task, items)
-  if (!track.ok) return { ok: false, placed: 0, error: track.error }
+  if (!track.ok) return { ok: false, placed: 0, error: track.error, warnings: track.warnings }
   const dir = dramaDir(task.drama_id)
   const out = join(dir, 'final-voiced.mp4')
   const r = await ffmpeg([
@@ -1767,8 +2041,8 @@ async function muxVoiceIntoCut(task: DramaTask, videoFile: string, items: MergeI
     '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k',
     '-shortest', out,
   ], 600_000)
-  if (!r.ok) return { ok: false, placed: track.placed, error: r.error || '配音混入失败' }
-  return { ok: true, file: out, placed: track.placed }
+  if (!r.ok) return { ok: false, placed: track.placed, error: r.error || '配音混入失败', warnings: track.warnings }
+  return { ok: true, file: out, placed: track.placed, warnings: track.warnings }
 }
 
 /** 把预检里「会进成片」的镜号解析成真实文件（顺序即分镜顺序）。 */
@@ -1784,6 +2058,310 @@ function mergeItemsFromReport(task: DramaTask, report: DramaPreflightReport): Me
     out.push({ shotIndex: idx, file: resolved.file, shot: shots.find(s => s.shot_index === idx) })
   }
   return out
+}
+
+// ─── C5 字幕：样式模板 / 逐词卡拉 OK / 双语 ───────────────────────────────
+
+interface StyledCue {
+  start: number
+  end: number
+  text: string
+  translation?: string
+  words?: DramaSubtitleWord[]
+  shotIndex?: number
+}
+
+export const SUBTITLE_STYLES: readonly SubtitleStyle[] = ['default', 'vertical', 'cinema', 'bilingual', 'karaoke'] as const
+
+export function normalizeSubtitleStyle(value: unknown): SubtitleStyle {
+  const v = String(value ?? '').trim().toLowerCase()
+  return (SUBTITLE_STYLES as readonly string[]).includes(v) ? v as SubtitleStyle : 'default'
+}
+
+function fontFamilyFromFile(file: string): string {
+  const lower = file.toLowerCase()
+  if (lower.includes('wqy-zenhei')) return 'WenQuanYi Zen Hei'
+  if (lower.includes('wqy-microhei')) return 'WenQuanYi Micro Hei'
+  if (lower.includes('pingfang')) return 'PingFang SC'
+  if (lower.includes('hiragino')) return 'Hiragino Sans GB'
+  if (lower.includes('msyh')) return 'Microsoft YaHei'
+  if (lower.includes('simhei')) return 'SimHei'
+  if (lower.includes('simsun')) return 'SimSun'
+  if (lower.includes('noto')) return 'Noto Sans CJK SC'
+  return 'sans-serif'
+}
+
+function assTimeLocal(sec: number): string {
+  const s = Math.max(0, sec)
+  const hh = Math.floor(s / 3600)
+  const mm = Math.floor((s % 3600) / 60)
+  const ss = Math.floor(s % 60)
+  const cs = Math.round((s - Math.floor(s)) * 100)
+  return `${hh}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}.${String(Math.min(99, cs)).padStart(2, '0')}`
+}
+
+function escapeAssLocal(t: string): string {
+  return String(t)
+    .replace(/\\/g, '\\\\')
+    .replace(/\{/g, '(')
+    .replace(/\}/g, ')')
+    .replace(/\r?\n/g, '\\N')
+    .trim()
+}
+
+function escapeFilterPathLocal(p: string): string {
+  return p.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'")
+}
+
+function assScriptHeader(width: number, height: number, styleLine: string): string {
+  return [
+    '[Script Info]',
+    'ScriptType: v4.00+',
+    `PlayResX: ${width}`,
+    `PlayResY: ${height}`,
+    'WrapStyle: 0',
+    'ScaledBorderAndShadow: yes',
+    'YCbCr Matrix: None',
+    '',
+    '[V4+ Styles]',
+    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+    styleLine,
+    '',
+    '[Events]',
+    'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+  ].join('\n')
+}
+
+function charAdvance(ch: string): number {
+  const c = ch.codePointAt(0) ?? 0
+  const wide =
+    (c >= 0x1100 && c <= 0x115f) ||
+    c === 0x2329 || c === 0x232a ||
+    (c >= 0x2e80 && c <= 0xa4cf && c !== 0x303f) ||
+    (c >= 0xac00 && c <= 0xd7a3) ||
+    (c >= 0xf900 && c <= 0xfaff) ||
+    (c >= 0xfe30 && c <= 0xfe6f) ||
+    (c >= 0xff00 && c <= 0xff60) ||
+    (c >= 0xffe0 && c <= 0xffe6)
+  if (wide) return 1
+  if (c === 0x20 || c === 0x3000) return 0.3
+  return 0.55
+}
+
+function estimateKaraokeTokens(text: string): Array<{ text: string; weight: number }> {
+  const raw = String(text ?? '').replace(/\r?\n/g, ' ').trim()
+  const tokens: Array<{ text: string; weight: number }> = []
+  let i = 0
+  while (i < raw.length) {
+    const ch = raw[i]!
+    if (/\s/.test(ch)) {
+      if (tokens.length > 0) tokens[tokens.length - 1]!.text += ch
+      i++
+      continue
+    }
+    if (/[A-Za-z0-9']/.test(ch)) {
+      let j = i
+      while (j < raw.length && /[A-Za-z0-9']/.test(raw[j]!)) j++
+      const token = raw.slice(i, j)
+      tokens.push({ text: token, weight: Array.from(token).reduce((sum, c) => sum + charAdvance(c), 0) })
+      i = j
+      continue
+    }
+    tokens.push({ text: ch, weight: charAdvance(ch) })
+    i++
+  }
+  return tokens.length > 0 ? tokens : [{ text: raw || ' ', weight: 1 }]
+}
+
+function buildKaraokeEventText(cue: StyledCue, maxUnits: number): string {
+  const durMs = Math.max(100, Math.round((cue.end - cue.start) * 1000))
+  const totalCs = Math.max(1, Math.round(durMs / 10))
+  const parts: string[] = []
+  let widthUsed = 0
+  const push = (display: string, tag: string, width: number) => {
+    if (widthUsed > 0 && widthUsed + width > maxUnits) {
+      parts.push('\\N')
+      widthUsed = 0
+    }
+    parts.push(tag + display)
+    widthUsed += width
+  }
+  if (cue.words && cue.words.length > 0) {
+    // 有词级时间戳：按词起止做 \kf，词间空隙用 \k 占位
+    let cursorMs = 0
+    for (const w of cue.words) {
+      const ws = Math.min(durMs, Math.max(cursorMs, Math.round(w.startMs)))
+      const we = Math.min(durMs, Math.max(ws + 1, Math.round(w.endMs)))
+      const gapCs = Math.round((ws - cursorMs) / 10)
+      if (gapCs >= 1) parts.push(`{\\k${gapCs}}`)
+      const durCs = Math.max(1, Math.round((we - ws) / 10))
+      const display = escapeAssLocal(w.text)
+      const width = Array.from(String(w.text).replace(/\s/g, '')).reduce((sum, c) => sum + charAdvance(c), 0) || 0.5
+      push(display, `{\\kf${durCs}}`, width)
+      cursorMs = we
+      if (cursorMs >= durMs) break
+    }
+    const tailCs = Math.round((durMs - cursorMs) / 10)
+    if (tailCs >= 1) parts.push(`{\\k${tailCs}}`)
+    return parts.join('')
+  }
+  // 无词级时间戳：按字数/字宽比例估算
+  const tokens = estimateKaraokeTokens(cue.text)
+  const totalWeight = tokens.reduce((sum, t) => sum + t.weight, 0) || 1
+  let usedCs = 0
+  tokens.forEach((t, i) => {
+    let cs = Math.max(1, Math.round((t.weight / totalWeight) * totalCs))
+    if (i === tokens.length - 1) cs = Math.max(1, totalCs - usedCs)
+    if (usedCs + cs > totalCs) cs = Math.max(1, totalCs - usedCs)
+    usedCs += cs
+    push(escapeAssLocal(t.text), `{\\kf${cs}}`, t.weight)
+  })
+  return parts.join('')
+}
+
+function verticalAssText(text: string, height: number, fontSize: number): string {
+  const chars = Array.from(String(text ?? '').replace(/\s+/g, ''))
+  if (chars.length === 0) return ''
+  const maxPerCol = Math.max(4, Math.floor((height * 0.55) / fontSize))
+  const chunks: string[][] = []
+  for (let i = 0; i < chars.length; i += maxPerCol) chunks.push(chars.slice(i, i + maxPerCol))
+  const maxLen = Math.max(...chunks.map(c => c.length))
+  const lines: string[] = []
+  for (let r = 0; r < maxLen; r++) {
+    lines.push(chunks.map(c => c[r] ?? '　').join(' '))
+  }
+  return escapeAssLocal(lines.join('\n'))
+}
+
+/**
+ * 按样式模板生成 ASS 字幕。default 保持与 ffmpeg.ts buildAss 完全一致；
+ * vertical / cinema / bilingual / karaoke 输出各自的样式与标签。
+ */
+export function buildStyledAss(
+  cues: StyledCue[],
+  opts: { width: number; height: number; fontName: string; style: SubtitleStyle },
+): string {
+  const { width, height, fontName, style } = opts
+  if (style === 'default') {
+    return buildAss(cues.map(c => ({ start: c.start, end: c.end, text: c.text })), { width, height, fontName })
+  }
+  const outline = Math.max(1, Math.round(height * 0.004))
+  const marginV = Math.max(18, Math.round(height * 0.055))
+  const baseFont = Math.max(18, Math.round(height * 0.058))
+  const usable = Math.max(200, width - 80)
+
+  if (style === 'vertical') {
+    const fontSize = Math.max(18, Math.round(height * 0.036))
+    const maxUnits = Math.max(6, Math.floor((height * 0.55) / fontSize))
+    const styleLine = `Style: Vertical,${fontName},${fontSize},&H00FFFFFF,&H000000FF,&H00000000,&H64000000,1,0,0,0,100,100,0,0,1,${outline},0,5,40,40,40,1`
+    const events = cues
+      .filter(c => String(c.text ?? '').trim() !== '')
+      .map(c => {
+        const v = verticalAssText(c.text, height, fontSize)
+        return `Dialogue: 0,${assTimeLocal(c.start)},${assTimeLocal(c.end)},Vertical,,0,0,0,,${v}`
+      })
+      .join('\n')
+    return `${assScriptHeader(width, height, styleLine)}\n${events}\n`
+  }
+
+  if (style === 'cinema') {
+    const fontSize = Math.max(18, Math.round(height * 0.045))
+    const margin = Math.max(16, Math.round(height * 0.05))
+    const maxUnits = Math.max(8, Math.floor((width - 120) / fontSize))
+    const styleLine = `Style: Cinema,${fontName},${fontSize},&H00FFFFFF,&H000000FF,&H00101010,&H90000000,0,0,0,0,100,100,1.2,0,1,${outline + 1},1,2,60,60,${margin},1`
+    const events = cues
+      .filter(c => String(c.text ?? '').trim() !== '')
+      .map(c => {
+        const wrapped = wrapForAss(c.text, maxUnits).split('\n').map(escapeAssLocal).join('\\N')
+        return `Dialogue: 0,${assTimeLocal(c.start)},${assTimeLocal(c.end)},Cinema,,0,0,0,,{\\fad(180,180)}${wrapped}`
+      })
+      .join('\n')
+    return `${assScriptHeader(width, height, styleLine)}\n${events}\n`
+  }
+
+  if (style === 'bilingual') {
+    const maxUnits = Math.max(8, Math.floor(usable / baseFont))
+    const smaller = Math.max(12, Math.round(baseFont * 0.72))
+    const styleLine = `Style: Default,${fontName},${baseFont},&H00FFFFFF,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,${outline},0,2,40,40,${marginV},1`
+    const events = cues
+      .filter(c => String(c.text ?? '').trim() !== '')
+      .map(c => {
+        const main = wrapForAss(c.text, maxUnits).split('\n').map(escapeAssLocal).join('\\N')
+        let body = main
+        if (c.translation && c.translation.trim() !== '') {
+          const trans = wrapForAss(c.translation, maxUnits).split('\n').map(escapeAssLocal).join('\\N')
+          body += `\\N{\\fs${smaller}}${trans}`
+        }
+        return `Dialogue: 0,${assTimeLocal(c.start)},${assTimeLocal(c.end)},Default,,0,0,0,,${body}`
+      })
+      .join('\n')
+    return `${assScriptHeader(width, height, styleLine)}\n${events}\n`
+  }
+
+  // karaoke
+  const maxUnits = Math.max(8, Math.floor(usable / baseFont))
+  const styleLine = `Style: Karaoke,${fontName},${baseFont},&H00FFFFFF,&H0000FFFF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,${outline},0,2,40,40,${marginV},1`
+  const events = cues
+    .filter(c => String(c.text ?? '').trim() !== '')
+    .map(c => `Dialogue: 0,${assTimeLocal(c.start)},${assTimeLocal(c.end)},Karaoke,,0,0,0,,${buildKaraokeEventText(c, maxUnits)}`)
+    .join('\n')
+  return `${assScriptHeader(width, height, styleLine)}\n${events}\n`
+}
+
+async function burnStyledAss(input: string, assText: string, output: string, assPath: string): Promise<{ ok: boolean; error?: string }> {
+  try {
+    writeFileSync(assPath, assText, 'utf8')
+  } catch (e) {
+    return { ok: false, error: `无法写入字幕文件：${String(e)}` }
+  }
+  const r = await ffmpeg([
+    '-i', input,
+    '-vf', `subtitles=${escapeFilterPathLocal(assPath)}`,
+    '-c:a', 'copy',
+    output,
+  ], 1_800_000)
+  return r.ok ? { ok: true } : { ok: false, error: r.error || '字幕烧录失败' }
+}
+
+/** 从任务与镜头收集字幕 cue（含词级时间戳、句末留白与译文）。 */
+async function buildSubtitleCues(task: DramaTask, items: MergeItem[], style: SubtitleStyle = 'default'): Promise<StyledCue[]> {
+  const cues: StyledCue[] = []
+  const lang = task.translate_lang || Object.keys(task.translations ?? {})[0] || 'en'
+  const karaoke = style === 'karaoke'
+  let cursor = 0
+  for (const it of items) {
+    const dur = await probeDurationSeconds(it.file)
+    const shot = it.shot
+    const text = String(shot?.dialogue ?? '').trim()
+    if (text) {
+      const audioRel = shot?.audio_file
+      const audioAbs = audioRel ? dramaSubPath(task.drama_id, audioRel) : null
+      const audioDur = audioAbs && existsSync(audioAbs) ? await probeDurationSeconds(audioAbs) : 0
+      const tailRaw = Number(shot?.reaction_tail ?? task.reaction_tail ?? 0)
+      const tail = Number.isFinite(tailRaw) && tailRaw > 0 ? Math.min(10, tailRaw) : 0
+      const span = audioDur > 0 ? Math.min(audioDur + tail, dur) : dur
+      // 卡拉 OK 的字级时间戳相对配音起点（=镜头起点），cue 不能提前 0.2s 否则整句高亮偏晚
+      const start = cursor + (karaoke ? 0 : Math.min(0.2, Math.max(0, dur - 0.1)))
+      let end: number
+      if (karaoke) {
+        end = Math.min(cursor + dur, Math.max(cursor + 0.3, cursor + span))
+      } else {
+        end = Math.max(cursor + 1.2, cursor + span - 0.2)
+        end = Math.min(cursor + dur, Math.max(start + 0.2, end))
+      }
+      const translation = shot ? task.translations?.[lang]?.[String(shot.shot_index)] : undefined
+      cues.push({
+        start,
+        end,
+        text,
+        ...(translation ? { translation } : {}),
+        ...(shot?.subtitle_words && shot.subtitle_words.length > 0 ? { words: shot.subtitle_words } : {}),
+        ...(shot ? { shotIndex: shot.shot_index } : {}),
+      })
+    }
+    cursor += dur
+  }
+  return cues
 }
 
 /**
@@ -1860,15 +2438,29 @@ async function mergeDrama(task: DramaTask, opts: {
     }
   }
 
-  // ── 配音 ──
-  // 有配音就先铺轨混进去；混不进去**不卡成片**，但必须把原因带回去给人看，
-  // 静默交付一条没有声音的成片才是最坏的结果。
+  // ── 配音 / 混音总线（C1 + E1）──
+  // 有配音 / BGM / 原生音轨就先铺轨混进去（混在修复后的 currentFile 上，别把修复结果丢了）；
+  // 混不进去**不卡成片**，但必须把原因带回去给人看，静默交付无声音的成片才是最坏的结果。
   let voiced = 0
   let voiceWarning: string | undefined
-  if (items.some(i => Boolean(i.shot?.audio_file))) {
-    const v = await muxVoiceIntoCut(task, outFile, items)
-    if (v.ok && v.file) { currentFile = v.file; voiced = v.placed }
-    else voiceWarning = `配音混入失败：${v.error || '未知原因'}（画面已正常合成）`
+  const bgmAbsForMix = task.bgm_file ? dramaSubPath(task.drama_id, task.bgm_file) : null
+  const hasBgm = Boolean(bgmAbsForMix && existsSync(bgmAbsForMix) && statSync(bgmAbsForMix).size > 0)
+  let needMix = items.some(i => Boolean(i.shot?.audio_file)) || hasBgm
+  if (!needMix && task.keep_native_audio === true) {
+    for (const it of items) {
+      const p = await probeMedia(it.file)
+      if (p.ok && p.hasAudio) { needMix = true; break }
+    }
+  }
+  if (needMix) {
+    const v = await muxVoiceIntoCut(task, currentFile, items)
+    if (v.ok && v.file) {
+      currentFile = v.file
+      voiced = v.placed
+      if (v.warnings && v.warnings.length > 0) voiceWarning = `混音提示：${v.warnings.join('；')}`
+    } else if (v.error && !/没有可用的音源/.test(v.error)) {
+      voiceWarning = `配音混入失败：${v.error || '未知原因'}（画面已正常合成）`
+    }
   }
 
   if (opts.subtitles) {
@@ -1876,38 +2468,26 @@ async function mergeDrama(task: DramaTask, opts: {
       updateTask(task, { status: 'paused_video', message: '缺中文字体，未烧字幕' })
       return { ok: false, error: `缺少中文字体，无法烧录字幕。${ff.hint}`, report }
     }
-    const cues: Array<{ start: number; end: number; text: string }> = []
-    let cursor = 0
-    for (const it of items) {
-      const dur = await probeDurationSeconds(it.file)
-      const text = String(it.shot?.dialogue ?? '').trim()
-      if (text) {
-        // cue 的长度按**实际配音时长**算，不是视频时长：一句 1.8 秒的台词配在
-        // 5 秒的镜头里，字幕挂 5 秒会一直压着后面的反应镜头。
-        // 再用本镜视频时长封顶，免得越过下一镜的起点压到别人的画面上。
-        const audioRel = it.shot?.audio_file
-        const audioAbs = audioRel ? dramaSubPath(task.drama_id, audioRel) : null
-        const audioDur = audioAbs && existsSync(audioAbs) ? await probeDurationSeconds(audioAbs) : 0
-        const span = audioDur > 0 ? Math.min(audioDur, dur) : dur
-        cues.push({ start: cursor + 0.2, end: Math.max(cursor + 1.2, cursor + span - 0.2), text })
-      }
-      cursor += dur
-    }
+    const style = normalizeSubtitleStyle(task.subtitle_style)
+    const cues = await buildSubtitleCues(task, items, style)
     if (cues.length > 0) {
-      // Keep an SRT next to the output for download/inspection; the burn itself
-      // goes through ASS so font size and margins are true pixels.
-      //
-      // T3 字幕交付包：SRT / ASS / VTT 三份一起落盘，只在**真有字幕**时生成
-      // （没有 cue 就一个空文件都不留）。
-      const srtText = buildSrt(cues)
-      const srtPath = join(dir, 'final.srt')
-      writeFileSync(srtPath, srtText, 'utf8')
-      // VTT 由刚写好的这份 SRT 转换：三份同源，不会出现「SRT 改了 VTT 忘了改」。
+      // T3 字幕交付包：SRT / VTT / ASS 三份一起落盘（只在真有字幕时生成）
+      const srtCues = cues.map(c => ({
+        start: c.start,
+        end: c.end,
+        text: style === 'bilingual' && c.translation ? `${c.text}\n${c.translation}` : c.text,
+      }))
+      const srtText = buildSrt(srtCues)
+      writeFileSync(join(dir, 'final.srt'), srtText, 'utf8')
       writeFileSync(join(dir, 'final.vtt'), srtToVtt(srtText), 'utf8')
+      const subProbeInput = await probeMedia(currentFile)
+      const width = subProbeInput.width || 1280
+      const height = subProbeInput.height || 720
+      const fontName = fontFamilyFromFile(ff.font)
+      // 样式模板（C5）：default 与官方 buildAss 逐字一致；其余样式由 buildStyledAss 生成
+      const assText = buildStyledAss(cues, { width, height, fontName, style })
       const subOut = join(dir, 'final-subbed.mp4')
-      // final.ass 直接由 burnSubtitles 写出 —— 那正是 libass 烧进画面的同一份
-      // 样式，另起一套参数重造迟早与画面上的字幕对不上。
-      const burned = await burnSubtitles(currentFile, cues, subOut, { assOut: join(dir, 'final.ass') })
+      const burned = await burnStyledAss(currentFile, assText, subOut, join(dir, 'final.ass'))
       if (!burned.ok) {
         updateTask(task, { status: 'paused_video', message: '字幕烧录失败' })
         return { ok: false, error: `字幕烧录失败：${burned.error}`, report }
@@ -3157,6 +3737,291 @@ async function runDelivery(task: DramaTask, host: DramaHost, body: any): Promise
   }
 }
 
+// ─── 1.4.0 路由辅助（BGM 导入 / 配音先行 / 翻译 / 批注）────────────────────
+
+function sanitizeFileStem(raw: unknown): string {
+  const base = String(raw ?? '').trim().replace(/\\/g, '/').split('/').pop() ?? ''
+  const noExt = base.replace(/\.[A-Za-z0-9]{1,6}$/, '')
+  return noExt.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_').replace(/\s+/g, ' ').trim().slice(0, 60)
+}
+
+function audioExtFromMime(mime: string): string {
+  const m = mime.toLowerCase()
+  if (m.includes('wav') || m.includes('wave')) return '.wav'
+  if (m.includes('mpeg') || m.includes('mp3')) return '.mp3'
+  if (m.includes('mp4') || m.includes('m4a') || m.includes('aac')) return '.m4a'
+  if (m.includes('ogg')) return '.ogg'
+  if (m.includes('webm')) return '.webm'
+  if (m.includes('flac')) return '.flac'
+  return '.mp3'
+}
+
+const AUDIO_FILE_EXTS = new Set(['.mp3', '.wav', '.m4a', '.aac', '.flac', '.ogg', '.opus', '.webm'])
+
+/**
+ * 把上传（dataUrl）或曲库/短剧内已有文件（rel）导入 drama 目录，并写 task.bgm_file。
+ */
+function importDramaBgm(
+  task: DramaTask,
+  input: { dataUrl?: unknown; filename?: unknown; rel?: unknown },
+): { ok: boolean; bgm_file?: string; bytes?: number; error?: string } {
+  const dir = dramaDir(task.drama_id)
+  const relInput = typeof input.rel === 'string' ? input.rel.trim() : ''
+  if (relInput !== '') {
+    // 1) 曲库 rel（bgm/xxx）或 dramas/... rel
+    const libAbs = resolveMusicRel(relInput)
+    if (libAbs) {
+      try {
+        const base = basename(libAbs)
+        const name = `bgm-${sanitizeFileStem(base) || 'track'}${extname(base).toLowerCase() || '.mp3'}`
+        writeFileSync(join(dir, name), readFileSync(libAbs))
+        return { ok: true, bgm_file: name, bytes: statSync(join(dir, name)).size }
+      } catch (e) {
+        return { ok: false, error: `导入 BGM 失败：${e instanceof Error ? e.message : String(e)}` }
+      }
+    }
+    // 2) 短剧自己的目录内文件
+    const inDrama = dramaSubPath(task.drama_id, relInput)
+    if (inDrama && existsSync(inDrama) && statSync(inDrama).isFile()) {
+      const rel = relInput.replace(/\\/g, '/')
+      return { ok: true, bgm_file: rel, bytes: statSync(inDrama).size }
+    }
+    return { ok: false, error: `找不到 BGM 文件「${relInput}」：需要曲库 rel（如 bgm/xxx.mp3）或短剧目录内路径` }
+  }
+  const parsed = parseAudioDataUrl(input.dataUrl)
+  if (!parsed.ok) return { ok: false, error: parsed.error }
+  if (parsed.buffer.length > 100 * 1024 * 1024) return { ok: false, error: 'BGM 过大（上限 100 MB）' }
+  const rawName = typeof input.filename === 'string' ? input.filename.trim() : ''
+  let ext = audioExtFromMime(parsed.mime)
+  let stem = ''
+  if (rawName !== '') {
+    const safeBase = basename(rawName.replace(/\\/g, '/'))
+    const e = extname(safeBase).toLowerCase()
+    if (AUDIO_FILE_EXTS.has(e)) ext = e
+    stem = sanitizeFileStem(safeBase)
+  }
+  if (stem === '') stem = `bgm-${Date.now().toString(36)}`
+  const name = `bgm-${stem}${ext}`
+  try {
+    writeFileSync(join(dir, name), parsed.buffer)
+    return { ok: true, bgm_file: name, bytes: parsed.buffer.length }
+  } catch (e) {
+    return { ok: false, error: `保存 BGM 失败：${e instanceof Error ? e.message : String(e)}` }
+  }
+}
+
+interface VoiceFirstShot {
+  index: number
+  shot_id: string | null
+  text: string
+  durationMs: number
+  videoSec: number
+  overSec: number
+  suggestedSec: number
+  cached: boolean
+}
+
+async function runVoiceFirst(
+  task: DramaTask,
+  host: DramaHost,
+): Promise<{ ok: true; shots: VoiceFirstShot[]; totalMs: number } | { ok: false; error: string; status: number; shot_index?: number }> {
+  const shots = (task.shots || task.storyboard?.shots || []).filter(s => String(s.dialogue || '').trim() !== '')
+  if (shots.length === 0) return { ok: false, status: 400, error: '没有任何镜头带台词，无法配音先行' }
+  const cacheDir = join(dramaDir(task.drama_id), 'voice-first')
+  try { mkdirSync(cacheDir, { recursive: true }) } catch { /* ignore */ }
+  const out: VoiceFirstShot[] = []
+  let totalMs = 0
+  for (const shot of shots) {
+    const text = String(shot.dialogue || '').trim()
+    const cfg = resolveShotVoice(task, shot)
+    const hash = createHash('sha256')
+      .update(JSON.stringify({
+        text,
+        provider: cfg.provider,
+        voiceId: cfg.voiceId ?? '',
+        speed: cfg.speed ?? null,
+        pitch: cfg.pitch ?? null,
+        emotion: cfg.emotion ?? null,
+        stylePrompt: cfg.stylePrompt ?? '',
+        language: cfg.language ?? '',
+      }))
+      .digest('hex')
+      .slice(0, 16)
+    const key = `${shot.shot_index}-${hash}`
+    const sidecar = join(cacheDir, `${key}.json`)
+    let durationMs = 0
+    let cached = false
+    try {
+      if (existsSync(sidecar)) {
+        const meta = JSON.parse(readFileSync(sidecar, 'utf8')) as { file?: string; durationMs?: number }
+        const audioPath = meta.file ? join(cacheDir, basename(meta.file)) : ''
+        if (audioPath && existsSync(audioPath) && statSync(audioPath).size > 0 && Number(meta.durationMs) > 0) {
+          durationMs = Math.round(Number(meta.durationMs))
+          cached = true
+        }
+      }
+    } catch { /* 缓存损坏 → 重新合成 */ }
+    if (!cached) {
+      const r = await synthesizeTts(host, ttsOptsFor(cfg, text))
+      if (!r.ok || !r.audio) {
+        return { ok: false, status: 502, error: `镜头 ${shot.shot_index} 配音失败：${r.error || '未知错误'}`, shot_index: shot.shot_index }
+      }
+      const ext = (r.mime || '').includes('wav') ? '.wav' : '.mp3'
+      const file = join(cacheDir, `${key}${ext}`)
+      writeFileSync(file, r.audio)
+      const probe = await probeMedia(file)
+      const durSec = probe.ok && probe.duration > 0 ? probe.duration : 0
+      durationMs = Math.max(0, Math.round(durSec * 1000))
+      try {
+        writeFileSync(sidecar, JSON.stringify({
+          file: basename(file),
+          mime: r.mime || 'audio/mpeg',
+          durationMs,
+          words: r.words ?? [],
+          provider: cfg.provider,
+          voiceId: r.voiceId ?? cfg.voiceId ?? '',
+          createdAt: Date.now(),
+        }, null, 2), 'utf8')
+      } catch { /* 缓存元数据写失败不影响本次结果 */ }
+    }
+    const durationSec = durationMs / 1000
+    const videoSecRaw = Number(shot.duration_sec ?? task.shot_duration ?? 5)
+    const videoSec = Number.isFinite(videoSecRaw) && videoSecRaw > 0 ? videoSecRaw : 5
+    const tailRaw = Number(shot.reaction_tail ?? task.reaction_tail ?? 0)
+    const tail = Number.isFinite(tailRaw) && tailRaw > 0 ? Math.min(10, tailRaw) : 0
+    const overSec = Math.max(0, Math.round((durationSec - videoSec) * 1000) / 1000)
+    const suggestedSec = Math.max(videoSec, Math.ceil((durationSec + tail) * 10) / 10)
+    totalMs += durationMs
+    out.push({
+      index: shot.shot_index,
+      shot_id: shot.shot_id ?? null,
+      text,
+      durationMs,
+      videoSec,
+      overSec,
+      suggestedSec,
+      cached,
+    })
+  }
+  return { ok: true, shots: out, totalMs }
+}
+
+function parseTranslationJson(raw: string, shots: DramaShot[]): Map<number, string> {
+  const result = new Map<number, string>()
+  const text = String(raw ?? '').trim()
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(text)
+  const body = fenced ? fenced[1]! : text
+  const firstBrace = body.indexOf('{')
+  const firstBracket = body.indexOf('[')
+  let slice = body
+  if (firstBrace >= 0 && (firstBracket < 0 || firstBrace < firstBracket)) slice = body.slice(firstBrace)
+  else if (firstBracket >= 0) slice = body.slice(firstBracket)
+  let parsed: any = null
+  try {
+    parsed = JSON.parse(slice)
+  } catch {
+    for (let end = slice.length; end > 1; end--) {
+      if (slice[end - 1] !== '}' && slice[end - 1] !== ']') continue
+      try { parsed = JSON.parse(slice.slice(0, end)); break } catch { /* 继续缩短 */ }
+    }
+  }
+  if (!parsed) return result
+  const byShotId = new Map(shots.filter(s => s.shot_id).map(s => [String(s.shot_id), s.shot_index]))
+  const addPair = (key: unknown, val: unknown) => {
+    if (typeof val !== 'string') return
+    const idx = Number(key)
+    if (Number.isFinite(idx)) { result.set(idx, val); return }
+    const byId = byShotId.get(String(key))
+    if (byId !== undefined) result.set(byId, val)
+  }
+  const collectArray = (arr: any[]): boolean => {
+    for (const item of arr) {
+      if (!item || typeof item !== 'object') continue
+      const rec = item as Record<string, unknown>
+      const val = rec.translated ?? rec.translation ?? rec.text ?? rec.zh
+      const key = rec.index ?? rec.shot_index ?? rec.shot_id ?? rec.id
+      if (typeof val === 'string' && key !== undefined) addPair(key, val)
+    }
+    return result.size > 0
+  }
+  if (Array.isArray(parsed)) {
+    if (parsed.length > 0 && parsed.every((x: any) => typeof x === 'string')) {
+      shots.forEach((s, i) => { if (typeof parsed[i] === 'string') result.set(s.shot_index, parsed[i]) })
+    } else collectArray(parsed)
+  } else if (typeof parsed === 'object') {
+    const obj = parsed as Record<string, any>
+    if (Array.isArray(obj.translations)) collectArray(obj.translations)
+    else if (obj.translations && typeof obj.translations === 'object') {
+      for (const [k, v] of Object.entries(obj.translations as Record<string, unknown>)) {
+        if (typeof v === 'string') addPair(k, v)
+      }
+    }
+    if (Array.isArray(obj.lines)) collectArray(obj.lines)
+    if (result.size === 0) {
+      for (const [k, v] of Object.entries(obj)) {
+        if (typeof v === 'string') addPair(k, v)
+      }
+    }
+  }
+  return result
+}
+
+function pickCommentVersion(
+  task: DramaTask,
+  shotIndex: number,
+  versionId?: unknown,
+): { ok: true; vr: VideoResult; version: VideoVersion } | { ok: false; status: number; error: string } {
+  const vr = (task.video_results || []).find(r => r.shot_index === shotIndex)
+  if (!vr) return { ok: false, status: 404, error: `镜头 ${shotIndex} 不存在` }
+  let version: VideoVersion | undefined
+  if (versionId !== undefined && versionId !== null && String(versionId).trim() !== '') {
+    version = vr.versions.find(v => v.id === String(versionId))
+    if (!version) return { ok: false, status: 404, error: `镜头 ${shotIndex} 的版本 ${String(versionId)} 不存在` }
+  } else {
+    version = (vr.approved_version_id ? vr.versions.find(v => v.id === vr.approved_version_id) : undefined)
+      ?? [...vr.versions].reverse().find(v => v.status === 'completed')
+      ?? vr.versions[vr.versions.length - 1]
+  }
+  if (!version) return { ok: false, status: 400, error: `镜头 ${shotIndex} 还没有视频版本，无法添加批注` }
+  return { ok: true, vr, version }
+}
+
+function normalizeCommentTimecode(v: unknown): string | number | undefined {
+  if (v === undefined || v === null) return undefined
+  if (typeof v === 'number') return Number.isFinite(v) ? v : undefined
+  const s = String(v).trim()
+  if (s === '') return undefined
+  return s.slice(0, 40)
+}
+
+function csvCell(value: unknown): string {
+  const s = String(value ?? '')
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+}
+
+function normalizeVoiceProfile(raw: unknown): DramaVoiceProfile | null {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as Record<string, unknown>
+  const out: DramaVoiceProfile = {}
+  const provider = String(r.provider ?? '').trim().toLowerCase()
+  if (provider !== '') {
+    const p = normalizeTtsProvider(provider)
+    if (!p) return null
+    out.provider = p
+  }
+  const vid = r.voice_id ?? r.voiceId ?? r.voice
+  if (typeof vid === 'string' && vid.trim() !== '') out.voice_id = vid.trim().slice(0, 120)
+  const speed = Number(r.speed)
+  if (r.speed !== undefined && Number.isFinite(speed)) out.speed = Math.min(2, Math.max(0.5, speed))
+  const pitch = Number(r.pitch)
+  if (r.pitch !== undefined && Number.isFinite(pitch)) out.pitch = Math.min(12, Math.max(-12, pitch))
+  if (typeof r.emotion === 'string' && r.emotion.trim() !== '') out.emotion = r.emotion.trim().slice(0, 40)
+  const sp = r.style_prompt ?? r.stylePrompt
+  if (typeof sp === 'string' && sp.trim() !== '') out.style_prompt = sp.trim().slice(0, 1000)
+  if (typeof r.language === 'string' && r.language.trim() !== '') out.language = r.language.trim().slice(0, 20)
+  return Object.keys(out).length > 0 ? out : null
+}
+
 export async function handleDramaRoute(method: string, urlPath: string, body: any, host: DramaHost): Promise<{ status: number; data: any } | null> {
   const dp = urlPath.replace(/^\/agnes-studio\/api\/?/, '').replace(/^drama\/?/, '')
   const resolveApiKey = (v: string) => host.resolveKey(v)
@@ -3884,6 +4749,256 @@ export async function handleDramaRoute(method: string, urlPath: string, body: an
     }
   }
 
+  // ── C5 字幕样式模板 ─────────────────────────────────────────────────────
+  if (method === 'POST' && parts[1] === 'subtitle-style') {
+    const style = String(body?.style ?? '').trim().toLowerCase()
+    if (!(SUBTITLE_STYLES as readonly string[]).includes(style)) {
+      return { status: 400, data: { error: `未知字幕样式「${style}」；可选：${SUBTITLE_STYLES.join(' / ')}` } }
+    }
+    updateTask(task, { subtitle_style: style as SubtitleStyle, message: `字幕样式已切换为 ${style}` })
+    return { status: 200, data: { ok: true, subtitle_style: style } }
+  }
+
+  // ── C1 BGM 上传（dataUrl / 曲库 rel）────────────────────────────────────
+  if (method === 'POST' && parts[1] === 'bgm') {
+    const imp = importDramaBgm(task, { dataUrl: body?.dataUrl, filename: body?.filename, rel: body?.rel })
+    if (!imp.ok || !imp.bgm_file) return { status: 400, data: { error: imp.error || 'BGM 导入失败' } }
+    updateTask(task, { bgm_file: imp.bgm_file, message: `BGM 已更新：${imp.bgm_file}` })
+    const encoded = imp.bgm_file.split('/').map(encodeURIComponent).join('/')
+    return {
+      status: 200,
+      data: {
+        ok: true,
+        bgm_file: imp.bgm_file,
+        bytes: imp.bytes,
+        url: `/agnes-studio/api/media/${task.drama_id}/${encoded}`,
+      },
+    }
+  }
+
+  // ── C4 配音先行（只估算时长给建议，不改镜头时长；带缓存避免重复扣费）──
+  if (method === 'POST' && parts[1] === 'voice-first') {
+    const r = await runVoiceFirst(task, host)
+    if (!r.ok) {
+      return {
+        status: r.status,
+        data: { ok: false, error: r.error, ...(r.shot_index !== undefined ? { shot_index: r.shot_index } : {}) },
+      }
+    }
+    return { status: 200, data: { ok: true, shots: r.shots, totalMs: r.totalMs } }
+  }
+
+  // ── C8 多语言翻译（台词 → task.translations[lang]）────────────────────
+  if (method === 'POST' && parts[1] === 'translate') {
+    const lang = String(body?.lang ?? '').trim()
+    if (lang === '') return { status: 400, data: { error: '缺少目标语言 lang' } }
+    if (lang.length > 20) return { status: 400, data: { error: 'lang 过长（应为语言代码或名称，如 en / ja / 英语）' } }
+    const shots = (task.shots || task.storyboard?.shots || []).filter(s => String(s.dialogue ?? '').trim() !== '')
+    if (shots.length === 0) return { status: 400, data: { error: '没有任何镜头带台词，无法翻译' } }
+    const model = task.text_model || 'deepseek-chat'
+    const vendor = getVendor(model)
+    try { await host.resolveKey(vendor) } catch (e) {
+      return { status: 400, data: { error: `翻译需要文本模型 Key：${e instanceof Error ? e.message : String(e)}` } }
+    }
+    const systemPrompt =
+      `你是短剧本地化翻译。把每个镜头的台词翻译成目标语言（${lang}）。\n` +
+      '要求：保留角色口吻与情绪；译文简洁，长度尽量不超过原文的 1.6 倍（便于字幕显示）；不要添加解释。\n' +
+      '只输出 JSON：{"translations":[{"index":1,"translated":"..."}]}。index 用给定镜号。'
+    const userPrompt = JSON.stringify({
+      lang,
+      lines: shots.map(s => ({
+        index: s.shot_index,
+        speaker: s.dialogue_speaker ?? (s.characters && s.characters[0]) ?? '',
+        text: String(s.dialogue ?? '').trim(),
+        ...(s.sfx ? {} : {}),
+      })),
+    })
+    let content = ''
+    try {
+      const res = await host.call(vendor, '/chat/completions', {
+        method: 'POST',
+        timeoutMs: 180_000,
+        body: {
+          model,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+          ],
+          temperature: 0.2,
+          max_tokens: 4096,
+        },
+      })
+      content = String(res?.choices?.[0]?.message?.content ?? '')
+      if (content.trim() === '') throw new Error('文本模型返回空内容')
+    } catch (e) {
+      return { status: 502, data: { error: `翻译失败：${e instanceof Error ? e.message : String(e)}` } }
+    }
+    const map = parseTranslationJson(content, shots)
+    if (map.size === 0) {
+      return {
+        status: 502,
+        data: { error: `翻译模型没有返回可解析的 JSON 译文；原始响应：${content.slice(0, 200)}` },
+      }
+    }
+    const lines = shots.map(s => ({
+      index: s.shot_index,
+      zh: String(s.dialogue ?? '').trim(),
+      translated: map.get(s.shot_index) ?? '',
+    }))
+    const missing = lines.filter(l => l.translated === '').map(l => l.index)
+    const stored: Record<string, string> = { ...(task.translations?.[lang] ?? {}) }
+    for (const l of lines) if (l.translated !== '') stored[String(l.index)] = l.translated
+    const translations = { ...(task.translations ?? {}), [lang]: stored }
+    updateTask(task, {
+      translations,
+      translate_lang: lang,
+      message: `已翻译 ${lines.length - missing.length}/${lines.length} 镜台词（${lang}）`,
+    })
+    return {
+      status: 200,
+      data: {
+        ok: true,
+        lang,
+        lines,
+        ...(missing.length > 0 ? { warnings: [`镜头 ${missing.join('、')} 未返回译文，已保留空值`] } : {}),
+      },
+    }
+  }
+
+  // ── D6 审阅批注（按版本保存）──────────────────────────────────────────
+  if (method === 'POST' && parts[1] === 'comment') {
+    const action = String(body?.action ?? 'add').trim().toLowerCase()
+    if (!['add', 'resolve', 'delete', 'update'].includes(action)) {
+      return { status: 400, data: { error: `未知批注动作「${action}」；可选 add / resolve / update / delete` } }
+    }
+    const shotIndex = Number(body?.shot_index)
+    if (!Number.isFinite(shotIndex)) return { status: 400, data: { error: '缺少有效的 shot_index' } }
+    const picked = pickCommentVersion(task, shotIndex, body?.version_id)
+    if (!picked.ok) return { status: picked.status, data: { error: picked.error } }
+    const rawComment = body?.comment
+    const cObj: Record<string, any> = rawComment && typeof rawComment === 'object'
+      ? rawComment as Record<string, any>
+      : (typeof rawComment === 'string' ? { text: rawComment } : {})
+    const commentId = String(body?.comment_id ?? cObj.id ?? body?.id ?? '').trim()
+    // 非 add 动作：当前版本找不到该批注时，在同一个镜头的其它版本里找
+    // （旧版本各自保留评论；客户端只传 comment_id 也能定位）
+    let version = picked.version
+    if (action !== 'add' && commentId !== '' && !(version.comments ?? []).some(c => c.id === commentId)) {
+      const other = picked.vr.versions.find(v => v !== version && (v.comments ?? []).some(c => c.id === commentId))
+      if (other) version = other
+    }
+    if (!Array.isArray(version.comments)) version.comments = []
+    let resultComment: DramaComment | undefined
+
+    if (action === 'add') {
+      const text = String(cObj.text ?? body?.text ?? '').trim()
+      if (text === '') return { status: 400, data: { error: '批注内容 text 不能为空' } }
+      if (text.length > 4000) return { status: 400, data: { error: '批注内容过长（上限 4000 字）' } }
+      const comment: DramaComment = {
+        id: String(cObj.id ?? `c-${randomUUID().slice(0, 8)}`),
+        text,
+        resolved: cObj.resolved === true,
+        createdAt: Date.now(),
+        ...(normalizeCommentTimecode(cObj.timecodeStart ?? body?.timecode_start ?? body?.timecodeStart) !== undefined
+          ? { timecodeStart: normalizeCommentTimecode(cObj.timecodeStart ?? body?.timecode_start ?? body?.timecodeStart) } : {}),
+        ...(normalizeCommentTimecode(cObj.timecodeEnd ?? body?.timecode_end ?? body?.timecodeEnd) !== undefined
+          ? { timecodeEnd: normalizeCommentTimecode(cObj.timecodeEnd ?? body?.timecode_end ?? body?.timecodeEnd) } : {}),
+        ...(typeof (cObj.category ?? body?.category) === 'string' && String(cObj.category ?? body?.category).trim() !== ''
+          ? { category: String(cObj.category ?? body?.category).trim().slice(0, 40) } : {}),
+        ...(typeof (cObj.severity ?? body?.severity) === 'string' && String(cObj.severity ?? body?.severity).trim() !== ''
+          ? { severity: String(cObj.severity ?? body?.severity).trim().slice(0, 20) } : {}),
+        ...(typeof (cObj.author ?? body?.author) === 'string' && String(cObj.author ?? body?.author).trim() !== ''
+          ? { author: String(cObj.author ?? body?.author).trim().slice(0, 60) } : {}),
+      }
+      if (version.comments.some(c => c.id === comment.id)) {
+        return { status: 409, data: { error: `批注 id ${comment.id} 已存在` } }
+      }
+      version.comments.push(comment)
+      resultComment = comment
+    } else {
+      if (commentId === '') return { status: 400, data: { error: `${action} 需要指定批注 id（comment.id 或 comment_id）` } }
+      const idx = version.comments.findIndex(c => c.id === commentId)
+      if (idx < 0) return { status: 404, data: { error: `批注 ${commentId} 不存在（版本 ${version.id}）` } }
+      const existing = version.comments[idx]!
+      if (action === 'delete') {
+        version.comments.splice(idx, 1)
+      } else if (action === 'resolve') {
+        const nextResolved = body?.resolved !== undefined
+          ? body.resolved === true
+          : (cObj.resolved !== undefined ? cObj.resolved === true : true)
+        existing.resolved = nextResolved
+        existing.updatedAt = Date.now()
+        resultComment = existing
+      } else {
+        if (cObj.text !== undefined || body?.text !== undefined) {
+          const text = String(cObj.text ?? body?.text ?? '').trim()
+          if (text === '') return { status: 400, data: { error: '批注内容 text 不能为空' } }
+          if (text.length > 4000) return { status: 400, data: { error: '批注内容过长（上限 4000 字）' } }
+          existing.text = text
+        }
+        const tcStart = normalizeCommentTimecode(cObj.timecodeStart ?? body?.timecode_start ?? body?.timecodeStart)
+        if (tcStart !== undefined) existing.timecodeStart = tcStart
+        else if (cObj.timecodeStart === null || body?.timecode_start === null) existing.timecodeStart = undefined
+        const tcEnd = normalizeCommentTimecode(cObj.timecodeEnd ?? body?.timecode_end ?? body?.timecodeEnd)
+        if (tcEnd !== undefined) existing.timecodeEnd = tcEnd
+        else if (cObj.timecodeEnd === null || body?.timecode_end === null) existing.timecodeEnd = undefined
+        if (typeof (cObj.category ?? body?.category) === 'string') existing.category = String(cObj.category ?? body?.category).trim().slice(0, 40) || undefined
+        if (typeof (cObj.severity ?? body?.severity) === 'string') existing.severity = String(cObj.severity ?? body?.severity).trim().slice(0, 20) || undefined
+        if (typeof (cObj.author ?? body?.author) === 'string') existing.author = String(cObj.author ?? body?.author).trim().slice(0, 60) || undefined
+        if (body?.resolved !== undefined || cObj.resolved !== undefined) existing.resolved = (body?.resolved ?? cObj.resolved) === true
+        existing.updatedAt = Date.now()
+        resultComment = existing
+      }
+    }
+    updateTask(task, {
+      video_results: task.video_results,
+      message: `镜头 ${shotIndex} 版本 ${version.id}：${action === 'delete' ? '删除批注' : action === 'resolve' ? '更新批注状态' : action === 'update' ? '更新批注' : '添加批注'}`,
+    })
+    return {
+      status: 200,
+      data: {
+        ok: true,
+        shot_index: shotIndex,
+        version_id: version.id,
+        ...(resultComment ? { comment: resultComment } : { deleted: commentId }),
+        comments: version.comments,
+      },
+    }
+  }
+
+  // ── D6 批注导出 CSV（UTF-8 BOM）───────────────────────────────────────
+  if (method === 'POST' && parts[1] === 'comments' && parts[2] === 'export') {
+    const header = ['镜号', '版本', '状态', '时间码', '分类', '意见', '是否解决']
+    const rows: string[] = [header.map(csvCell).join(',')]
+    let count = 0
+    const sorted = [...(task.video_results || [])].sort((a, b) => a.shot_index - b.shot_index)
+    for (const vr of sorted) {
+      for (const v of vr.versions || []) {
+        for (const c of v.comments || []) {
+          const tcStart = c.timecodeStart !== undefined ? c.timecodeStart : undefined
+          const tcEnd = c.timecodeEnd !== undefined ? c.timecodeEnd : undefined
+          const timecode = tcStart !== undefined && tcEnd !== undefined
+            ? `${tcStart}-${tcEnd}`
+            : tcStart !== undefined
+              ? String(tcStart)
+              : tcEnd !== undefined ? String(tcEnd) : ''
+          rows.push([
+            vr.shot_index,
+            v.id,
+            v.status,
+            timecode,
+            c.category ?? '',
+            c.text,
+            c.resolved ? '是' : '否',
+          ].map(csvCell).join(','))
+          count++
+        }
+      }
+    }
+    const csv = '\uFEFF' + rows.join('\r\n') + '\r\n'
+    return { status: 200, data: { ok: true, csv, count } }
+  }
+
   // ── P1-5 声纹配音 ──────────────────────────────────────────────────────
   if (method === 'POST' && parts[1] === 'voice') {
     const action = String(body?.action || '')
@@ -3898,25 +5013,110 @@ export async function handleDramaRoute(method: string, urlPath: string, body: an
             .map(([k, v]) => [k, String(v)]),
         )
       }
-      if (body?.bgm_file !== undefined) patch.bgm_file = String(body.bgm_file || '') || undefined
+      if (body?.voice_profiles !== undefined) {
+        if (body.voice_profiles === null) patch.voice_profiles = undefined
+        else if (typeof body.voice_profiles === 'object') {
+          const next: Record<string, DramaVoiceProfile> = {}
+          for (const [name, raw] of Object.entries(body.voice_profiles as Record<string, unknown>)) {
+            if (raw === null || raw === undefined) continue
+            const p = normalizeVoiceProfile(raw)
+            if (!p) return { status: 400, data: { error: `角色「${name}」的声线档案不合法（检查 provider / voice_id / 参数范围）` } }
+            next[name] = p
+          }
+          patch.voice_profiles = next
+        } else {
+          return { status: 400, data: { error: 'voice_profiles 需为对象（角色 → 声线档案）' } }
+        }
+      }
+      if (body?.bgm_file !== undefined) {
+        const val = String(body.bgm_file || '').trim()
+        if (val === '') patch.bgm_file = undefined
+        else if (resolveMusicRel(val)) {
+          // 从曲库/短剧目录里挑的歌：复制进本剧目录，成片不依赖外部文件
+          const imp = importDramaBgm(task, { rel: val })
+          if (!imp.ok) return { status: 400, data: { error: imp.error } }
+          patch.bgm_file = imp.bgm_file
+        } else {
+          patch.bgm_file = val
+        }
+      }
       if (body?.bgm_volume !== undefined) {
         const v = Number(body.bgm_volume)
         patch.bgm_volume = isFinite(v) && v >= 0 ? Math.min(1, v) : 0.4
+      }
+      if (body?.bgm_loop !== undefined) patch.bgm_loop = body.bgm_loop !== false
+      if (body?.bgm_fade_in !== undefined) {
+        const v = Number(body.bgm_fade_in)
+        patch.bgm_fade_in = Number.isFinite(v) && v >= 0 ? Math.min(60, v) : 0.5
+      }
+      if (body?.bgm_fade_out !== undefined) {
+        const v = Number(body.bgm_fade_out)
+        patch.bgm_fade_out = Number.isFinite(v) && v >= 0 ? Math.min(60, v) : 1.5
+      }
+      if (body?.bgm_ducking !== undefined) {
+        const v = Number(body.bgm_ducking)
+        patch.bgm_ducking = Number.isFinite(v) && v >= 0 ? Math.min(1, v) : 0.4
+      }
+      if (body?.loudness_target !== undefined) {
+        if (body.loudness_target === null || body.loudness_target === false) patch.loudness_target = 0
+        else {
+          const v = Number(body.loudness_target)
+          patch.loudness_target = Number.isFinite(v) ? Math.min(0, Math.max(-60, v)) : -14
+        }
+      }
+      if (body?.keep_native_audio !== undefined) patch.keep_native_audio = body.keep_native_audio === true
+      if (body?.native_audio_mode !== undefined) {
+        const m = String(body.native_audio_mode || '').trim().toLowerCase()
+        patch.native_audio_mode = m === 'mix' ? 'mix' : 'replace'
+      }
+      if (body?.language !== undefined) {
+        const lang = String(body.language || '').trim()
+        patch.language = lang === '' ? undefined : lang.slice(0, 20)
+      }
+      if (body?.style_prompt !== undefined) {
+        const sp = String(body.style_prompt || '').trim()
+        patch.style_prompt = sp === '' ? undefined : sp.slice(0, 1000)
+      }
+      if (body?.speech_rate !== undefined) {
+        const v = Number(body.speech_rate)
+        patch.speech_rate = Number.isFinite(v) && v > 0 ? Math.min(2, Math.max(0.5, v)) : 1
+      }
+      if (body?.pause_ms !== undefined) {
+        const v = Number(body.pause_ms)
+        patch.pause_ms = Number.isFinite(v) && v >= 0 ? Math.min(20000, Math.round(v)) : 250
+      }
+      if (body?.reaction_tail !== undefined) {
+        const v = Number(body.reaction_tail)
+        patch.reaction_tail = Number.isFinite(v) && v >= 0 ? Math.min(10, v) : 0
       }
       if (body?.global_seed !== undefined) {
         const v = Number(body.global_seed)
         patch.global_seed = Number.isFinite(v) ? Math.trunc(v) : undefined
       }
       updateTask(task, patch)
-      return { status: 200, data: { ok: true, voice_map: task.voice_map || {}, bgm_volume: task.bgm_volume ?? 0.4, global_seed: task.global_seed ?? null } }
-    }
-
-    // 配音前先把凭据问清楚：MIMO_API_KEY 没配时**明确报错**，
-    // 不生成空音轨、也不让 20 镜白跑一遍
-    try {
-      await host.resolveCredential('mimo-tts', 'MIMO_API_KEY')
-    } catch (e) {
-      return { status: 400, data: { error: e instanceof Error ? e.message : String(e) } }
+      return {
+        status: 200,
+        data: {
+          ok: true,
+          voice_map: task.voice_map || {},
+          voice_profiles: task.voice_profiles || {},
+          bgm_file: task.bgm_file ?? null,
+          bgm_volume: task.bgm_volume ?? 0.4,
+          bgm_loop: task.bgm_loop !== false,
+          bgm_fade_in: task.bgm_fade_in ?? 0.5,
+          bgm_fade_out: task.bgm_fade_out ?? 1.5,
+          bgm_ducking: task.bgm_ducking ?? 0.4,
+          loudness_target: task.loudness_target ?? -14,
+          keep_native_audio: task.keep_native_audio === true,
+          native_audio_mode: task.native_audio_mode ?? 'replace',
+          language: task.language ?? null,
+          style_prompt: task.style_prompt ?? null,
+          speech_rate: task.speech_rate ?? 1,
+          pause_ms: task.pause_ms ?? 250,
+          reaction_tail: task.reaction_tail ?? 0,
+          global_seed: task.global_seed ?? null,
+        },
+      }
     }
 
     if (action === 'synthesize') {
@@ -3978,6 +5178,7 @@ export async function handleDramaRoute(method: string, urlPath: string, body: an
       const abs = shot.audio_file ? dramaSubPath(task.drama_id, shot.audio_file) : null
       if (abs) { try { rmSync(abs, { force: true }) } catch { /* 已经不在了 */ } }
       shot.audio_file = undefined
+      shot.subtitle_words = undefined
       updateTask(task, { shots: task.shots, storyboard: task.storyboard, message: `镜头 ${shot.shot_index} 的配音已清除` })
       return { status: 200, data: { ok: true } }
     }
@@ -4007,6 +5208,101 @@ export async function handleDramaRoute(method: string, urlPath: string, body: an
     if (body?.dialogue_speaker !== undefined) {
       shot.dialogue_speaker = String(body.dialogue_speaker || '').trim() || undefined
       touched.push('说话人')
+    }
+    if (body?.sfx !== undefined) {
+      if (body.sfx === null) {
+        shot.sfx = undefined
+        touched.push('音效')
+      } else if (!Array.isArray(body.sfx)) {
+        return { status: 400, data: { error: 'sfx 需为数组：[{type, at: "start"|"end"|秒数, gain?}]' } }
+      } else {
+        const list: DramaSfxItem[] = []
+        for (const raw of body.sfx) {
+          if (!raw || typeof raw !== 'object') return { status: 400, data: { error: 'sfx 的元素需为对象' } }
+          const item = raw as Record<string, unknown>
+          const type = String(item.type ?? '').trim()
+          if (!isSfxType(type)) {
+            return { status: 400, data: { error: `未知音效类型「${type}」；可选：${SFX_TYPES.join(' / ')}` } }
+          }
+          const atRaw = item.at === undefined ? 'start' : item.at
+          let at: 'start' | 'end' | number
+          if (atRaw === 'start' || atRaw === 'end') at = atRaw
+          else if (typeof atRaw === 'number' && Number.isFinite(atRaw)) at = atRaw
+          else return { status: 400, data: { error: 'sfx.at 需为 "start" / "end" 或相对镜头起点的秒数' } }
+          let gain: number | undefined
+          if (item.gain !== undefined) {
+            const g = Number(item.gain)
+            if (!Number.isFinite(g) || g < 0 || g > 4) return { status: 400, data: { error: 'sfx.gain 需在 0~4 之间' } }
+            gain = g
+          }
+          list.push({ type, at, ...(gain !== undefined ? { gain } : {}) })
+          if (list.length > 8) return { status: 400, data: { error: '每镜最多 8 个音效' } }
+        }
+        shot.sfx = list.length > 0 ? list : undefined
+        touched.push('音效')
+      }
+    }
+    if (body?.audio_fx !== undefined) {
+      if (body.audio_fx === null || body.audio_fx === '') {
+        shot.audio_fx = undefined
+        touched.push('对白滤镜')
+      } else if (!isAudioFx(body.audio_fx)) {
+        return { status: 400, data: { error: `未知 audio_fx「${String(body.audio_fx)}」；可选：${AUDIO_FX_TYPES.join(' / ')}` } }
+      } else {
+        shot.audio_fx = body.audio_fx
+        touched.push('对白滤镜')
+      }
+    }
+    if (body?.voice_provider !== undefined) {
+      const raw = String(body.voice_provider ?? '').trim().toLowerCase()
+      if (raw === '') shot.voice_provider = undefined
+      else {
+        const p = normalizeTtsProvider(raw)
+        if (!p) return { status: 400, data: { error: `未知配音 provider「${raw}」；可选：mimo / minimax / edge` } }
+        shot.voice_provider = p
+      }
+      touched.push('配音服务')
+    }
+    if (body?.voice_profile !== undefined) {
+      if (body.voice_profile === null) shot.voice_profile = undefined
+      else {
+        const p = normalizeVoiceProfile(body.voice_profile)
+        if (!p) return { status: 400, data: { error: 'voice_profile 不合法（检查 provider / voice_id / 参数范围）' } }
+        shot.voice_profile = p
+      }
+      touched.push('声线覆盖')
+    }
+    if (body?.pause_ms !== undefined) {
+      if (body.pause_ms === null) shot.pause_ms = undefined
+      else {
+        const v = Number(body.pause_ms)
+        if (!Number.isFinite(v) || v < 0) return { status: 400, data: { error: 'pause_ms 需为非负数（毫秒）' } }
+        shot.pause_ms = Math.min(20000, Math.round(v))
+      }
+      touched.push('停顿')
+    }
+    if (body?.reaction_tail !== undefined) {
+      if (body.reaction_tail === null) shot.reaction_tail = undefined
+      else {
+        const v = Number(body.reaction_tail)
+        if (!Number.isFinite(v) || v < 0) return { status: 400, data: { error: 'reaction_tail 需为非负数（秒）' } }
+        shot.reaction_tail = Math.min(10, v)
+      }
+      touched.push('句末留白')
+    }
+    if (body?.speech_rate !== undefined) {
+      if (body.speech_rate === null) shot.speech_rate = undefined
+      else {
+        const v = Number(body.speech_rate)
+        if (!Number.isFinite(v) || v < 0.5 || v > 2) return { status: 400, data: { error: 'speech_rate 需在 0.5~2 之间' } }
+        shot.speech_rate = v
+      }
+      touched.push('语速')
+    }
+    if (body?.language !== undefined) {
+      const v = String(body.language ?? '').trim()
+      shot.language = v === '' ? undefined : v.slice(0, 20)
+      touched.push('语言')
     }
     if (touched.length === 0) return { status: 400, data: { error: '没有可更新的字段' } }
 

@@ -19,6 +19,7 @@ import { clearModelCatalog, loadModelCatalog, type ModelCatalog, type ModelOptio
 import { installTitlebarBadge, UpdateBadgeMount } from './update-badge.tsx'
 import { PLUGIN_VERSION } from './studio.ts'
 import { RELEASE_HISTORY } from './release-history.ts'
+import { MODEL_CAPABILITIES } from '../model-capabilities.ts'
 
 installTitlebarBadge()
 
@@ -359,6 +360,45 @@ function KeyPoolSection() {
       createElement('span', { className: 'agnes-mcfg-name' }, t('{0}（{1} 把）', [pool.vendor, pool.size])),
       createElement('span', { style: HINT }, pool.keys.map(key =>
         `${key.masked}${key.available ? '' : t('（冷却 {0}s）', [key.cooldownSec])}`).join(' · ')),
+    )),
+  )
+}
+
+// ─── 视频模型能力（1.4.0 E1）──────────────────────────────────────────────
+
+/**
+ * 只读能力表：列出 MODEL_CAPABILITIES 里每个视频模型的时长 / 分辨率 /
+ * 比例 / 模式 / 原生音频 / 参考图上限 / 备注。生成页据此做提交前校验。
+ */
+function VideoCapabilitiesSection() {
+  const entries = Object.entries(MODEL_CAPABILITIES)
+  const modeLabel = (mode: string): string => mode === 'text' ? t('文生') : mode === 'keyframe' ? t('首尾帧') : mode === 'reference' ? t('参考图') : mode
+  const secondsLabel = (cap: { minSeconds?: number; maxSeconds: number }): string => `${cap.minSeconds ?? 1}–${cap.maxSeconds} 秒`
+  return createElement('div', { className: 'agnes-section', 'data-ag-video-caps': '' },
+    createElement('div', { className: 'agnes-section-title' }, t('视频模型能力')),
+    createElement('div', { style: { ...HINT, marginBottom: '8px' } },
+      t('只读能力表：生成页会按此校验时长 / 分辨率 / 模式 / 参考图数量；只有声明支持原生音频的模型才显示音频开关（当前宿主 generateVideo 尚未透传 audio 字段，需宿主补齐后生效）。以厂商实际返回为准。')),
+    ...entries.map(([id, cap]) => createElement('div', {
+      key: id,
+      className: 'agnes-mcfg-dsh',
+      style: { flexDirection: 'column', alignItems: 'stretch', gap: '2px' },
+    },
+      createElement('span', { className: 'agnes-mcfg-name' }, id),
+      createElement('span', { style: { ...HINT, color: 'var(--ag-text-2, #c3cbe0)' } },
+        t('时长 {0} · 分辨率 {1} · 比例 {2} · 模式 {3} · 音频 {4}', [
+          secondsLabel(cap),
+          Array.isArray(cap.sizes) && cap.sizes.length > 0 ? cap.sizes.join(' / ') : t('未声明'),
+          Array.isArray(cap.ratios) && cap.ratios.length > 0 ? cap.ratios.join(' / ') : t('未声明'),
+          Array.isArray(cap.modes) && cap.modes.length > 0 ? cap.modes.map(modeLabel).join(' / ') : t('未声明'),
+          cap.nativeAudio === true ? t('支持原生音频') : t('无原生音频'),
+        ]),
+      ),
+      typeof cap.maxRefs === 'number'
+        ? createElement('span', { style: HINT }, t('参考图最多 {0} 张', [cap.maxRefs]))
+        : null,
+      cap.note !== undefined && cap.note !== ''
+        ? createElement('span', { style: { ...HINT, fontSize: '10.5px' } }, cap.note)
+        : null,
     )),
   )
 }
@@ -757,6 +797,9 @@ export function ModelConfigPanel(): unknown {
 
     // ── KEY 池 ──
     createElement(KeyPoolSection),
+
+    // ── 视频模型能力（1.4.0 E1，只读）──
+    createElement(VideoCapabilitiesSection),
 
     // ── 版本历史 ──
     // 数据内置在 release-history.ts（离线可用、CHANGELOG 不在 npm 包里也能看）；

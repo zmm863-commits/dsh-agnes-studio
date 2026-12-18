@@ -3,7 +3,7 @@
  * 功能：上传音乐/形象、启动生成、查看状态、确认阶段、预览成片
  */
 
-import { React, useState, useEffect, useCallback, createElement } from './react-shim.ts'
+import { React, useState, useEffect, useCallback, useRef, createElement } from './react-shim.ts'
 import { StudioSplit } from './split-layout.tsx'
 import { FileField } from './file-field.tsx'
 import { t } from './i18n.ts'
@@ -50,6 +50,25 @@ export function MvPanel() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
+  // 轮询生命周期：卸载 / 重新开始时清掉上一轮 setTimeout（模式同 bgvideo-panel）。
+  const alive = useRef(true)
+  const pollSeq = useRef(0)
+  const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const stopPolling = useCallback(() => {
+    pollSeq.current += 1
+    if (pollTimer.current !== null) {
+      clearTimeout(pollTimer.current)
+      pollTimer.current = null
+    }
+  }, [])
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+      stopPolling()
+    }
+  }, [stopPolling])
+
   // 表单状态
   const [audioFile, setAudioFile] = useState<File | null>(null)
   const [avatarFile, setAvatarFile] = useState<File | null>(null)
@@ -86,25 +105,39 @@ export function MvPanel() {
       })
 
       // 轮询状态
+      if (!alive.current) return
+      stopPolling()
+      const seq = pollSeq.current
       const pollStatus = async () => {
-        const statusData = await apiCall<{ task: MvTask }>('GET', `/status/${data.task_id}`)
-        setCurrentTask(statusData.task)
-        if (statusData.task.status === 'completed') {
+        if (!alive.current || seq !== pollSeq.current) return
+        try {
+          const statusData = await apiCall<{ task: MvTask }>('GET', `/status/${data.task_id}`)
+          if (!alive.current || seq !== pollSeq.current) return
+          setCurrentTask(statusData.task)
+          if (statusData.task.status === 'completed') {
+            setLoading(false)
+            loadTasks()
+          } else if (statusData.task.status === 'failed' || statusData.task.status === 'stopped') {
+            setLoading(false)
+            setError(statusData.task.message)
+          } else {
+            pollTimer.current = setTimeout(() => {
+              pollTimer.current = null
+              void pollStatus()
+            }, 2000)
+          }
+        } catch (e) {
+          if (!alive.current || seq !== pollSeq.current) return
           setLoading(false)
-          loadTasks()
-        } else if (statusData.task.status === 'failed' || statusData.task.status === 'stopped') {
-          setLoading(false)
-          setError(statusData.task.message)
-        } else {
-          setTimeout(pollStatus, 2000)
+          setError(e instanceof Error ? e.message : t('查询状态失败'))
         }
       }
-      pollStatus()
+      void pollStatus()
     } catch (e) {
       setError(e instanceof Error ? e.message : t('启动失败'))
       setLoading(false)
     }
-  }, [audioFile, avatarFile, lyrics, loadTasks])
+  }, [audioFile, avatarFile, lyrics, loadTasks, stopPolling])
 
   // 确认阶段
   const handleConfirm = useCallback(async (stage: string) => {
@@ -122,13 +155,15 @@ export function MvPanel() {
   const handleStop = useCallback(async () => {
     if (!currentTask) return
     try {
+      stopPolling()
       await apiCall('POST', '/stop', { task_id: currentTask.task_id })
+      setLoading(false)
       setCurrentTask(null)
       loadTasks()
     } catch (e) {
       setError(e instanceof Error ? e.message : t('停止失败'))
     }
-  }, [currentTask, loadTasks])
+  }, [currentTask, loadTasks, stopPolling])
 
   // 文件选择辅助
   const handleFileSelect = (setter: (f: File | null) => void) => (e: React.ChangeEvent<HTMLInputElement>) => {

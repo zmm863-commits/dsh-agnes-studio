@@ -1,0 +1,199 @@
+# 兼容矩阵 CI（1.4.0 · A6）
+#
+# 两个 job：
+#   1. smoke —— os = [ubuntu-latest, windows-latest]、Node 22。构建 bundle 后跑
+#      **跨平台安全**的冒烟；依赖真实 ffmpeg 的冒烟只在 ubuntu 上跑。
+#      Windows 上：
+#        · smoke-ui13.mjs 写死 /etc/passwd 路径 → 只在 Linux 跑；
+#        · smoke-grid / smoke-quality / smoke-post 依赖 ffmpeg（ubuntu 预装，windows 不保证）→ Linux；
+#        · smoke-agent-image.mjs 用 TMPDIR 隔离产物，Windows 上 os.tmpdir() 不读 TMPDIR
+#          （会写进真实数据目录）→ Linux；
+#        · 其余（host / client / update / file-actions / resume / style-audit）纯 Node，双平台跑。
+#   2. dsh-compat —— 安装 npm 上真实的 @deepseek-ai/dsh rc.2 / rc.3 / rc.4，验证
+#      宿主依赖的服务 API 面（WebServer / SystemPrompt / Credentials），并用该版本
+#      **真实 WebServer 服务**把 lib/index.js 的 apply() 挂起来，确认路由注册成功。
+#      这是宿主侧的兼容性检查，不是完整 DSH 启动（不启动 web profile / 浏览器）。
+
+name: Test
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Smoke · ${{ matrix.os }} · Node 22
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm ci || npm install --legacy-peer-deps
+
+      - name: Build bundle
+        run: npm run bundle
+
+      - name: Cross-platform smoke suite
+        run: |
+          node scripts/smoke-host.mjs
+          node scripts/smoke-client.mjs
+          node scripts/smoke-update.mjs
+          node scripts/smoke-file-actions.mjs
+          node scripts/smoke-resume.mjs
+
+      - name: Style layer audit gate
+        run: node scripts/style-audit.mjs --check
+
+      - name: Full suite including real ffmpeg (Linux only)
+        if: runner.os == 'Linux'
+        run: |
+          node scripts/smoke-agent-image.mjs
+          node scripts/smoke-grid.mjs
+          node scripts/smoke-quality.mjs
+          node scripts/smoke-post.mjs
+          node scripts/smoke-ui13.mjs
+
+  dsh-compat:
+    name: DSH ${{ matrix.dsh }} compatibility · Node 22
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        dsh:
+          - 0.3.0-rc.2
+          - 0.3.0-rc.3
+          - 0.3.0-rc.4
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install plugin dependencies
+        run: npm ci || npm install --legacy-peer-deps
+
+      - name: Build plugin bundle
+        run: npm run bundle
+
+      - name: Install @deepseek-ai/dsh@${{ matrix.dsh }} in a temp directory
+        run: |
+          DSH_DIR="$RUNNER_TEMP/dsh-${{ matrix.dsh }}"
+          mkdir -p "$DSH_DIR"
+          cd "$DSH_DIR"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund --ignore-scripts "@deepseek-ai/dsh@${{ matrix.dsh }}"
+
+      - name: Verify DSH service API surface and host apply() against the real WebServer
+        env:
+          DSH_PKG: ${{ runner.temp }}/dsh-${{ matrix.dsh }}/node_modules/@deepseek-ai/dsh/package.json
+          EXPECT_DSH: ${{ matrix.dsh }}
+          DSH_AGNES_STUDIO_DATA: ${{ runner.temp }}/agnes-data-${{ matrix.dsh }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs'
+          import { createRequire } from 'node:module'
+          import { join } from 'node:path'
+          import { pathToFileURL } from 'node:url'
+
+          const pkgPath = process.env.DSH_PKG
+          const expected = process.env.EXPECT_DSH
+          const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
+          const failures = []
+          const check = (label, ok, detail) => {
+            console.log(`${ok ? '  ✅' : '  ❌'} ${label}${!ok && detail ? ' — ' + detail : ''}`)
+            if (!ok) failures.push(label)
+          }
+
+          check(`installed @deepseek-ai/dsh is ${expected}`, pkg.version === expected, pkg.version)
+
+          const req = createRequire(pkgPath)
+          const wsPath = req.resolve('@deepseek-ai/dsh-host-webserver')
+          const spPath = req.resolve('@deepseek-ai/dsh-system-prompt')
+          const credPkg = req.resolve('@deepseek-ai/dsh-credentials/package.json')
+          const { WebServer } = await import(pathToFileURL(wsPath).href)
+          const { SystemPrompt } = await import(pathToFileURL(spPath).href)
+          check('WebServer.register / getOrigin exist',
+            typeof WebServer.prototype.register === 'function' && typeof WebServer.prototype.getOrigin === 'function')
+          check('SystemPrompt.section exists', typeof SystemPrompt.prototype.section === 'function')
+          const credTypes = readFileSync(join(credPkg, '..', 'lib', 'types', 'index.d.ts'), 'utf8')
+          check('CredentialProvider declares resolve()/describe()',
+            /resolve\(ref/.test(credTypes) && /describe\(ref/.test(credTypes))
+          for (const name of ['dsh-client-ui-conversation', 'dsh-client-ui-layout', 'dsh-client-ui-tool']) {
+            const pj = req.resolve(`@deepseek-ai/${name}/package.json`)
+            check(`client service package ${name} matches ${expected}`,
+              JSON.parse(readFileSync(pj, 'utf8')).version === expected)
+          }
+
+          // Mount this DSH version's REAL WebServer service, then apply the built
+          // host bundle with it. Only systemPrompt/credentials are narrow stubs.
+          const { Context } = await import(pathToFileURL(req.resolve('@deepseek-ai/cordis')).href)
+          const ctx = new Context()
+          const app = ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 })
+          await app
+          check('real DSH WebServer bound a loopback port',
+            typeof ctx.webServer?.getOrigin === 'function'
+            && /^http:\/\/127\.0\.0\.1:\d+$/.test(ctx.webServer.getOrigin()))
+
+          const disposers = []
+          const routes = []
+          const hostCtx = {
+            effect: (fn) => {
+              const dispose = fn()
+              if (typeof dispose === 'function') disposers.push(dispose)
+              return () => {}
+            },
+            webServer: {
+              getOrigin: () => ctx.webServer.getOrigin(),
+              register: (route) => {
+                routes.push(route)
+                return ctx.webServer.register(route)
+              },
+            },
+            systemPrompt: { section: () => () => {} },
+            credentials: { resolve: async () => undefined, describe: async () => ({ configured: false }) },
+            logger: console,
+          }
+          const plugin = await import(pathToFileURL(join(process.cwd(), 'lib', 'index.js')).href)
+          let applyError = ''
+          try { plugin.apply(hostCtx) } catch (e) { applyError = e instanceof Error ? e.message : String(e) }
+          check('host bundle apply() succeeds with the real WebServer service', applyError === '', applyError)
+          check('host bundle registered the /agnes-studio/api prefix route',
+            routes.some(r => r.path === '/agnes-studio/api' && r.kind === 'prefix' && typeof r.handler === 'function'))
+
+          for (const dispose of disposers.reverse()) { try { dispose() } catch { /* ignore */ } }
+          await app.dispose?.()
+          if (failures.length > 0) {
+            console.log(`\nFAILED: ${failures.join('; ')}`)
+            process.exit(1)
+          }
+          console.log(`\nDSH ${expected} compatibility check passed.`)
+          NODE
+
+      - name: Host smoke with stub context
+        run: node scripts/smoke-host.mjs

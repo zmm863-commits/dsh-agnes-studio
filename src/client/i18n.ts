@@ -19,8 +19,9 @@ import { useEffect, useState } from './react-shim.ts'
 import { EN_A } from './i18n-en-a.ts'
 import { EN_B } from './i18n-en-b.ts'
 import { EN_C } from './i18n-en-c.ts'
+import { EN_D } from './i18n-en-d.ts'
 
-const EN: Record<string, string> = { ...EN_A, ...EN_B, ...EN_C }
+const EN: Record<string, string> = { ...EN_A, ...EN_B, ...EN_C, ...EN_D }
 
 export type LocaleTag = 'zh' | 'en'
 

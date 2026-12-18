@@ -4,7 +4,7 @@
 
 **先说清楚一件事**：插件包里**不含任何 API Key**。包内只有模型清单与厂商端点，Key 由你在对应厂商申请后，写进面板的模型配置、DSH 凭据或本机 `.env`，由宿主进程读取；浏览器不会拿到 Key。
 
-- 需要 DSH `>=0.2.0-rc.1 <0.3.0`（本机实测 `0.2.2-rc.5`）。
+- 需要 DSH `^0.3.0-rc.2`（本机运行环境 `0.3.0-rc.2` 实测；CI 覆盖 `0.3.0-rc.2` / `0.3.0-rc.3` / `0.3.0-rc.4` 的宿主侧兼容检查）。
 - 部分页签依赖本机 `ffmpeg` / `ffprobe` 与中文字体（短剧合成、字幕烧录、口播），缺了会明确报错。
 
 ---
@@ -36,6 +36,8 @@ npm install dsh-agnes-studio
 2. DSH 设置页 / 凭据：`AGNES_API_KEY`、`DEEPSEEK_API_KEY`、`QWEN_API_KEY`、`DOUBAO_API_KEY`、`MINIMAX_API_KEY`。
 3. 本机 `.env`（`$DSH_HOME/.env` 或启动目录下的 `.env`），写法同上。**`.env` 只在 DSH 启动时读一次**，改完必须完整重启进程。
 
+配置与所有产物都在同一个数据根下，按 `DSH_AGNES_STUDIO_DATA` → `$DSH_PROFILE_DIR/agnes-studio` → `$DSH_HOME/agnes-studio` → `~/.dsh-agnes-studio` 的顺序解析（都不可用时才回落 `/tmp/dsh-agnes-studio`）。1.4.0 起默认数据根已从 `/tmp/dsh-agnes-studio` 迁出：首次启动会自动复制旧数据并写迁移标记，**旧目录保留不删除**；设置页会显示当前数据目录与占用。
+
 各家 Key 的申请入口见下一节；连不上时看文末「失败处置」。
 
 ### 3. 验证成功了没有
@@ -49,7 +51,7 @@ npm install dsh-agnes-studio
 
 ## 页签一览
 
-侧边栏按用途分三组，共 **15 个功能页 + 1 个设置页**（16 个入口）。
+底部导航共 **17 个入口**：常驻 7 个 +「更多」浮层，其中 **16 个功能页 + 1 个设置页**。
 
 | 页签 | 一句话 |
 |---|---|
@@ -68,9 +70,10 @@ npm install dsh-agnes-studio
 | 📕 封面 | 上传 TXT/DOCX 或手填书名，选风格后生成带书名与署名的封面。 |
 | ✨ 提示词 | 选专家类型，把中文想法扩写成中英文提示词。 |
 | 🔁 转提示词 | 上传图片或视频，逆推出可直接用于其它生成模型的提示词（可指定 Target：Veo / 可灵 / Wan / Midjourney / FLUX 等）。 |
+| 🗂 产物库 | 跨页汇总生成的图 / 视频 / 字幕 / 文案，可按标签、备注、来源检索，带智能集合与体积看板。 |
 | ⚙ 设置 | 厂商 Key 与端点、自定义模型、按用途的默认模型、DSH 已配置模型的只读展示。 |
 
-> 导航分三组：生成（生图 / 生视频）· 创作（创作台 … 转提示词）· 配置（设置）。标题栏 🪟 切换面板尺寸，✕ / Esc 关闭。
+> 底部导航：常驻 7 个（生图 / 生视频 / 短剧 / 口播 / 画布 / 产物库 / 设置）+「更多」浮层（创作台 / 背景视频 / MTV / 小说工具 / 多能宝箱 / 视频解析 / 公众号 / 封面 / 提示词 / 转提示词）。标题栏 🪟 切换面板尺寸，✕ / Esc 关闭。
 
 ---
 
@@ -99,6 +102,6 @@ npm install dsh-agnes-studio
 - **所有厂商都显示「未配置」**：按顺序核对 —— 变量名是否 `厂商大写_API_KEY`（下划线，不能带连字符）；`.env` 是否在 `$DSH_HOME` 或启动目录；系统里是否有更高优先级的同名旧变量；改完是否完整重启。面板里直接填 Key 的那条路不需要重启，先试它来区分「Key 本身没用」还是「读取路径没生效」。
 - **单个模型报 401 / 404**：401 多是 Key 无效或过期（回控制台重建）；404 多是端点或模型名不对：插件默认请求各家官方端点，走中转时要在「设置 → 厂商密钥」里把该厂商的 Base URL 一起改掉。
 - **跑到一半失败（短剧 / 背景视频 / MTV / 口播）**：任务状态在面板里保留，可只重跑失败的那个镜头或那一步，不必整片从头；缺 ffmpeg 或中文字体时面板会直接说明缺哪一项，而不是输出坏片。
-- **卸载与回滚**：`dsh plugin --profile web remove dsh-agnes-studio`（同时移除依赖与层）→ 重启 DSH → 刷新页面。想保留安装、只清配置：删掉数据目录下的 `model-config.json`（或其 `DSH_AGNES_STUDIO_CONFIG` 指向的文件）即复位厂商 Key 与自定义模型；画布节点存在浏览器 localStorage，清站点数据即可。插件不写系统目录，卸载不需要额外的清理步骤。
+- **卸载与回滚**：`dsh plugin --profile web remove dsh-agnes-studio`（同时移除依赖与层）→ 重启 DSH → 刷新页面。卸载**不会**自动删除数据目录：配置（`model-config.json`）与全部产物仍留在数据根（常见为 `$DSH_PROFILE_DIR/agnes-studio` 或 `$DSH_HOME/agnes-studio`，未设宿主变量时 `~/.dsh-agnes-studio`），确认不需要后手动删除该 `agnes-studio` 目录即可；1.4.0 迁移前的旧目录 `/tmp/dsh-agnes-studio` 如仍在也可一起删除。想保留安装、只清配置：删掉数据目录下的 `model-config.json`（或其 `DSH_AGNES_STUDIO_CONFIG` 指向的文件）即复位厂商 Key 与自定义模型；画布节点存在浏览器 localStorage，清站点数据即可。
 
 更细的排查提示词见同目录的 [agnes-key-troubleshooting.md](agnes-key-troubleshooting.md)（可以直接整段贴给 DSH 助手，让它自己检查并修）。

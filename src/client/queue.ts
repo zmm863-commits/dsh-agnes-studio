@@ -16,8 +16,13 @@
  * 刷新后的状态（不假装还在跑）：
  *  `running` → `interrupted`；`queued` 也标 `interrupted`。后者是刻意的：
  *  刷新页面后自动续跑等于「背着用户又花钱一次」，宁可让他手动点「重试」。
+ *
+ * 视频任务另存「平台侧任务 ID」（`remoteId` + `providerModel`）：提交成功那一刻
+ * 就落盘，刷新后任务虽标 `interrupted`，用户仍可手动「继续查询」—— 只轮询结果，
+ * **绝不重新提交**（不重复扣费）。同样不在刷新后自动轮询。
  */
 import { t } from './i18n.ts'
+import { pollVideoStatus } from './studio.ts'
 
 // ─── 任务模型 ────────────────────────────────────────────────────────────────
 
@@ -67,6 +72,8 @@ export interface VideoJobParams {
   lastFrame?: string
   images?: string[]
   seed?: number
+  /** 1.4.0 E1：模型支持原生音频时请求「音画同出」。 */
+  audio?: boolean
   scene?: { projectId: string; index: number }
 }
 
@@ -90,6 +97,17 @@ export interface JobRecord {
   canceling?: boolean
   /** 落盘时被剔除的本机图片数量（参考图 / 首尾帧）。 */
   dropped?: number
+  /**
+   * 平台侧远程视频任务 ID。`generateVideo` 一返回就由执行器写进任务并落盘，
+   * 刷新后据此调用 `resumeRemote` 续查；没有它就只能重试（重新提交）。
+   */
+  remoteId?: string
+  /** 提交视频时实际使用的模型（续查要按同一个 `model_name` 查询）。 */
+  providerModel?: string
+  /** 续查得到的成片地址（`done` 时写入，界面可直接展示/下载）。 */
+  resultUrl?: string
+  /** 续查得到的最新进度（0–100）。 */
+  progress?: number
 }
 
 /**
@@ -101,6 +119,8 @@ export interface JobRecord {
  *    必须讲清楚「任务可能仍在平台侧生成」，不能骗用户说取消成功了。
  */
 export interface JobControl {
+  /** 当前任务 id（执行器回写远程任务信息时用）。 */
+  readonly jobId: string
   /** 图片任务用：中断 fetch。 */
   readonly signal: AbortSignal
   /** 主动断请求（仅图片；视频调用它只置停止标记）。 */
@@ -109,6 +129,11 @@ export interface JobControl {
   stopRequested: () => boolean
   /** 请求停止等待（视频取消走这里）。 */
   requestStop: () => void
+  /**
+   * 记录平台侧远程任务 ID（视频提交成功后立刻调用）。立即落盘，刷新后仍在，
+   * 用户可手动「继续查询」而不重新提交。
+   */
+  attachRemote: (remoteId: string, providerModel?: string) => void
 }
 
 /** 执行结果：`canceled` 与 `done` 分开，队列据此落不同状态。 */
@@ -138,6 +163,13 @@ export interface JobQueue {
   retry(id: string): void
   clearFinished(): void
   setExecutor(fn: JobExecutor | null): void
+  /** 记录视频任务在平台侧的远程 ID（提交成功后由执行器调用）。 */
+  attachRemote(id: string, remoteId: string, providerModel?: string): void
+  /**
+   * 手动续查带 `remoteId` 的视频任务：只调用 `pollVideoStatus`，绝不重新提交。
+   * 成功 → done + resultUrl；失败 → failed + 可读 error；仍在进行 → running。
+   */
+  resumeRemote(id: string): Promise<void>
 }
 
 // ─── 持久化 ──────────────────────────────────────────────────────────────────
@@ -205,6 +237,8 @@ const listeners = new Set<() => void>()
 let executor: JobExecutor | null = null
 /** 当前正在跑的任务与其控制柄（同一时刻最多一个）。 */
 let active: { id: string; ctl: JobControl } | null = null
+/** 正在续查远程结果的任务（防连点「继续查询」并发轮询同一条）。 */
+const resuming = new Set<string>()
 
 /** 读 localStorage：任何异常都当作「没有记录」，绝不让面板读崩。 */
 function loadJobs(): JobRecord[] {
@@ -228,11 +262,23 @@ function loadJobs(): JobRecord[] {
     list = []
   }
   // 刷新 = 本页生命周期之外：running 不可能还在跑，queued 也不自动续跑（花钱的事）
-  list = list.map(j => (j.status === 'running'
-    ? { ...j, status: 'interrupted' as JobStatus, error: t('刷新后中断，未继续执行') }
-    : j.status === 'queued'
-      ? { ...j, status: 'interrupted' as JobStatus, error: t('刷新后未自动续跑（要跑请点「重试」）') }
-      : j))
+  // 视频任务若已存了 remoteId，中断文案要点明「可继续查询」——但绝不自动查。
+  list = list.map(j => {
+    if (j.status === 'running') {
+      const canResume = j.kind === 'video' && typeof j.remoteId === 'string' && j.remoteId !== ''
+      return {
+        ...j,
+        status: 'interrupted' as JobStatus,
+        error: canResume
+          ? t('刷新后中断，可继续查询远程任务（不会重新提交）')
+          : t('刷新后中断，未继续执行'),
+      }
+    }
+    if (j.status === 'queued') {
+      return { ...j, status: 'interrupted' as JobStatus, error: t('刷新后未自动续跑（要跑请点「重试」）') }
+    }
+    return j
+  })
   jobs = trimJobs(list)
   return jobs
 }
@@ -267,7 +313,7 @@ function notify(): void {
  * AbortController 在极老的环境里可能不存在（smoke 的沙箱就没有），
  * 所以这里必须兜底而不是直接 new —— 队列是模块级单例，加载期不能抛。
  */
-function createControl(): JobControl {
+function createControl(jobId: string): JobControl {
   let stop = false
   let ctrl: AbortController | null = null
   try {
@@ -275,6 +321,7 @@ function createControl(): JobControl {
   } catch { ctrl = null }
   const signal = (ctrl !== null ? ctrl.signal : { aborted: false }) as AbortSignal
   return {
+    jobId,
     signal,
     abort: () => {
       stop = true
@@ -282,7 +329,26 @@ function createControl(): JobControl {
     },
     stopRequested: () => stop,
     requestStop: () => { stop = true },
+    attachRemote: (remoteId, providerModel) => { attachRemoteToJob(jobId, remoteId, providerModel) },
   }
+}
+
+/**
+ * 把平台侧任务 ID 写进任务并立即落盘。
+ *
+ * 提交成功但还没来得及写的话，刷新一次这条视频就彻底找不回来了（只能重新提交
+ * 再花一次钱）。所以这里不走延迟更新：`notify()` 同步 persist。
+ * @param jobId - 任务 id。
+ * @param remoteId - 平台侧任务 id（空串忽略）。
+ * @param providerModel - 提交时用的模型。
+ */
+function attachRemoteToJob(jobId: string, remoteId: string, providerModel?: string): void {
+  if (typeof remoteId !== 'string' || remoteId === '') return
+  const job = loadJobs().find(j => j.id === jobId)
+  if (job === undefined || job.kind !== 'video') return
+  job.remoteId = remoteId
+  if (typeof providerModel === 'string' && providerModel !== '') job.providerModel = providerModel
+  notify()
 }
 
 // ─── runner ──────────────────────────────────────────────────────────────────
@@ -309,7 +375,7 @@ function pump(): void {
   job.canceling = false
   notify()
 
-  const ctl = createControl()
+  const ctl = createControl(job.id)
   active = { id: job.id, ctl }
   const run = executor
 
@@ -393,6 +459,12 @@ export const queue: JobQueue = {
       if (active !== null && active.id === id) {
         if (job.kind === 'image') active.ctl.abort()
         else active.ctl.requestStop()
+      } else if (!resuming.has(id)) {
+        // 续查后仍在平台侧生成的任务不在本页执行器里：停止等待 = 只结束本页状态，
+        // 平台侧任务照旧（与视频取消语义一致，界面话术也这么写）。
+        job.status = 'canceled'
+        job.finishedAt = Date.now()
+        job.canceling = false
       }
       notify()
     }
@@ -411,6 +483,11 @@ export const queue: JobQueue = {
     job.canceling = false
     job.startedAt = undefined
     job.finishedAt = undefined
+    // 重试 = 重新提交（可能再次花钱），旧的远程任务不再续查
+    job.remoteId = undefined
+    job.providerModel = undefined
+    job.resultUrl = undefined
+    job.progress = undefined
     notify()
     pump()
   },
@@ -425,5 +502,88 @@ export const queue: JobQueue = {
     executor = fn
     // 面板挂载（或重新挂载）时把排队中的任务接上
     if (fn !== null) pump()
+  },
+
+  attachRemote(id, remoteId, providerModel) {
+    attachRemoteToJob(id, remoteId, providerModel)
+  },
+
+  async resumeRemote(id) {
+    const job = loadJobs().find(j => j.id === id)
+    if (job === undefined) throw new Error(t('找不到这条任务'))
+    if (job.kind !== 'video') throw new Error(t('只有视频任务支持继续查询'))
+    if (typeof job.remoteId !== 'string' || job.remoteId === '') {
+      throw new Error(t('这条任务没有保存远程任务 ID，无法继续查询（可点「重试」重新提交）'))
+    }
+    if (resuming.has(id)) throw new Error(t('正在查询这条任务，请稍候'))
+    if (active !== null) {
+      throw new Error(active.id === id
+        ? t('这条任务正在执行中，请稍候')
+        : t('队列正在执行其它任务，请稍候再继续查询'))
+    }
+
+    resuming.add(id)
+    job.status = 'running'
+    job.error = undefined
+    job.canceling = false
+    if (job.startedAt === undefined) job.startedAt = Date.now()
+    job.finishedAt = undefined
+    const ctl = createControl(id)
+    // 占住 runner 的闸门：续查期间不启动排队任务，取消按钮也能走「停止等待」
+    active = { id, ctl }
+    notify()
+
+    try {
+      const status = await pollVideoStatus(job.remoteId, job.providerModel)
+      // 轮询期间任务可能被清掉（例如用户清空已结束任务）；按 id 重新取一次
+      const current = loadJobs().find(j => j.id === id)
+      if (current === undefined) return
+      if (ctl.stopRequested()) {
+        current.status = 'canceled'
+        current.finishedAt = Date.now()
+        current.canceling = false
+        notify()
+        return
+      }
+
+      if (status.status === 'completed') {
+        if (typeof status.url === 'string' && status.url !== '') {
+          current.status = 'done'
+          current.resultUrl = status.url
+          current.progress = 100
+          current.error = undefined
+        } else {
+          current.status = 'failed'
+          current.error = t('远程任务已完成，但未返回成片地址')
+        }
+        current.finishedAt = Date.now()
+      } else if (status.status === 'failed') {
+        current.status = 'failed'
+        current.error = status.error || t('视频生成失败')
+        current.finishedAt = Date.now()
+      } else {
+        // 还在平台侧生成：保持 running，用户可以稍后再点一次「继续查询」
+        current.status = 'running'
+        if (typeof status.progress === 'number') current.progress = status.progress
+        current.error = undefined
+      }
+      current.canceling = false
+      notify()
+    } catch (e) {
+      const current = loadJobs().find(j => j.id === id)
+      if (current === undefined) return
+      current.status = 'failed'
+      current.error = e instanceof Error ? e.message : String(e)
+      current.finishedAt = Date.now()
+      current.canceling = false
+      notify()
+    } finally {
+      resuming.delete(id)
+      if (active !== null && active.id === id) {
+        active = null
+        // 续查结束（或取消）后，把队列里排着的任务接上
+        pump()
+      }
+    }
   },
 }

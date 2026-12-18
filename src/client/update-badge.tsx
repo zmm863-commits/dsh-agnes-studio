@@ -17,57 +17,27 @@
  */
 import { createElement, useEffect, useRef, useState } from './react-shim.ts'
 import { t, useI18n, getLocaleTag } from './i18n.ts'
+import {
+  applyUpdateFromUi,
+  getUpdateInfo,
+  refreshUpdateInfo,
+  subscribeUpdateInfo,
+  type UpdateInfo,
+} from './update-store.ts'
 
-/** 宿主更新检查接口的响应形状（与 src/update-check.ts 的 UpdateCheckView 对齐）。 */
-export interface UpdateInfo {
-  current: string
-  latest: string | null
-  hasUpdate: boolean
-  checkedAt: number
-  changelogHead: string
-  command: string
-  changelogNote: string
-  /** 是否支持宿主一键更新（老宿主没这个字段时按 false 处理，只展示可复制的命令）。 */
-  canUpdate?: boolean
-  /** 这次更新信息来自哪条检查通道。 */
-  channel?: 'registry' | 'npm'
-}
+export type { UpdateInfo } from './update-store.ts'
 
 /** npm 包页（「去 npm 看看」按钮的目标）。 */
 const NPM_URL = 'https://www.npmjs.com/package/dsh-agnes-studio'
 
-let inflight: Promise<UpdateInfo | null> | null = null
-
 /**
- * 读一次更新信息；同一次页面生命周期内只请求一次。
+ * 读一次更新信息（兼容旧调用方）。状态已提升到 update-store.ts：
+ * 同一次页面生命周期内只请求一次，面板顶条 / 详情页徽标 / 侧栏圆点共享。
  *
- * 失败一律返回 null —— 检查更新失败**不该**在界面上留任何痕迹。
+ * 没有更新或失败一律返回 null —— 检查更新失败**不该**在界面上留任何痕迹。
  */
 export function fetchUpdateInfo(): Promise<UpdateInfo | null> {
-  if (inflight !== null) return inflight
-  inflight = (async () => {
-    try {
-      const resp = await fetch('/agnes-studio/api/update-check', { headers: { accept: 'application/json' } })
-      if (!resp.ok) return null
-      const data = await resp.json() as Partial<UpdateInfo>
-      if (typeof data !== 'object' || data === null || data.hasUpdate !== true) return null
-      if (typeof data.latest !== 'string' || data.latest === '') return null
-      return {
-        current: String(data.current ?? ''),
-        latest: data.latest,
-        hasUpdate: true,
-        checkedAt: Number(data.checkedAt ?? 0),
-        changelogHead: String(data.changelogHead ?? ''),
-        command: String(data.command ?? ''),
-        changelogNote: String(data.changelogNote ?? ''),
-        canUpdate: data.canUpdate === true,
-        channel: data.channel === 'registry' ? 'registry' : 'npm',
-      }
-    } catch {
-      return null
-    }
-  })()
-  return inflight
+  return refreshUpdateInfo().then((info) => (info !== null && info.hasUpdate === true ? info : null))
 }
 
 /** 复制文字：优先 Clipboard API，不可用（非安全上下文）时退回 execCommand。 */
@@ -107,6 +77,8 @@ function button(label: string, onClick: () => void, primary = false): HTMLButton
  * @returns 可直接插入 DOM 的容器（chip 常驻，详情默认隐藏）。
  */
 export function buildUpdateBadge(info: UpdateInfo): HTMLElement {
+  const latest = info.latest ?? ''
+  const appliedAtStart = info.applied === true
   const wrap = document.createElement('span')
   wrap.className = 'agnes-upd'
   wrap.dataset.dshAgnesUpdate = ''
@@ -114,8 +86,8 @@ export function buildUpdateBadge(info: UpdateInfo): HTMLElement {
   const chip = document.createElement('button')
   chip.type = 'button'
   chip.className = 'agnes-upd-chip'
-  chip.title = t('dsh-agnes-studio {0} → {1}（点击查看更新内容）', [info.current, info.latest])
-  chip.textContent = t('{0} 可用', [info.latest])
+  chip.title = t('dsh-agnes-studio {0} → {1}（点击查看更新内容）', [info.current, latest])
+  chip.textContent = t('{0} 可用', [latest])
 
   const detail = document.createElement('span')
   detail.className = 'agnes-upd-detail'
@@ -126,14 +98,15 @@ export function buildUpdateBadge(info: UpdateInfo): HTMLElement {
 
   const title = document.createElement('span')
   title.className = 'agnes-upd-title'
-  title.textContent = t('更新到 dsh-agnes-studio {0}（当前 {1}）', [info.latest, info.current])
+  title.textContent = t('更新到 dsh-agnes-studio {0}（当前 {1}）', [latest, info.current])
   body.appendChild(title)
 
   const pre = document.createElement('pre')
   pre.className = 'agnes-upd-changelog'
   // CHANGELOG.md 不在发布包里，读不到时给一句兜底说明，不留空白框。
-  pre.textContent = info.changelogHead.trim() !== ''
-    ? info.changelogHead
+  const changelogHead = info.changelogHead ?? ''
+  pre.textContent = changelogHead.trim() !== ''
+    ? changelogHead
     : info.changelogNote || t('完整更新记录见 npm 页面。')
   body.appendChild(pre)
 
@@ -146,7 +119,22 @@ export function buildUpdateBadge(info: UpdateInfo): HTMLElement {
   status.setAttribute('aria-live', 'polite')
 
   let applying = false
-  let applied = false
+  let applied = appliedAtStart
+
+  const showApplied = (restart: boolean): void => {
+    const doneText = restart
+      ? t('已更新，需完全重启 DSH 后生效')
+      : t('已更新，刷新页面后生效')
+    if (applyBtn !== null) {
+      applyBtn.textContent = doneText
+      applyBtn.disabled = true
+    }
+    status.textContent = doneText
+    chip.textContent = restart ? t('已更新 · 需重启 DSH') : t('已更新 · 刷新页面')
+    chip.title = restart
+      ? t('dsh-agnes-studio 已更新到 {0}，需完全重启 DSH 后生效', [latest])
+      : t('dsh-agnes-studio 已更新到 {0}，刷新页面后生效', [latest])
+  }
 
   // 只有宿主明确回报「走 pluginManager registry 一键更新」时才给按钮；
   // 老宿主 / npm 兜底通道没有 update-apply 能力，保持原有的复制命令路径。
@@ -158,49 +146,29 @@ export function buildUpdateBadge(info: UpdateInfo): HTMLElement {
     btn.disabled = true
     btn.textContent = t('更新中…')
     status.textContent = t('正在更新，请稍候…')
-    try {
-      const resp = await fetch('/agnes-studio/api/update-apply', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ version: info.latest }),
-      })
-      let payload: { ok?: unknown; error?: unknown; message?: unknown } = {}
-      try {
-        payload = await resp.json() as typeof payload
-      } catch {
-        payload = {}
-      }
-      if (resp.ok && payload.ok === true) {
-        applied = true
-        btn.textContent = t('已更新，刷新页面后生效')
-        btn.disabled = true
-        status.textContent = t('已更新，刷新页面后生效')
-        chip.textContent = t('已更新 · 刷新页面')
-        chip.title = t('dsh-agnes-studio 已更新到 {0}，刷新页面后生效', [info.latest])
-        applying = false
-        return
-      }
-      const rawError = typeof payload.error === 'string' ? payload.error.trim() : ''
-      if (resp.status === 404 || resp.status === 501) {
-        // 宿主没有一键更新路由/服务：降级为不可点，并提示改用手动更新命令。
-        btn.disabled = true
-        btn.textContent = t('请手动更新')
-        status.textContent = rawError !== '' ? rawError : t('当前宿主不支持一键更新，请复制更新命令手动更新。')
-        applying = false
-        return
-      }
-      status.textContent = rawError !== '' ? rawError : t('更新失败（HTTP {0}）', [resp.status])
-      btn.disabled = false
-      btn.textContent = t('重试更新')
+    const outcome = await applyUpdateFromUi()
+    if (outcome.ok) {
+      applied = true
+      const restart = outcome.restartRequired === true || outcome.application === 'restart-required'
+      showApplied(restart)
       applying = false
-    } catch (error) {
-      status.textContent = t('更新失败：{0}', [error instanceof Error ? error.message : String(error)])
-      btn.disabled = false
-      btn.textContent = t('重试更新')
-      applying = false
+      return
     }
+    const rawError = outcome.error ?? ''
+    if (outcome.unsupported === true || outcome.status === 404 || outcome.status === 501) {
+      // 宿主没有一键更新路由/服务：降级为不可点，并提示改用手动更新命令。
+      btn.disabled = true
+      btn.textContent = t('请手动更新')
+      status.textContent = rawError !== '' ? rawError : t('当前宿主不支持一键更新，请复制更新命令手动更新。')
+      applying = false
+      return
+    }
+    status.textContent = rawError !== '' ? rawError : t('更新失败（HTTP {0}）', [outcome.status])
+    btn.disabled = false
+    btn.textContent = t('重试更新')
+    applying = false
   }
-  if (info.canUpdate === true) {
+  if (info.canUpdate === true && !appliedAtStart) {
     applyBtn = button(t('一键更新'), () => { void runApply() }, true)
     applyBtn.className = 'agnes-upd-btn agnes-upd-btn-primary agnes-upd-apply'
     actions.appendChild(applyBtn)
@@ -233,6 +201,13 @@ export function buildUpdateBadge(info: UpdateInfo): HTMLElement {
   body.appendChild(actions)
   body.appendChild(status)
   detail.appendChild(body)
+
+  // 本轮已经应用过更新（例如刚在顶条点了「一键更新」后打开设置页/详情页）：
+  // 直接显示结果，不再给可点的更新按钮。
+  if (appliedAtStart) {
+    const restart = info.restartRequired === true || info.application === 'restart-required'
+    showApplied(restart)
+  }
 
   const toggle = (): void => {
     detail.hidden = !detail.hidden
@@ -285,7 +260,7 @@ export function UpdateBadgeSlot(props: { subject?: PluginSubject } & Record<stri
     return () => { badge.remove() }
   }, [mine, info, locale])
 
-  if (!mine || info === null) return null
+  if (!mine || info === null || (info.hasUpdate !== true && info.applied !== true)) return null
   return createElement('span', { ref, className: 'agnes-upd-slot' })
 }
 
@@ -294,12 +269,17 @@ export function UpdateBadgeSlot(props: { subject?: PluginSubject } & Record<stri
  * @param enabled - false 时直接不发请求（例如详情页不是本插件）。
  */
 function useUpdateInfo(enabled: boolean): UpdateInfo | null {
-  const [info, setInfo] = useState(null)
+  const [info, setInfo] = useState<UpdateInfo | null>(() => getUpdateInfo())
   useEffect(() => {
-    if (!enabled) return
+    if (!enabled) return undefined
     let cancelled = false
-    void fetchUpdateInfo().then((value) => { if (!cancelled) setInfo(value) })
-    return () => { cancelled = true }
+    setInfo(getUpdateInfo())
+    const off = subscribeUpdateInfo(() => { if (!cancelled) setInfo(getUpdateInfo()) })
+    void refreshUpdateInfo().then((value) => { if (!cancelled) setInfo(value) })
+    return () => {
+      cancelled = true
+      off()
+    }
   }, [enabled])
   return info
 }
@@ -333,56 +313,15 @@ export function registerUpdateBadgeSlot(ctx: unknown): void {
 
 // ─── 面板标题栏徽标 ──────────────────────────────────────────────────────
 
-let titlebarInstalled = false
-
 /**
- * 往面板标题栏塞一枚「x.y.z 可用」，紧跟当前版本号之后。
+ * 兼容旧调用点（model-config-panel 在模块加载时会调一次）。
  *
- * 幂等：重复调用只装一次；节点被 React 重渲染掉时由 MutationObserver 补回。
- * 没有更新 / 接口失败 → 不装，也不留空占位。
+ * 1.4.0 · A5 起，面板顶条那枚 chip 由 `PanelTitlebar` 的 React 组件渲染
+ * （见 panel-chrome.tsx 的 TitlebarUpdateChip），并直接读 update-store。
+ * 这里不再往 `.agnes-titlebar` 注入第二枚原生徽标，只负责把共享 store 预热。
  */
 export function installTitlebarBadge(): void {
-  if (typeof document === 'undefined' || titlebarInstalled) return
-  titlebarInstalled = true
-
-  let disposed = false
-  let badge: HTMLElement | null = null
-
-  const place = (): void => {
-    if (disposed || badge === null) return
-    if (badge.isConnected) return
-    const bar = document.querySelector<HTMLElement>('.agnes-titlebar')
-    if (bar === null) return
-    const anchor = bar.querySelector<HTMLElement>('.agnes-badge-version')
-    if (anchor !== null && anchor.parentElement === bar) {
-      anchor.insertAdjacentElement('afterend', badge)
-    } else {
-      bar.appendChild(badge)
-    }
-  }
-
-  void fetchUpdateInfo().then((info) => {
-    if (disposed || info === null) return
-    badge = buildUpdateBadge(info)
-    place()
-    // 补插用**低频轮询**而不是 MutationObserver：面板外还有整个 DSH 聊天界面，
-    // 观察 document.body + subtree 会把每一次消息渲染都算进来（侧栏入口当年就是
-    // 因为这个改成只观察自己那一列的）。1.5s 一次 querySelector 的代价可以忽略，
-    // 而徽标只在「面板被关掉再打开」时才需要重新插入。
-    const timer = window.setInterval(() => {
-      if (disposed) {
-        window.clearInterval(timer)
-        return
-      }
-      if (badge !== null && badge.isConnected) return
-      place()
-    }, 1500)
-    window.addEventListener('pagehide', () => {
-      disposed = true
-      window.clearInterval(timer)
-      badge?.remove()
-    }, { once: true })
-  })
+  void refreshUpdateInfo()
 }
 
 /**
@@ -405,6 +344,6 @@ export function UpdateBadgeMount(): unknown {
     return () => { badge.remove() }
   }, [info, locale])
 
-  if (info === null) return null
+  if (info === null || (info.hasUpdate !== true && info.applied !== true)) return null
   return createElement('span', { ref, className: 'agnes-upd-slot' })
 }

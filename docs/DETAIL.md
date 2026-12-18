@@ -4,7 +4,7 @@ A DSH sidebar plugin that puts the whole "image → video → short drama / narr
 
 **One honest note up front:** the package ships **no API keys**. It contains only a model catalog and vendor endpoint defaults. You obtain a key from each vendor, put it into the panel's model config, DSH credentials, or your local `.env`, and the host process reads it. The browser never sees a key.
 
-- Requires DSH `>=0.2.0-rc.1 <0.3.0` (tested locally on `0.2.2-rc.5`).
+- Requires DSH `^0.3.0-rc.2` (tested locally on `0.3.0-rc.2`; CI runs host-side compatibility checks for `0.3.0-rc.2` / `0.3.0-rc.3` / `0.3.0-rc.4`).
 - Some tabs need local `ffmpeg` / `ffprobe` and a CJK font (drama composition, subtitle burn-in, narration). When missing, the panel says exactly what is missing.
 
 ---
@@ -37,6 +37,8 @@ At least one vendor key is required, otherwise every model in the dropdown is gr
 2. DSH settings / credentials: `AGNES_API_KEY`, `DEEPSEEK_API_KEY`, `QWEN_API_KEY`, `DOUBAO_API_KEY`, `MINIMAX_API_KEY`.
 3. Local `.env` (`$DSH_HOME/.env` or the startup directory), same names. A `.env` file is read **once at DSH startup**, so restart the process after editing it.
 
+Configuration and every generated artifact live under one data root, resolved in this order: `DSH_AGNES_STUDIO_DATA` → `$DSH_PROFILE_DIR/agnes-studio` → `$DSH_HOME/agnes-studio` → `~/.dsh-agnes-studio` (falling back to `/tmp/dsh-agnes-studio` only when none of those is available). Since 1.4.0 the default data root is no longer `/tmp/dsh-agnes-studio`: on first use the old data is copied over (idempotently, with a migration marker) and the **old directory is kept, never deleted**; the Settings page shows the current data directory and its size.
+
 Where to obtain each key is in the next section; recovery steps are at the end.
 
 ### 3. Verify
@@ -50,7 +52,7 @@ Where to obtain each key is in the next section; recovery steps are at the end.
 
 ## Tabs
 
-The sidebar groups modules by purpose: **15 feature pages plus 1 settings page** (16 entries).
+The bottom navigation has **17 entries** — 7 permanent items plus a "More" popover — made up of **16 feature pages and 1 settings page**.
 
 | Tab | In one sentence |
 |---|---|
@@ -69,7 +71,10 @@ The sidebar groups modules by purpose: **15 feature pages plus 1 settings page**
 | 📕 Cover | Upload TXT/DOCX or type a title, pick a style, get a cover with title and byline. |
 | ✨ Prompts | Pick an expert type and expand a Chinese idea into Chinese and English prompts. |
 | 🔁 Reverse prompt | Upload an image or video and reverse-engineer a prompt for other generation models (Veo / Kling / Wan / Midjourney / FLUX and more). |
+| 🗂 Library | Cross-page overview of generated images / videos / subtitles / copy, with tags, notes, source filters, smart collections and a size dashboard. |
 | ⚙ Settings | Vendor keys and endpoints, custom models, per-purpose defaults, and a read-only view of models already configured in DSH. |
+
+> Bottom navigation: 7 permanent items (Image / Video / Drama / Narration / Canvas / Library / Settings) plus a "More" popover (Studio / Background video / MTV / Novel tools / Toolbox / Video parsing / WeChat / Cover / Prompts / Reverse prompt). The title-bar 🪟 button cycles the panel size; ✕ / Esc closes it.
 
 ---
 
@@ -98,6 +103,6 @@ The four evidence fields in the community manifest (install, failure isolation, 
 - **Every vendor shows "not configured"**: check in order — is the name exactly `VENDOR_API_KEY` (underscore, never a hyphen)? Is the `.env` in `$DSH_HOME` or the startup directory? Is an older same-name system variable taking priority? Was DSH fully restarted? Typing the key directly into the panel needs no restart, so try that first to tell a bad key from a bad read path.
 - **One model returns 401 / 404**: 401 usually means an invalid or expired key (recreate it in the console); 404 usually means the wrong endpoint or model name — the plugin calls each vendor's official endpoint by default, so when you go through a relay, change that vendor's Base URL under Settings → vendor credentials too.
 - **A run fails halfway (drama / background video / MTV / narration)**: task state stays in the panel, so re-run only the failed shot or step instead of the whole piece. Missing ffmpeg or a CJK font is reported explicitly rather than producing a broken file.
-- **Uninstall and rollback**: `dsh plugin --profile web remove dsh-agnes-studio` (removes both the dependency and the bundle layer), restart DSH, refresh the page. To keep the plugin and only reset configuration, delete `model-config.json` in the data directory (or the file `DSH_AGNES_STUDIO_CONFIG` points to). Canvas nodes live in browser localStorage; clearing site data removes them. The plugin writes nothing outside its own data directory, so removal needs no extra cleanup.
+- **Uninstall and rollback**: `dsh plugin --profile web remove dsh-agnes-studio` (removes both the dependency and the bundle layer), restart DSH, refresh the page. Uninstalling does **not** delete the data directory: the configuration (`model-config.json`) and every generated artifact stay under the data root (usually `$DSH_PROFILE_DIR/agnes-studio` or `$DSH_HOME/agnes-studio`, or `~/.dsh-agnes-studio` when neither host variable is set). Delete that `agnes-studio` directory manually once you are sure you do not need it; the pre-1.4.0 `/tmp/dsh-agnes-studio` directory can be removed too if it is still around. To keep the plugin and only reset configuration, delete `model-config.json` in the data directory (or the file `DSH_AGNES_STUDIO_CONFIG` points to). Canvas nodes live in browser localStorage; clearing site data removes them.
 
 For a step-by-step diagnosis prompt, see [agnes-key-troubleshooting.md](agnes-key-troubleshooting.md) in the same directory (paste the whole block to the DSH assistant and it will inspect and fix the setup itself).

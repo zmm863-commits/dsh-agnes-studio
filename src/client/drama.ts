@@ -46,6 +46,23 @@ export interface DramaTask {
   bgm_volume?: number;
   global_seed?: number;
 
+  // ── 1.4.0 · 声音与表演（C1–C10 / D6 / D8）──
+  bgm_loop?: boolean;
+  bgm_fade_in?: number;
+  bgm_fade_out?: number;
+  bgm_ducking?: number;
+  loudness_target?: number;
+  keep_native_audio?: boolean;
+  native_audio_mode?: 'replace' | 'mix';
+  language?: string;
+  subtitle_style?: string;
+  speech_rate?: number;
+  pause_ms?: number;
+  reaction_tail?: number;
+  voice_profiles?: Record<string, DramaVoiceProfile>;
+  translations?: Record<string, Record<string, string>>;
+  translate_lang?: string;
+
   /**
    * 连续性锁未命中的镜头（由状态接口带上）。
    * 没有此项 = 没绑定项目或全部命中。
@@ -103,6 +120,17 @@ export interface DramaShot {
   dialogue_speaker?: string;
   voice_id?: string;
   audio_file?: string;
+  /** 1.4.0 · 逐镜声线覆盖与配音参数。 */
+  voice_provider?: string;
+  voice_profile?: DramaVoiceProfile;
+  pause_ms?: number;
+  reaction_tail?: number;
+  speech_rate?: number;
+  language?: string;
+
+  // ── 1.4.0 · 音效层（C6）──
+  audio_fx?: string;
+  sfx?: DramaSfxItem[];
 
   /** 每镜种子覆盖；没有就用任务的 global_seed。 */
   seed?: number;
@@ -167,6 +195,8 @@ export interface VideoVersion {
   attempts: number;
   status: 'generating' | 'completed' | 'failed';
   note?: string;
+  /** 1.4.0 · D6 审阅批注（按版本保存）。 */
+  comments?: DramaComment[];
 }
 
 /** 视频结果 */
@@ -249,6 +279,162 @@ export interface CreateDramaRequest {
   image_model?: string;
   video_model?: string;
   shot_duration?: number;
+}
+
+// ─── 1.4.0 · P8 声音 / 审阅 / 交换 / 质检 类型 ──────────────────────────────
+
+/** 角色声线档案（与宿主 DramaVoiceProfile 字段一致，voice_id 为准）。 */
+export interface DramaVoiceProfile {
+  provider?: string;
+  voice_id?: string;
+  speed?: number;
+  pitch?: number;
+  emotion?: string;
+  style_prompt?: string;
+  language?: string;
+}
+
+/** 逐镜音效项。 */
+export interface DramaSfxItem {
+  type: string;
+  at: 'start' | 'end' | number;
+  gain?: number;
+}
+
+/** 审阅批注（宿主 DramaComment 的镜像）。 */
+export interface DramaComment {
+  id: string;
+  timecodeStart?: string | number;
+  timecodeEnd?: string | number;
+  text: string;
+  category?: string;
+  severity?: string;
+  resolved: boolean;
+  author?: string;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+/** TTS 引擎（来自 GET /audio/providers）。 */
+export interface TtsProviderInfo {
+  id: string;
+  name: string;
+  configured: boolean;
+  keyEnv: string;
+  voices: Array<{ id: string; name: string; lang?: string }>;
+}
+
+/** 自定义音色（来自音色库）。 */
+export interface CustomVoice {
+  id: string;
+  name: string;
+  provider: string;
+  voiceId: string;
+  speed?: number;
+  pitch?: number;
+  emotion?: string;
+  stylePrompt?: string;
+  language?: string;
+  cloned?: boolean;
+  createdAt?: number;
+}
+
+/** 曲库曲目（来自 GET /music/library）。 */
+export interface MusicTrack {
+  name: string;
+  rel: string;
+  bytes: number;
+  durationMs?: number;
+  source?: string;
+  drama_id?: string;
+}
+
+/** 配音先行结果（每镜）。 */
+export interface VoiceFirstShotResult {
+  index: number;
+  shot_id?: string | null;
+  text: string;
+  durationMs: number;
+  videoSec: number;
+  overSec: number;
+  suggestedSec: number;
+  cached?: boolean;
+}
+
+/** 台词翻译行。 */
+export interface TranslateLine {
+  index: number;
+  zh: string;
+  translated: string;
+}
+
+/** 成片质检问题。 */
+export interface ReconIssue {
+  shot: number;
+  issue: string;
+  severity: 'info' | 'warn' | 'blocker' | string;
+  confidence: number;
+  t?: number;
+  source?: string;
+  kind?: string;
+}
+
+export interface ReconReport {
+  drama_id: string;
+  generatedAt?: string;
+  issues: ReconIssue[];
+  checkedShots: number;
+  skipped: Array<{ shot: number; reason: string }>;
+  summary: { blockers: number; warns: number; infos: number };
+}
+
+export interface ReconResult {
+  ok: boolean;
+  report?: ReconReport;
+  error?: string;
+}
+
+export interface JianyingExportResult {
+  ok: boolean;
+  kind?: string;
+  filename?: string;
+  rel?: string;
+  url?: string;
+  bytes?: number;
+  shots?: number;
+  entries?: string[];
+  warnings?: string[];
+  beta?: boolean;
+  note?: string;
+  error?: string;
+}
+
+export interface ExchangeExportResult {
+  ok: boolean;
+  filename: string;
+  content: string;
+  error?: string;
+}
+
+export interface ExchangeScene {
+  heading: string;
+  action: string;
+  dialogue: string;
+}
+
+export interface ExchangeImportResult {
+  ok: boolean;
+  scenes: ExchangeScene[];
+  title?: string;
+  error?: string;
+}
+
+export interface RemakeCreateResult {
+  ok: boolean;
+  drama_id?: string;
+  shots?: number;
+  status?: string;
+  error?: string;
 }
 
 // ─── API 基础 ──────────────────────────────────────────────────────────────
@@ -916,9 +1102,22 @@ export async function voiceAction(
     action: 'settings' | 'synthesize' | 'synthesize_all' | 'reset';
     shot_index?: number;
     voice_map?: Record<string, string>;
+    voice_profiles?: Record<string, DramaVoiceProfile> | null;
     bgm_file?: string;
     bgm_volume?: number;
-    global_seed?: number;
+    bgm_loop?: boolean;
+    bgm_fade_in?: number;
+    bgm_fade_out?: number;
+    bgm_ducking?: number;
+    loudness_target?: number;
+    keep_native_audio?: boolean;
+    native_audio_mode?: 'replace' | 'mix';
+    language?: string;
+    style_prompt?: string;
+    speech_rate?: number;
+    pause_ms?: number;
+    reaction_tail?: number;
+    global_seed?: number | null;
     retry_failed?: boolean;
   },
 ): Promise<{ ok: boolean; queued?: number; error?: string; [k: string]: unknown }> {
@@ -932,10 +1131,22 @@ export async function voiceAction(
   return { ok: true, ...data };
 }
 
-/** 逐镜设置（只允许种子与说话人，宿主侧有白名单校验）。 */
+/** 逐镜设置（宿主侧有白名单校验：种子 / 说话人 / 音效 / 对白滤镜 / 声线覆盖 / 节奏）。 */
 export async function updateShotSettings(
   dramaId: string,
-  payload: { shot_index: number; seed?: number | null; dialogue_speaker?: string },
+  payload: {
+    shot_index: number;
+    seed?: number | null;
+    dialogue_speaker?: string;
+    audio_fx?: string | null;
+    sfx?: DramaSfxItem[] | null;
+    voice_provider?: string | null;
+    voice_profile?: DramaVoiceProfile | null;
+    pause_ms?: number | null;
+    reaction_tail?: number | null;
+    speech_rate?: number | null;
+    language?: string;
+  },
 ): Promise<{ ok: boolean; error?: string }> {
   const resp = await fetch(`${API_BASE}/drama/${dramaId}/shot`, {
     method: 'POST',
@@ -1284,4 +1495,377 @@ export function generateDramaId(): string {
     '_' +
     Math.random().toString(36).slice(2, 8)
   );
+}
+
+// ─── 1.4.0 · P8 音频 / 审阅批注 / 交换 / 质检 / 复刻 API ──────────────────────
+
+/** 统一的 JSON POST：失败时把宿主的中文错误抛给界面，绝不吞成「没反应」。 */
+async function postApi<T = any>(path: string, body?: unknown): Promise<T> {
+  const resp = await fetch(`${API_BASE}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body ?? {}),
+  })
+  const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>
+  if (!resp.ok || data?.error !== undefined) {
+    throw new Error(typeof data?.error === 'string' && data.error !== ''
+      ? data.error
+      : t('请求失败（HTTP {0}）', [resp.status]))
+  }
+  return data as T
+}
+
+function errorMessage(e: unknown, fallback: string): string {
+  return e instanceof Error ? e.message : (typeof e === 'string' && e !== '' ? e : fallback)
+}
+
+/** TTS 引擎清单 + 自定义音色库。 */
+export async function fetchTtsProviders(): Promise<{ providers: TtsProviderInfo[]; customVoices: CustomVoice[] }> {
+  const resp = await fetch(`${API_BASE}/audio/providers`)
+  const data = (await resp.json().catch(() => ({}))) as {
+    providers?: TtsProviderInfo[]; customVoices?: CustomVoice[]; error?: string
+  }
+  if (!resp.ok || data.error) throw new Error(data.error || t('读取配音引擎失败（HTTP {0}）', [resp.status]))
+  return {
+    providers: Array.isArray(data.providers) ? data.providers : [],
+    customVoices: Array.isArray(data.customVoices) ? data.customVoices : [],
+  }
+}
+
+/** 试听固定短句（最多 30 字，宿主会校验）。 */
+export async function previewTts(payload: {
+  provider: string
+  voiceId: string
+  text: string
+  speed?: number
+  pitch?: number
+  emotion?: string
+  stylePrompt?: string
+  language?: string
+}): Promise<{ audioDataUrl: string; durationMs?: number }> {
+  const data = await postApi<{ audioDataUrl?: string; durationMs?: number }>('/audio/preview', payload)
+  if (!data.audioDataUrl) throw new Error(t('试听接口没有返回音频'))
+  return { audioDataUrl: data.audioDataUrl, durationMs: data.durationMs }
+}
+
+/** 保存自定义音色到音色库。 */
+export async function saveCustomVoice(voice: {
+  name: string
+  provider: string
+  voiceId: string
+  speed?: number
+  pitch?: number
+  emotion?: string
+  stylePrompt?: string
+  language?: string
+}): Promise<{ voice?: CustomVoice }> {
+  return postApi('/audio/voice/save', { voice })
+}
+
+/** 删除自定义音色。 */
+export async function deleteCustomVoice(id: string): Promise<void> {
+  await postApi('/audio/voice/delete', { id })
+}
+
+/** 音色设计（描述 + 试听文案 → 生成音色并入音色库）。 */
+export async function designCustomVoice(payload: {
+  prompt: string
+  previewText?: string
+  name?: string
+}): Promise<{ voiceId?: string; audioDataUrl?: string; voice?: CustomVoice; warning?: string }> {
+  return postApi('/audio/voice-design', payload)
+}
+
+/** 音色复刻（上传音频 → 复刻音色）。 */
+export async function cloneCustomVoice(payload: {
+  name: string
+  audioDataUrl: string
+}): Promise<{ voiceId?: string; demoAudioDataUrl?: string; voice?: CustomVoice }> {
+  return postApi('/audio/voice-clone', payload)
+}
+
+/** 素材音频清洗（降噪 / 去齿音 / 响度归一）。返回原始结果，失败时 error 可读。 */
+export async function cleanAudioInput(
+  dataUrl: string,
+  preset: 'light' | 'medium' | 'strong',
+): Promise<{ ok: boolean; rel?: string; url?: string; bytes?: number; durationMs?: number; preset?: string; error?: string }> {
+  try {
+    const resp = await fetch(`${API_BASE}/audio/clean`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dataUrl, preset }),
+    })
+    const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>
+    if (!resp.ok || data.ok !== true) {
+      return { ok: false, error: typeof data.error === 'string' && data.error !== '' ? data.error : t('音频清洗失败（HTTP {0}）', [resp.status]) }
+    }
+    return data as { ok: boolean; rel?: string; url?: string; bytes?: number; durationMs?: number; preset?: string }
+  } catch (e) {
+    return { ok: false, error: errorMessage(e, t('音频清洗失败')) }
+  }
+}
+
+/** 曲库列表（失败返回空列表，界面显示为空曲库而不是崩）。 */
+export async function listMusicTracks(): Promise<MusicTrack[]> {
+  try {
+    const resp = await fetch(`${API_BASE}/music/library`)
+    const data = (await resp.json().catch(() => ({}))) as { tracks?: MusicTrack[] }
+    return Array.isArray(data.tracks) ? data.tracks : []
+  } catch {
+    return []
+  }
+}
+
+/** 上传曲目到曲库。 */
+export async function uploadMusicTrack(dataUrl: string, name: string): Promise<{ track?: MusicTrack; error?: string }> {
+  try {
+    const data = await postApi<{ track?: MusicTrack }>('/music/upload', { dataUrl, name })
+    return { track: data.track }
+  } catch (e) {
+    return { error: errorMessage(e, t('上传曲库失败')) }
+  }
+}
+
+/** 提交音乐生成（Mureka）。失败返回 error 可读。 */
+export async function startMusicGeneration(payload: {
+  prompt: string
+  instrumental?: boolean
+  lyrics?: string
+}): Promise<{ id?: string; status?: string; error?: string }> {
+  try {
+    const data = await postApi<{ id?: string; status?: string }>('/music/generate', payload)
+    return { id: data.id, status: data.status }
+  } catch (e) {
+    return { error: errorMessage(e, t('音乐生成提交失败')) }
+  }
+}
+
+/** 查询音乐生成任务。 */
+export async function getMusicGeneration(id: string): Promise<{
+  ok: boolean; id?: string; status?: string; message?: string | null; error?: string | null; track?: MusicTrack | null
+}> {
+  try {
+    const resp = await fetch(`${API_BASE}/music/status?id=${encodeURIComponent(id)}`)
+    const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>
+    if (!resp.ok) {
+      return { ok: false, status: 'failed', error: typeof data.error === 'string' ? data.error : t('查询音乐任务失败（HTTP {0}）', [resp.status]) }
+    }
+    return {
+      ok: true,
+      id: typeof data.id === 'string' ? data.id : id,
+      status: typeof data.status === 'string' ? data.status : 'running',
+      message: typeof data.message === 'string' ? data.message : null,
+      error: typeof data.error === 'string' ? data.error : null,
+      track: (data.track && typeof data.track === 'object') ? data.track as MusicTrack : null,
+    }
+  } catch (e) {
+    return { ok: false, status: 'failed', error: errorMessage(e, t('查询音乐任务失败')) }
+  }
+}
+
+/** 导入 BGM（dataUrl 上传或曲库 rel）。 */
+export async function importDramaBgm(
+  dramaId: string,
+  payload: { dataUrl?: string; filename?: string; rel?: string },
+): Promise<{ bgm_file: string; url?: string; bytes?: number }> {
+  return postApi(`/drama/${encodeURIComponent(dramaId)}/bgm`, payload)
+}
+
+/** 配音先行：估算每镜配音时长 vs 画面时长（只估算，不改镜头时长）。 */
+export async function runVoiceFirst(
+  dramaId: string,
+): Promise<{ shots: VoiceFirstShotResult[]; totalMs: number }> {
+  const resp = await fetch(`${API_BASE}/drama/${encodeURIComponent(dramaId)}/voice-first`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  })
+  const data = (await resp.json().catch(() => ({}))) as { shots?: VoiceFirstShotResult[]; totalMs?: number; error?: string }
+  if (!resp.ok || data.error) throw new Error(data.error || t('配音先行失败（HTTP {0}）', [resp.status]))
+  return { shots: Array.isArray(data.shots) ? data.shots : [], totalMs: Number(data.totalMs) || 0 }
+}
+
+/** 设置字幕样式（default / vertical / cinema / bilingual / karaoke）。 */
+export async function setSubtitleStyle(dramaId: string, style: string): Promise<void> {
+  await postApi(`/drama/${encodeURIComponent(dramaId)}/subtitle-style`, { style })
+}
+
+/** 翻译带台词的镜头（写入 task.translations[lang]）。 */
+export async function translateDramaLines(
+  dramaId: string,
+  lang: string,
+): Promise<{ lines: TranslateLine[]; warnings?: string[] }> {
+  const resp = await fetch(`${API_BASE}/drama/${encodeURIComponent(dramaId)}/translate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ lang }),
+  })
+  const data = (await resp.json().catch(() => ({}))) as {
+    lines?: TranslateLine[]; warnings?: string[]; error?: string
+  }
+  if (!resp.ok || data.error) throw new Error(data.error || t('翻译失败（HTTP {0}）', [resp.status]))
+  return { lines: Array.isArray(data.lines) ? data.lines : [], warnings: data.warnings }
+}
+
+/** 审阅批注动作（add / resolve / update / delete）。 */
+export async function commentAction(
+  dramaId: string,
+  payload: {
+    action: 'add' | 'resolve' | 'update' | 'delete'
+    shot_index: number
+    version_id?: string
+    comment_id?: string
+    comment?: Record<string, unknown>
+    resolved?: boolean
+  },
+): Promise<{ comment?: DramaComment; comments?: DramaComment[]; deleted?: string }> {
+  return postApi(`/drama/${encodeURIComponent(dramaId)}/comment`, payload)
+}
+
+/** 导出全部批注为 CSV。 */
+export async function exportCommentsCsv(dramaId: string): Promise<{ csv: string; count: number }> {
+  const data = await postApi<{ csv?: string; count?: number }>(`/drama/${encodeURIComponent(dramaId)}/comments/export`, {})
+  return { csv: String(data.csv ?? ''), count: Number(data.count) || 0 }
+}
+
+/** 导出剧本/分镜交换格式（csv / edl / fcpxml）。 */
+export async function exportExchange(
+  dramaId: string,
+  format: 'csv' | 'edl' | 'fcpxml',
+): Promise<ExchangeExportResult> {
+  try {
+    const data = await postApi<{ filename?: string; content?: string }>('/exchange/export', { drama_id: dramaId, format })
+    return { ok: true, filename: String(data.filename || ''), content: String(data.content || '') }
+  } catch (e) {
+    return { ok: false, filename: '', content: '', error: errorMessage(e, t('导出失败')) }
+  }
+}
+
+/** 导入 Fountain / FDX 文本。 */
+export async function importExchangeFile(
+  format: 'fountain' | 'fdx',
+  text: string,
+): Promise<ExchangeImportResult> {
+  try {
+    const data = await postApi<{ scenes?: ExchangeScene[]; title?: string }>('/exchange/import', { format, text })
+    return {
+      ok: true,
+      scenes: Array.isArray(data.scenes) ? data.scenes : [],
+      ...(typeof data.title === 'string' && data.title !== '' ? { title: data.title } : {}),
+    }
+  } catch (e) {
+    return { ok: false, scenes: [], error: errorMessage(e, t('导入失败')) }
+  }
+}
+
+/** 成片导出：剪映草稿（beta）/ 剪辑素材包。 */
+export async function exportJianying(
+  dramaId: string,
+  kind: 'draft' | 'clip-pack',
+): Promise<JianyingExportResult> {
+  try {
+    const data = await postApi<JianyingExportResult>('/jianying/export', { drama_id: dramaId, kind })
+    return { ...data, ok: true }
+  } catch (e) {
+    return { ok: false, error: errorMessage(e, t('导出失败')) }
+  }
+}
+
+/** 成片质检 3.0（只给建议，不改任务状态）。 */
+export async function runReconCheck(dramaId: string): Promise<ReconResult> {
+  try {
+    const resp = await fetch(`${API_BASE}/recon/check`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ drama_id: dramaId }),
+    })
+    const data = (await resp.json().catch(() => ({}))) as { ok?: boolean; report?: ReconReport; error?: string }
+    if (!resp.ok || data.ok !== true) {
+      return {
+        ok: false,
+        error: data.error || t('成片质检失败（HTTP {0}）', [resp.status]),
+        ...(data.report ? { report: data.report } : {}),
+      }
+    }
+    return { ok: true, ...(data.report ? { report: data.report } : {}) }
+  } catch (e) {
+    return { ok: false, error: errorMessage(e, t('成片质检失败')) }
+  }
+}
+
+/** 视频解析镜头清单 → 新建复刻项目。 */
+export async function createRemakeProject(payload: {
+  title?: string
+  source_name?: string
+  ratio?: string
+  shots: Array<{ start: number; end: number; prompt?: string; action?: string; thumb?: string }>
+  duration_sec?: number
+}): Promise<RemakeCreateResult> {
+  try {
+    const data = await postApi<{ drama_id?: string; shots?: number; status?: string }>('/remake/create', payload)
+    return {
+      ok: true,
+      drama_id: typeof data.drama_id === 'string' ? data.drama_id : undefined,
+      shots: Number(data.shots) || 0,
+      status: typeof data.status === 'string' ? data.status : undefined,
+    }
+  } catch (e) {
+    return { ok: false, error: errorMessage(e, t('新建复刻项目失败')) }
+  }
+}
+
+/**
+ * 客户端生成文本文件并触发下载（CSV / EDL / FCPXML / JSON）。
+ * 用 Blob URL → 临时 <a download>；不依赖宿主文件服务。
+ */
+export function downloadTextFile(filename: string, content: string, mime: string = 'text/plain;charset=utf-8'): boolean {
+  try {
+    if (typeof document === 'undefined') return false
+    let url = ''
+    if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      url = URL.createObjectURL(new Blob([content], { type: mime }))
+    } else {
+      url = `data:${mime},${encodeURIComponent(content)}`
+    }
+    const a = document.createElement('a')
+    a.href = url
+    a.download = filename || 'download.txt'
+    a.style.display = 'none'
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    if (url.startsWith('blob:') && typeof URL.revokeObjectURL === 'function') {
+      setTimeout(() => { try { URL.revokeObjectURL(url) } catch { /* ignore */ } }, 2000)
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 把 File 读成 data URL（上传 BGM / 音色复刻 / 曲库 / 音频清洗共用）。 */
+export function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    try {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result ?? ''))
+      reader.onerror = () => reject(new Error(t('读取文件失败')))
+      reader.readAsDataURL(file)
+    } catch (e) {
+      reject(e instanceof Error ? e : new Error(t('读取文件失败')))
+    }
+  })
+}
+
+/** 把镜头清单草稿拼成脚本正文（Fountain/FDX 导入与复刻共用）。 */
+export function scenesToScriptText(scenes: ExchangeScene[]): string {
+  const parts: string[] = []
+  for (const scene of scenes) {
+    const block: string[] = []
+    if (scene.heading) block.push(scene.heading)
+    if (scene.action) block.push(scene.action)
+    if (scene.dialogue) block.push(scene.dialogue)
+    if (block.length > 0) parts.push(block.join('\n'))
+  }
+  return parts.join('\n\n')
 }

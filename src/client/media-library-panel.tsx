@@ -20,6 +20,18 @@ import { createElement, useEffect, useRef, useState } from './react-shim.ts'
 import { t } from './i18n.ts'
 import { injectStyles } from './styles.ts'
 import { copyTextToClipboard } from './file-actions'
+import { AgnesImage } from './drag-image.tsx'
+import { openMediaInSidebar } from './sidebar-tab.tsx'
+import { openPanelPage } from './nav-bus.ts'
+import {
+  ALL_PROJECTS,
+  ProjectBar,
+  UNASSIGNED_PROJECT,
+  loadProjects,
+  readStoredProject,
+  writeStoredProject,
+  type ProjectView,
+} from './project-bar.tsx'
 
 /** 契约：`GET /agnes-studio/api/media/index` 返回的 items 元素。 */
 export interface MediaLibraryItem {
@@ -35,6 +47,16 @@ export interface MediaLibraryItem {
   bytes: number
   /** 修改时间；单位按秒或毫秒都能容错（见 fmtTime）。 */
   mtime: number
+  /** 1.4.0 D7：侧车里的用户标签（没有侧车时为空数组）。 */
+  tags?: string[]
+  /** 1.4.0 D7：侧车里的备注。 */
+  note?: string
+  /** 1.4.0 D1：侧车里的来源 URL。 */
+  sourceUrl?: string
+  /** 1.4.0 D5：侧车里的项目 id。 */
+  projectId?: string
+  /** 1.4.0 D1：配方参数摘要（prompt / model / size …）。 */
+  params?: Record<string, unknown>
 }
 
 /** 本页 props。 */
@@ -49,6 +71,11 @@ export interface MediaLibraryProps {
 
 /** 索引接口地址（与宿主契约逐字一致）。 */
 const INDEX_API = '/agnes-studio/api/media/index'
+/** 1.4.0 · 存储统计 / 清理 / 资产元数据 / 参数读取。 */
+const STORAGE_STATS_API = '/agnes-studio/api/storage/stats'
+const STORAGE_CLEANUP_API = '/agnes-studio/api/storage/cleanup'
+const ASSET_META_API = '/agnes-studio/api/asset/meta'
+const ASSET_INSPECT_API = '/agnes-studio/api/asset/inspect'
 /** 1.3.0：质量评分（ffmpeg 本地指标）/ 美学分（视觉模型）接口。 */
 const QUALITY_SCORE_API = '/agnes-studio/api/quality/score'
 const QUALITY_VISION_API = '/agnes-studio/api/quality/vision'
@@ -112,13 +139,19 @@ function isMediaLibraryItem(v: unknown): v is MediaLibraryItem {
  * 读一次产物索引。
  * @param source - 来源目录名；`all` 表示不筛。
  * @param q - 关键词（服务端过滤，见契约 q 参数）。
+ * @param projectFilter - 项目筛选：'all' / 'unassigned' / 项目 id。
+ * @param tag - 标签筛选（空串不筛）。
  * @returns 三态结果；网络/契约问题一律落成 failed，不向渲染层抛异常。
  */
-async function loadIndex(source: string, q: string): Promise<LoadOutcome> {
+async function loadIndex(source: string, q: string, projectFilter = ALL_PROJECTS, tag = ''): Promise<LoadOutcome> {
   try {
     const params = new URLSearchParams()
     if (source !== 'all') params.set('source', source)
     if (q) params.set('q', q)
+    if (tag !== '' && tag !== 'all') params.set('tag', tag)
+    if (projectFilter !== ALL_PROJECTS && projectFilter !== UNASSIGNED_PROJECT && projectFilter !== '') {
+      params.set('projectId', projectFilter)
+    }
     params.set('limit', String(PAGE_LIMIT))
     const resp = await fetch(`${INDEX_API}?${params.toString()}`, { credentials: 'same-origin' })
     if (resp.status === 404) return { state: 'unsupported' }
@@ -129,7 +162,10 @@ async function loadIndex(source: string, q: string): Promise<LoadOutcome> {
     if (data === null || data.ok !== true || !Array.isArray(data.items)) {
       return { state: 'failed', detail: t('响应不符合索引契约') }
     }
-    return { state: 'ok', items: (data.items as unknown[]).filter(isMediaLibraryItem) }
+    let list = (data.items as unknown[]).filter(isMediaLibraryItem)
+    // 「未归档」= 没有 projectId 的条目：宿主不支持否定过滤，客户端再筛一遍
+    if (projectFilter === UNASSIGNED_PROJECT) list = list.filter(it => it.projectId === undefined || it.projectId === '')
+    return { state: 'ok', items: list }
   } catch (e) {
     return { state: 'failed', detail: e instanceof Error ? e.message : String(e) }
   }
@@ -155,6 +191,141 @@ function fmtTime(mtime: number): string {
 function baseName(rel: string): string {
   const cut = Math.max(rel.lastIndexOf('/'), rel.lastIndexOf('\\'))
   return cut >= 0 ? rel.slice(cut + 1) : rel
+}
+
+/** 存储统计（GET /storage/stats）。 */
+interface StorageStatsView {
+  total: { bytes: number; files: number }
+  bySource?: Array<{ source: string; bytes: number; files: number }>
+}
+
+/** 字节数展示：0 也显示 0 B（看板里不能凭空消失）。 */
+function fmtSizeOrZero(bytes: number): string {
+  return fmtSize(bytes) || '0 B'
+}
+
+/** 标签输入 → 去重数组（支持英文逗号与中文逗号分隔）。 */
+function parseTagInput(text: string): string[] {
+  const out: string[] = []
+  for (const part of String(text ?? '').split(/[,，]/)) {
+    const tag = part.trim()
+    if (tag === '' || out.includes(tag)) continue
+    out.push(tag)
+  }
+  return out
+}
+
+/** 参数读取结果的来源标签。 */
+const ASSET_SOURCE_LABEL: Record<string, string> = {
+  agnes: '自有（Agnes）',
+  a1111: 'A1111',
+  comfyui: 'ComfyUI',
+  unknown: '未知',
+}
+
+/** 从参数元数据里抽出的展示字段。 */
+interface InspectFields {
+  prompt?: string
+  negativePrompt?: string
+  model?: string
+  size?: string
+  ratio?: string
+  mode?: string
+  seconds?: string
+  seed?: number
+  settings?: string
+}
+
+function isPlainRecord(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === 'object' && !Array.isArray(v)
+}
+
+/** ComfyUI 的 prompt 是节点图：尽量捞出文本输入（找不到就留给原始 JSON）。 */
+function collectComfyTexts(node: unknown, depth = 0, out: string[] = []): string[] {
+  if (depth > 6 || node === null || node === undefined) return out
+  if (Array.isArray(node)) {
+    for (const item of node) collectComfyTexts(item, depth + 1, out)
+    return out
+  }
+  if (!isPlainRecord(node)) return out
+  for (const [key, value] of Object.entries(node)) {
+    if (typeof value === 'string' && /^(text|prompt|positive|negative|Text)$/i.test(key) && value.trim() !== '') {
+      if (out.length < 4 && !out.includes(value) && value.length <= 4000) out.push(value)
+    } else {
+      collectComfyTexts(value, depth + 1, out)
+    }
+  }
+  return out
+}
+
+/**
+ * 把 /asset/inspect 返回的 meta 归一成展示字段。
+ * 来源可能是自有侧车（recipe / params）、A1111（prompt + settings 文本）或 ComfyUI（节点图）。
+ */
+function extractInspectFields(meta: unknown): InspectFields {
+  const out: InspectFields = {}
+  if (!isPlainRecord(meta)) return out
+  const recipe = isPlainRecord(meta.recipe) ? meta.recipe : {}
+  const params = isPlainRecord(meta.params) ? meta.params : {}
+  const pick = (key: string): unknown => (recipe[key] !== undefined
+    ? recipe[key]
+    : params[key] !== undefined
+      ? params[key]
+      : meta[key])
+  const prompt = pick('prompt')
+  if (typeof prompt === 'string' && prompt.trim() !== '') out.prompt = prompt
+  else if (isPlainRecord(prompt)) {
+    const texts = collectComfyTexts(prompt)
+    if (texts.length > 0) out.prompt = texts.join('\n')
+  }
+  const negative = pick('negativePrompt')
+  if (typeof negative === 'string' && negative.trim() !== '') out.negativePrompt = negative
+  for (const key of ['model', 'size', 'ratio', 'mode'] as const) {
+    const value = pick(key)
+    if (typeof value === 'string' && value.trim() !== '') out[key] = value.trim()
+    else if (typeof value === 'number' && Number.isFinite(value)) out[key] = String(value)
+  }
+  const seconds = pick('seconds')
+  if (typeof seconds === 'string' && seconds.trim() !== '') out.seconds = seconds.trim()
+  else if (typeof seconds === 'number' && Number.isFinite(seconds)) out.seconds = String(seconds)
+  const seed = pick('seed')
+  if (typeof seed === 'number' && Number.isFinite(seed)) out.seed = seed
+  else if (typeof seed === 'string' && /^\d+$/.test(seed.trim())) out.seed = Number(seed.trim())
+  // A1111：prompt 已在 meta.prompt；参数在 settings 文本里（"Steps: 20, Seed: 123, Size: 512x512, Model: ..."）
+  const settings = typeof meta.settings === 'string' ? meta.settings : ''
+  if (settings !== '') {
+    out.settings = settings
+    if (out.size === undefined) {
+      const m = /(?:^|,\s*)Size:\s*([^,]+)/i.exec(settings)
+      if (m) out.size = m[1]!.trim()
+    }
+    if (out.seed === undefined) {
+      const m = /(?:^|,\s*)Seed:\s*(\d+)/i.exec(settings)
+      if (m) out.seed = Number(m[1])
+    }
+    if (out.model === undefined) {
+      const m = /(?:^|,\s*)Model:\s*([^,]+)/i.exec(settings)
+      if (m) out.model = m[1]!.trim()
+    }
+  }
+  if (out.prompt === undefined && typeof meta.parameters === 'string') {
+    const raw = meta.parameters
+    const cut = raw.search(/\n(?:Negative prompt:|Steps:\s)/)
+    const text = (cut >= 0 ? raw.slice(0, cut) : raw).trim()
+    if (text !== '') out.prompt = text
+  }
+  return out
+}
+
+/** 一条产物参数读取的视图态。 */
+interface InspectState {
+  rel: string
+  name: string
+  busy: boolean
+  ok: boolean
+  source: string
+  meta?: Record<string, unknown>
+  error?: string
 }
 
 /**
@@ -198,6 +369,23 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
   const [visionMap, setVisionMap] = useState({} as Record<string, VisionEntry>)
   /** 请求序号：防抖连续触发时，只认最后一次的响应。 */
   const seqRef = useRef(0)
+  /** ── 1.4.0 D5 项目层 ── */
+  const [projects, setProjects] = useState([] as ProjectView[])
+  const [projectFilter, setProjectFilter] = useState(() => readStoredProject())
+  /** ── 1.4.0 D7 标签筛选 + 存储统计 + 清理选择 ── */
+  const [tags, setTags] = useState([] as string[])
+  const [tag, setTag] = useState('all')
+  const [stats, setStats] = useState(null as StorageStatsView | null)
+  const [selected, setSelected] = useState({} as Record<string, boolean>)
+  const [cleanupBusy, setCleanupBusy] = useState(false)
+  /** ── 1.4.0 D7 资产元数据编辑（标签 / 备注 / 来源 URL）── */
+  const [editingRel, setEditingRel] = useState(null as string | null)
+  const [editTags, setEditTags] = useState('')
+  const [editNote, setEditNote] = useState('')
+  const [editSourceUrl, setEditSourceUrl] = useState('')
+  const [editBusy, setEditBusy] = useState(false)
+  /** ── 1.4.0 D1 读取参数弹窗 ── */
+  const [inspect, setInspect] = useState(null as InspectState | null)
 
   /** 弹一条 2.4s 后自动消失的提示。 */
   const flash = (msg: string): void => {
@@ -211,6 +399,49 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
     if (noticeTimer.current !== null) clearTimeout(noticeTimer.current)
   }, [])
 
+  // 1.4.0 D5：项目列表（选择器 + 「归入项目」共用一份真相）
+  useEffect(() => {
+    let alive = true
+    void loadProjects().then((list) => {
+      if (!alive) return
+      setProjects(list)
+      // 上次选的项目被删了：回落到「全部项目」，避免卡在一个不存在的筛选上
+      const stored = readStoredProject()
+      if (stored !== ALL_PROJECTS && stored !== UNASSIGNED_PROJECT && !list.some(p => p.id === stored)) {
+        setProjectFilter(ALL_PROJECTS)
+        writeStoredProject(ALL_PROJECTS)
+      }
+    })
+    return () => { alive = false }
+  }, [])
+
+  // 1.4.0 D7：存储统计（跟刷新一起更新）
+  useEffect(() => {
+    let alive = true
+    void (async () => {
+      try {
+        const resp = await fetch(STORAGE_STATS_API, { credentials: 'same-origin' })
+        if (!resp.ok) return
+        const data = await resp.json().catch(() => null) as { ok?: boolean; total?: { bytes?: number; files?: number }; bySource?: unknown } | null
+        if (!alive || data === null || data.ok !== true || data.total === undefined) return
+        setStats({
+          total: {
+            bytes: Number(data.total.bytes) || 0,
+            files: Number(data.total.files) || 0,
+          },
+          bySource: Array.isArray(data.bySource)
+            ? (data.bySource as unknown[]).filter(isPlainRecord).map((row) => ({
+                source: String(row.source ?? ''),
+                bytes: Number(row.bytes) || 0,
+                files: Number(row.files) || 0,
+              }))
+            : undefined,
+        })
+      } catch { /* 统计失败不影响产物列表 */ }
+    })()
+    return () => { alive = false }
+  }, [reloadToken])
+
   // 关键词防抖：每敲一个字都打一次宿主接口没有意义（扫描是同步 IO）。
   // Enter 在 onKeyDown 里直接推进 appliedQuery，不等这 400ms。
   useEffect(() => {
@@ -218,12 +449,12 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
     return () => clearTimeout(t)
   }, [query])
 
-  // 真正的读取：来源 / 关键词 / 手动刷新 任一变化都重读一次。
+  // 真正的读取：来源 / 关键词 / 项目 / 标签 / 手动刷新 任一变化都重读一次。
   useEffect(() => {
     let alive = true
     const seq = ++seqRef.current
     setStatus('loading')
-    void loadIndex(source, appliedQuery).then((outcome) => {
+    void loadIndex(source, appliedQuery, projectFilter, tag === 'all' ? '' : tag).then((outcome) => {
       // 已经被后来的请求取代，或组件已卸载：丢弃，避免旧响应盖掉新响应
       if (!alive || seq !== seqRef.current) return
       if (outcome.state === 'ok') {
@@ -232,6 +463,13 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
         setSources((prev: string[]) => {
           const seen = new Set(prev)
           for (const it of outcome.items) if (it.source) seen.add(it.source)
+          return [...seen].sort()
+        })
+        setTags((prev: string[]) => {
+          const seen = new Set(prev)
+          for (const it of outcome.items) {
+            if (Array.isArray(it.tags)) for (const tg of it.tags) if (typeof tg === 'string' && tg !== '') seen.add(tg)
+          }
           return [...seen].sort()
         })
         setStatus('ready')
@@ -244,7 +482,7 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
       }
     })
     return () => { alive = false }
-  }, [source, appliedQuery, reloadToken])
+  }, [source, appliedQuery, projectFilter, tag, reloadToken])
 
   /** 立即搜索（回车 / 搜索按钮）：推进关键词并强制重读一次。 */
   const applyNow = (): void => {
@@ -255,7 +493,194 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
   /** 手动刷新：清掉已知的坏图标记再重读（文件可能又回来了）。 */
   const reload = (): void => {
     setBroken({})
+    setSelected({})
     setReloadToken((t: number) => t + 1)
+  }
+
+  /** 切换清理选择。 */
+  const toggleSelect = (rel: string, checked: boolean): void => {
+    setSelected((prev: Record<string, boolean>) => {
+      const next = { ...prev }
+      if (checked) next[rel] = true
+      else delete next[rel]
+      return next
+    })
+  }
+
+  /** 1.4.0 D5：把产物归入项目（projectId 为空串 = 取消归类）。 */
+  const assignProject = async (item: MediaLibraryItem, projectId: string): Promise<void> => {
+    try {
+      const resp = await fetch(ASSET_META_API, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rel: item.rel, projectId }),
+      })
+      const data = await resp.json().catch(() => null) as { ok?: boolean; error?: string } | null
+      if (!resp.ok || data === null || data.ok !== true) {
+        flash(t('归入项目失败：{0}', [data?.error || `HTTP ${resp.status}`]))
+        return
+      }
+      const project = projects.find((p: ProjectView) => p.id === projectId)
+      flash(projectId === ''
+        ? t('已取消项目归类')
+        : t('已归入项目「{0}」', [project?.name ?? projectId]))
+      reload()
+    } catch (e) {
+      flash(t('归入项目失败：{0}', [e instanceof Error ? e.message : String(e)]))
+    }
+  }
+
+  /** 1.4.0 D7：打开卡片内的资产编辑（标签 / 备注 / 来源 URL）。 */
+  const startEdit = (item: MediaLibraryItem): void => {
+    setEditingRel(item.rel)
+    setEditTags(Array.isArray(item.tags) ? item.tags.join(', ') : '')
+    setEditNote(typeof item.note === 'string' ? item.note : '')
+    setEditSourceUrl(typeof item.sourceUrl === 'string' ? item.sourceUrl : '')
+  }
+
+  const cancelEdit = (): void => {
+    setEditingRel(null)
+    setEditTags('')
+    setEditNote('')
+    setEditSourceUrl('')
+  }
+
+  /** 保存资产元数据（POST /asset/meta），成功后刷新列表。 */
+  const saveMeta = async (item: MediaLibraryItem): Promise<void> => {
+    if (editBusy) return
+    setEditBusy(true)
+    try {
+      const resp = await fetch(ASSET_META_API, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rel: item.rel,
+          tags: parseTagInput(editTags),
+          note: editNote,
+          sourceUrl: editSourceUrl.trim(),
+        }),
+      })
+      const data = await resp.json().catch(() => null) as { ok?: boolean; error?: string } | null
+      if (!resp.ok || data === null || data.ok !== true) {
+        flash(t('保存失败：{0}', [data?.error || `HTTP ${resp.status}`]))
+        return
+      }
+      flash(t('已保存标签 / 备注'))
+      cancelEdit()
+      reload()
+    } catch (e) {
+      flash(t('保存失败：{0}', [e instanceof Error ? e.message : String(e)]))
+    } finally {
+      setEditBusy(false)
+    }
+  }
+
+  /** 1.4.0 D7：清理所选（移动到回收站，二次确认；确认后刷新列表）。 */
+  const cleanupSelected = async (): Promise<void> => {
+    if (cleanupBusy) return
+    const rels = visibleItems.filter((it: MediaLibraryItem) => selected[it.rel] === true).map((it: MediaLibraryItem) => it.rel)
+    if (rels.length === 0) { flash(t('先勾选要清理的产物')); return }
+    if (rels.length > 500) { flash(t('一次最多清理 500 个文件，请分批选择')); return }
+    let confirmed = true
+    try {
+      confirmed = typeof window === 'undefined' || typeof window.confirm !== 'function'
+        ? true
+        : window.confirm(t('确定把选中的 {0} 个产物移到回收站吗？只移动文件（含侧车），不会立即删除，但列表里将不再出现。', [rels.length]))
+    } catch { confirmed = true }
+    if (!confirmed) return
+    setCleanupBusy(true)
+    try {
+      const resp = await fetch(STORAGE_CLEANUP_API, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rels }),
+      })
+      const data = await resp.json().catch(() => null) as {
+        ok?: boolean
+        moved?: unknown[]
+        failed?: unknown[]
+        error?: string
+      } | null
+      if (!resp.ok || data === null || data.ok !== true) {
+        flash(t('清理失败：{0}', [data?.error || `HTTP ${resp.status}`]))
+        return
+      }
+      const moved = Array.isArray(data.moved) ? data.moved.length : 0
+      const failed = Array.isArray(data.failed) ? data.failed.length : 0
+      flash(failed > 0
+        ? t('已清理 {0} 个，{1} 个失败', [moved, failed])
+        : t('已清理 {0} 个产物（移入回收站）', [moved]))
+      setSelected({})
+      reload()
+    } catch (e) {
+      flash(t('清理失败：{0}', [e instanceof Error ? e.message : String(e)]))
+    } finally {
+      setCleanupBusy(false)
+    }
+  }
+
+  /**
+   * 1.4.0 B9：在右侧栏打开；服务不可用或类型不支持时回退页内查看器（不报错）。
+   */
+  const openInSidebar = (item: MediaLibraryItem): void => {
+    let opened = false
+    if (item.kind !== 'other' && item.url !== '') {
+      opened = openMediaInSidebar(item.url, item.kind === 'video' ? 'video' : 'image', baseName(item.rel))
+    }
+    if (!opened) {
+      setZoom(item)
+      setZoomBroken(false)
+    }
+  }
+
+  /** 1.4.0 D1：读取产物内嵌/侧车参数。 */
+  const runInspect = async (item: MediaLibraryItem): Promise<void> => {
+    setInspect({ rel: item.rel, name: baseName(item.rel), busy: true, ok: false, source: 'unknown' })
+    try {
+      const resp = await fetch(ASSET_INSPECT_API, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rel: item.rel }),
+      })
+      const data = await resp.json().catch(() => null) as {
+        ok?: boolean
+        source?: string
+        meta?: Record<string, unknown>
+        error?: string
+      } | null
+      if (!resp.ok || data === null || data.ok !== true) {
+        setInspect({
+          rel: item.rel,
+          name: baseName(item.rel),
+          busy: false,
+          ok: false,
+          source: typeof data?.source === 'string' ? data.source : 'unknown',
+          error: data?.error || t('读取参数失败（HTTP {0}）', [resp.status]),
+        })
+        return
+      }
+      setInspect({
+        rel: item.rel,
+        name: baseName(item.rel),
+        busy: false,
+        ok: true,
+        source: typeof data.source === 'string' ? data.source : 'unknown',
+        meta: isPlainRecord(data.meta) ? data.meta : undefined,
+      })
+    } catch (e) {
+      setInspect({
+        rel: item.rel,
+        name: baseName(item.rel),
+        busy: false,
+        ok: false,
+        source: 'unknown',
+        error: e instanceof Error ? e.message : String(e),
+      })
+    }
   }
 
   /** 插入参考图（幂等：已在里面的不再重复插）。 */
@@ -427,14 +852,40 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
           ? createElement('span', { className: 'agnes-lib-video-mark' }, '🎬')
           : item.kind === 'other'
             ? createElement('span', { className: 'agnes-lib-file-mark', title: item.rel }, '📄')
-            : createElement('img', {
+            : createElement(AgnesImage, {
                 src: item.url,
                 alt: '',
-                loading: 'lazy',
                 onError: () => { markBroken(item.rel) },
               }),
       ),
-      createElement('div', { className: 'agnes-lib-name', title: item.rel }, baseName(item.rel)),
+      createElement('div', { style: { display: 'flex', alignItems: 'center', gap: '4px' } },
+        createElement('input', {
+          type: 'checkbox',
+          checked: selected[item.rel] === true,
+          title: t('选中用于清理（移入回收站）'),
+          'aria-label': t('选择 {0}', [baseName(item.rel)]),
+          style: { flex: '0 0 auto', margin: 0 },
+          onChange: (e: Event) => { toggleSelect(item.rel, (e.target as HTMLInputElement).checked) },
+          onClick: (e: Event) => { e.stopPropagation() },
+        }),
+        createElement('div', { className: 'agnes-lib-name', title: item.rel }, baseName(item.rel)),
+      ),
+      // ── 1.4.0 D7：标签 / 备注摘要 ──
+      (Array.isArray(item.tags) && item.tags.length > 0) || (typeof item.note === 'string' && item.note !== '')
+        ? createElement('div', {
+            style: { display: 'flex', flexWrap: 'wrap', gap: '3px', padding: '0 2px', fontSize: '10px', lineHeight: 1.5, color: 'var(--ag-text-3, #6e80a3)' },
+          },
+            ...(Array.isArray(item.tags) ? item.tags : []).slice(0, 4).map((tg: string) =>
+              createElement('span', {
+                key: tg,
+                style: { padding: '0 5px', borderRadius: '999px', border: '1px solid var(--ag-line, rgba(255,255,255,0.14))' },
+              }, '#' + tg),
+            ),
+            typeof item.note === 'string' && item.note !== ''
+              ? createElement('span', { title: item.note, style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '100%' } }, item.note)
+              : null,
+          )
+        : null,
       // ── 1.3.0 评分徽标（质量分 + 美学分）──
       (q !== undefined || v !== undefined)
         ? createElement('div', {
@@ -493,7 +944,85 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
           title: t('放大查看'),
           onClick: () => { setZoom(item); setZoomBroken(false) },
         }, t('大图')),
+        // 1.4.0 B9：在右侧栏打开；返回 false 时回退页内查看器
+        createElement('button', {
+          className: 'agnes-lib-act',
+          title: t('在右侧栏打开'),
+          onClick: () => { openInSidebar(item) },
+        }, t('右侧栏')),
+        // 1.4.0 D7：编辑标签 / 备注 / 来源 URL
+        createElement('button', {
+          className: 'agnes-lib-act',
+          title: t('编辑标签 / 备注 / 来源 URL'),
+          onClick: () => {
+            if (editingRel === item.rel) cancelEdit()
+            else startEdit(item)
+          },
+        }, editingRel === item.rel ? t('收起') : t('编辑')),
+        // 1.4.0 D1：读取内嵌/侧车参数（图片卡片）
+        isImg
+          ? createElement('button', {
+              className: 'agnes-lib-act',
+              title: t('读取文件里的提示词 / 种子 / 尺寸等参数'),
+              onClick: () => { void runInspect(item) },
+            }, t('读取参数'))
+          : null,
       ),
+      // ── 1.4.0 D5：归入项目 ──
+      projects.length > 0
+        ? createElement('select', {
+            className: 'agnes-lib-select',
+            style: { width: '100%', maxWidth: '100%', fontSize: '10px', padding: '2px 4px' },
+            value: typeof item.projectId === 'string' ? item.projectId : '',
+            title: t('归入项目'),
+            'aria-label': t('归入项目'),
+            onChange: (e: Event) => { void assignProject(item, (e.target as HTMLSelectElement).value) },
+          },
+            createElement('option', { value: '' }, t('未归入项目')),
+            ...projects.map((p: ProjectView) => createElement('option', { key: p.id, value: p.id }, p.name)),
+          )
+        : null,
+      // ── 1.4.0 D7：内联资产编辑 ──
+      editingRel === item.rel
+        ? createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px', padding: '4px 0' } },
+            createElement('input', {
+              className: 'agnes-lib-search',
+              style: { fontSize: '10.5px', padding: '3px 6px' },
+              value: editTags,
+              placeholder: t('标签（逗号分隔）'),
+              'aria-label': t('标签'),
+              onChange: (e: Event) => setEditTags((e.target as HTMLInputElement).value),
+            }),
+            createElement('input', {
+              className: 'agnes-lib-search',
+              style: { fontSize: '10.5px', padding: '3px 6px' },
+              value: editNote,
+              placeholder: t('备注'),
+              'aria-label': t('备注'),
+              onChange: (e: Event) => setEditNote((e.target as HTMLInputElement).value),
+            }),
+            createElement('input', {
+              className: 'agnes-lib-search',
+              style: { fontSize: '10.5px', padding: '3px 6px' },
+              value: editSourceUrl,
+              placeholder: t('来源 URL（http/https）'),
+              'aria-label': t('来源 URL'),
+              onChange: (e: Event) => setEditSourceUrl((e.target as HTMLInputElement).value),
+            }),
+            createElement('div', { style: { display: 'flex', gap: '4px' } },
+              createElement('button', {
+                className: 'agnes-lib-act',
+                disabled: editBusy,
+                onClick: () => { void saveMeta(item) },
+              }, t('保存')),
+              createElement('button', {
+                className: 'agnes-lib-act',
+                disabled: editBusy,
+                onClick: cancelEdit,
+              }, t('取消')),
+            ),
+          )
+        : null,
       // ── 1.3.0 美学分 / 参考图（只给图片类条目）──
       isImg
         ? createElement('div', { className: 'agnes-lib-card-actions' },
@@ -535,7 +1064,7 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
       return createElement('div', { className: 'agnes-lib-state' },
         createElement('div', { className: 'agnes-lib-state-title' }, t('暂无产物')),
         createElement('div', { className: 'agnes-lib-state-detail' },
-          appliedQuery || source !== 'all'
+          appliedQuery || source !== 'all' || projectFilter !== ALL_PROJECTS || tag !== 'all'
             ? t('当前筛选下没有匹配的文件，换个来源或关键词试试')
             : t('生成过的图片 / 视频会落在宿主产物目录里，这里还没有扫到')),
         createElement('button', {
@@ -557,9 +1086,28 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
   }
 
   const hiddenCount = items.length - visibleItems.length
+  const selectedCount = visibleItems.filter((it: MediaLibraryItem) => selected[it.rel] === true).length
   const refLabel = referenceUrl !== ''
     ? (items.find((it: MediaLibraryItem) => it.url === referenceUrl)?.rel ?? baseName(referenceUrl))
     : ''
+  const inspectFields: InspectFields = inspect !== null && inspect.meta !== undefined ? extractInspectFields(inspect.meta) : {}
+  /** 1.4.0 D1：回填到生图页（事件 + 切页；仅回填，不自动生成）。 */
+  const fillImageFromInspect = (): void => {
+    if (inspect === null) return
+    if (inspectFields.prompt === undefined) { flash(t('没有可回填的提示词')); return }
+    const detail: Record<string, unknown> = { prompt: inspectFields.prompt }
+    if (inspectFields.model !== undefined) detail.model = inspectFields.model
+    if (inspectFields.size !== undefined) detail.size = inspectFields.size
+    if (inspectFields.ratio !== undefined) detail.ratio = inspectFields.ratio
+    try {
+      window.dispatchEvent(new CustomEvent('agnes-fill-prompt', { detail }))
+    } catch (error) {
+      console.warn('[dsh-agnes-studio] agnes-fill-prompt dispatch failed:', error)
+    }
+    setInspect(null)
+    openPanelPage('image')
+    flash(t('已回填到生图页（未自动生成）'))
+  }
 
   return createElement('div', {
     className: 'agnes-lib',
@@ -568,14 +1116,30 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
     style: { flex: '1', minHeight: 0, display: 'flex', flexDirection: 'column', position: 'relative', overflow: 'hidden' },
   },
     // ── 标题行 ──
-    createElement('div', { className: 'agnes-lib-head' },
+    createElement('div', { className: 'agnes-lib-head', style: { flexWrap: 'wrap' } },
       createElement('span', { className: 'agnes-lib-title' }, t('生成产物')),
       createElement('span', { className: 'agnes-lib-count' },
         status === 'ready' ? t('{0} 项', [items.length]) : ''),
+      // 1.4.0 D7：存储占用看板（总量 + 按来源明细放 title）
+      stats !== null
+        ? createElement('span', {
+            className: 'agnes-lib-count',
+            title: (stats.bySource ?? []).map((s: { source: string; bytes: number; files: number }) => `${s.source}: ${fmtSizeOrZero(s.bytes)} / ${s.files}`).join('\n') || t('存储占用'),
+          }, t('存储 {0} · {1} 个文件', [fmtSizeOrZero(stats.total.bytes), stats.total.files]))
+        : null,
       hiddenCount > 0 ? createElement('span', { className: 'agnes-lib-hidden' },
         t('{0} 张加载失败已隐藏', [hiddenCount])) : null,
       notice ? createElement('span', { className: 'agnes-lib-notice' }, notice) : null,
       createElement('div', { className: 'agnes-lib-head-spacer' }),
+      // 1.4.0 D7：清理所选（移到回收站，二次确认）
+      createElement('button', {
+        className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+        disabled: cleanupBusy || selectedCount === 0,
+        title: selectedCount === 0
+          ? t('先在卡片上勾选要清理的产物')
+          : t('把选中的 {0} 个产物移到回收站（会二次确认）', [selectedCount]),
+        onClick: () => { void cleanupSelected() },
+      }, cleanupBusy ? t('清理中…') : t('清理所选（{0}）', [selectedCount])),
       createElement('button', {
         className: 'agnes-btn agnes-btn-sm agnes-btn-primary',
         disabled: qualityBusy || scoreTargets.length === 0,
@@ -596,8 +1160,20 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
       }, t('刷新')),
     ),
 
+    // ── 1.4.0 D5：项目栏（全部 / 未归档 / 各项目 + 新建 + 删除）──
+    createElement(ProjectBar, {
+      projects,
+      value: projectFilter,
+      onValueChange: (value: string) => {
+        setProjectFilter(value)
+        setSelected({})
+      },
+      onProjectsChange: (list: ProjectView[]) => { setProjects(list) },
+      flash,
+    }),
+
     // ── 筛选行：来源下拉 + 关键词（服务端 q）──
-    createElement('div', { className: 'agnes-lib-bar' },
+    createElement('div', { className: 'agnes-lib-bar', style: { flexWrap: 'wrap' } },
       createElement('select', {
         className: 'agnes-lib-select',
         value: source,
@@ -606,6 +1182,18 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
       },
         createElement('option', { value: 'all' }, t('全部来源')),
         ...sources.map((s: string) => createElement('option', { key: s, value: s }, s)),
+      ),
+      // 1.4.0 D7：按标签筛选（服务端 ?tag=）
+      createElement('select', {
+        className: 'agnes-lib-select',
+        style: { maxWidth: '24%' },
+        value: tag,
+        title: t('按标签筛选'),
+        'aria-label': t('按标签筛选'),
+        onChange: (e: Event) => { setTag((e.target as HTMLSelectElement).value || 'all') },
+      },
+        createElement('option', { value: 'all' }, t('全部标签')),
+        ...tags.map((tg: string) => createElement('option', { key: tg, value: tg }, '#' + tg)),
       ),
       createElement('input', {
         className: 'agnes-lib-search',
@@ -663,12 +1251,15 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
               t('这张图加载失败'), createElement('div', { className: 'agnes-lib-state-detail' }, zoom.rel))
           : zoom.kind === 'video'
             ? createElement('video', { src: zoom.url, controls: true, className: 'agnes-lib-zoom-media' })
-            : createElement('img', {
-                src: zoom.url,
-                alt: zoom.rel,
-                className: 'agnes-lib-zoom-media',
-                onError: () => { setZoomBroken(true); markBroken(zoom.rel) },
-              }),
+            : zoom.kind === 'other'
+              ? createElement('div', { className: 'agnes-lib-zoom-broken' },
+                  t('这个文件类型无法直接预览'), createElement('div', { className: 'agnes-lib-state-detail' }, zoom.rel))
+              : createElement(AgnesImage, {
+                  src: zoom.url,
+                  alt: zoom.rel,
+                  className: 'agnes-lib-zoom-media',
+                  onError: () => { setZoomBroken(true); markBroken(zoom.rel) },
+                }),
         createElement('div', { className: 'agnes-lib-zoom-bar' },
           createElement('span', { className: 'agnes-lib-zoom-rel', title: zoom.rel }, zoom.rel),
           createElement('button', {
@@ -682,6 +1273,99 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
           createElement('button', {
             className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
             onClick: () => { setZoom(null) },
+          }, t('关闭')),
+        ),
+      ),
+    ) : null,
+
+    // ── 1.4.0 D1：参数读取遮罩（来源 + prompt / seed / size …）──
+    inspect !== null ? createElement('div', {
+      className: 'agnes-lib-zoom',
+      style: { zIndex: 35 },
+      onClick: () => { setInspect(null) },
+    },
+      createElement('div', {
+        className: 'agnes-lib-zoom-box',
+        style: { width: 'min(560px, 100%)', maxHeight: '82%', overflow: 'auto' },
+        onClick: (e: Event) => { e.stopPropagation() },
+      },
+        createElement('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+          createElement('span', { style: { fontSize: '13px', fontWeight: 600 } }, t('读取参数')),
+          createElement('span', { style: { fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', minWidth: 0 }, title: inspect.rel }, inspect.name),
+          createElement('span', {
+            style: { fontSize: '10.5px', padding: '1px 7px', borderRadius: '999px', border: '1px solid var(--ag-line, rgba(255,255,255,0.16))', color: 'var(--ag-text-2, #c3cbe0)' },
+          }, t('来源：{0}', [t(ASSET_SOURCE_LABEL[inspect.source] || inspect.source)])),
+          createElement('button', {
+            className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+            onClick: () => { setInspect(null) },
+          }, '×'),
+        ),
+        inspect.busy
+          ? createElement('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', padding: '18px 6px', color: 'var(--ag-text-3, #6e80a3)', fontSize: '12px' } },
+              createElement('span', { className: 'agnes-lib-spin' }, ''),
+              t('正在读取文件参数…'))
+          : inspect.ok === false
+            ? createElement('div', { style: { padding: '10px 6px', fontSize: '12px', color: '#ff8b8b' } }, inspect.error || t('读取参数失败'))
+            : createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: '5px', padding: '6px 2px', fontSize: '12px' } },
+                inspectFields.prompt === undefined && inspectFields.negativePrompt === undefined && inspectFields.model === undefined && inspectFields.size === undefined && inspectFields.seed === undefined
+                  ? createElement('div', { style: { fontSize: '11.5px', color: 'var(--ag-text-3, #6e80a3)' } },
+                      t('没有读到可识别的生成参数（可能不是带元数据的图片，或来源未知）。'))
+                  : null,
+                inspectFields.prompt !== undefined
+                  ? createElement('div', { style: { display: 'flex', gap: '6px', fontSize: '12px' } },
+                      createElement('span', { style: { flex: '0 0 64px', color: 'var(--ag-text-3, #6e80a3)' } }, 'PROMPT'),
+                      createElement('span', { style: { flex: '1 1 auto', whiteSpace: 'pre-wrap', wordBreak: 'break-word', userSelect: 'text' } }, inspectFields.prompt))
+                  : null,
+                inspectFields.negativePrompt !== undefined
+                  ? createElement('div', { style: { display: 'flex', gap: '6px', fontSize: '12px' } },
+                      createElement('span', { style: { flex: '0 0 64px', color: 'var(--ag-text-3, #6e80a3)' } }, 'NEGATIVE'),
+                      createElement('span', { style: { flex: '1 1 auto', whiteSpace: 'pre-wrap', wordBreak: 'break-word' } }, inspectFields.negativePrompt))
+                  : null,
+                ...[
+                  ['MODEL', inspectFields.model],
+                  ['SIZE', inspectFields.size],
+                  ['RATIO', inspectFields.ratio],
+                  ['MODE', inspectFields.mode],
+                  ['SECONDS', inspectFields.seconds],
+                  ['SEED', inspectFields.seed !== undefined ? String(inspectFields.seed) : undefined],
+                ].filter((pair): pair is [string, string] => typeof pair[1] === 'string' && pair[1] !== '')
+                  .map(([label, value]) => createElement('div', { key: label, style: { display: 'flex', gap: '6px', fontSize: '12px' } },
+                    createElement('span', { style: { flex: '0 0 64px', color: 'var(--ag-text-3, #6e80a3)' } }, label),
+                    createElement('span', { style: { flex: '1 1 auto', wordBreak: 'break-all' } }, value))),
+                inspectFields.settings !== undefined
+                  ? createElement('div', { style: { display: 'flex', gap: '6px', fontSize: '12px' } },
+                      createElement('span', { style: { flex: '0 0 64px', color: 'var(--ag-text-3, #6e80a3)' } }, 'SETTINGS'),
+                      createElement('span', { style: { flex: '1 1 auto', whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: 'var(--ag-text-3, #6e80a3)', fontSize: '11px' } }, inspectFields.settings))
+                  : null,
+                inspect.meta !== undefined
+                  ? createElement('details', { style: { marginTop: '4px' } },
+                      createElement('summary', { style: { fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)', cursor: 'pointer' } }, t('原始元数据（JSON）')),
+                      createElement('pre', {
+                        style: { margin: '4px 0 0', padding: '8px', borderRadius: '8px', background: 'rgba(0,0,0,0.25)', fontSize: '10.5px', maxHeight: '180px', overflow: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-all' },
+                      }, JSON.stringify(inspect.meta, null, 2).slice(0, 6000)))
+                  : null,
+              ),
+        createElement('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' } },
+          createElement('button', {
+            className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
+            disabled: inspectFields.prompt === undefined,
+            title: inspectFields.prompt === undefined ? t('没有可复制的提示词') : t('复制提示词到剪贴板'),
+            onClick: () => {
+              if (inspectFields.prompt === undefined) return
+              void copyTextToClipboard(inspectFields.prompt).then((ok) => {
+                flash(ok ? t('已复制提示词') : t('复制失败（当前环境不支持剪贴板或浏览器限制）'))
+              })
+            },
+          }, t('复制提示词')),
+          createElement('button', {
+            className: 'agnes-btn agnes-btn-sm agnes-btn-primary',
+            disabled: inspectFields.prompt === undefined,
+            title: inspectFields.prompt === undefined ? t('没有可回填的提示词') : t('把提示词 / 模型 / 尺寸 / 比例回填到生图页并切过去'),
+            onClick: fillImageFromInspect,
+          }, t('回填到生图')),
+          createElement('button', {
+            className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+            onClick: () => { setInspect(null) },
           }, t('关闭')),
         ),
       ),

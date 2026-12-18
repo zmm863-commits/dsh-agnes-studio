@@ -8,7 +8,7 @@
  *    插帧的输出文件与响应 URL 可反向映射到媒体路由；
  *  - 所有测试产物放在 dataRoot 下带 pid 的唯一目录里，结束时清理。
  */
-import { readFileSync, rmSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { readFileSync, rmSync, existsSync, mkdirSync, writeFileSync, mkdtempSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -17,7 +17,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const entry = pathToFileURL(join(root, 'lib', 'index.js')).href
 const clientPath = join(root, 'lib', 'client.js')
-const dataRoot = join(tmpdir(), 'dsh-agnes-studio')
+// 1.4.0 A1：数据根默认在 $DSH_PROFILE_DIR/agnes-studio（或 $DSH_HOME），不再是 /tmp。
+// 冒烟必须显式隔离：DSH_AGNES_STUDIO_DATA 指向本次测试自己的临时目录。
+const dataRoot = mkdtempSync(join(tmpdir(), 'dsh-ui13-'))
+process.env.DSH_AGNES_STUDIO_DATA = dataRoot
 
 const failures = []
 const check = (label, ok, detail) => {
@@ -306,6 +309,7 @@ try {
   // 清理测试产生的文件（agent 唯一目录 + drama 唯一目录 + 可能的 crops）
   try { rmSync(agentDir, { recursive: true, force: true }) } catch { /* ignore */ }
   try { rmSync(dramaDir, { recursive: true, force: true }) } catch { /* ignore */ }
+  try { rmSync(dataRoot, { recursive: true, force: true }) } catch { /* ignore */ }
 }
 
 // ── C. 客户端 bundle 断言：新按钮与接口路径都已进产物 ────────────────────

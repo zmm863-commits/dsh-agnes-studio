@@ -8,76 +8,44 @@
  * 「导航顺序」只有一个来源（此前两处依赖同一个数组，改一处容易忘另一处）。
  */
 import { createElement, useEffect, useRef, useState } from './react-shim.ts'
-import { t } from './i18n.ts'
+import { t, useI18n } from './i18n.ts'
 import { iconSvg } from './icons.ts'
 import { AGNES_DOCS_URL, AGNES_PLATFORM_URL, PANEL_SIZE_LABEL, PRODUCT_NAME, type PanelSize } from './constants.ts'
 import { PLUGIN_VERSION, type KeyStatus } from './studio.ts'
+import {
+  PANEL_KEY,
+  MOUNT_MODE_KEY,
+  getMountMode,
+  setMountMode,
+  subscribeMountMode,
+  toggleMountMode,
+  type MountMode,
+} from './panel-state.ts'
+import {
+  applyUpdateFromUi,
+  dismissUpdate,
+  getUpdateInfo,
+  refreshUpdateInfo,
+  subscribeUpdateInfo,
+  type UpdateInfo,
+} from './update-store.ts'
 
 // 产品名在这里再导出一次：侧栏入口的「图标 + 标签」是一对资产，都归本文件管，
 // index.ts 只从这里取，少一条跨文件 import（本项目每条带扩展名的 import 都会
 // 触发一条 TS5097 历史告警，能少一条是一条）。
 export { PRODUCT_NAME }
 
-/**
- * 面板在 DSH 里的身份：`main` 槽的 key 与 `sidebar.panellist` 的 id 必须同名，
- * 官方侧栏行按 id 找 main 页面（`layout.selectPanel(id)` 校验的就是这个 key）。
- * 与 `shell.overlay` 占用者的 `id: 'agnes-studio'` 保持一致，用户只认一个名字。
- */
-export const PANEL_KEY = 'agnes-studio'
-
-/** 显示方式：浮层（默认，改造前的行为）/ 停靠（DSH main 区整页）。 */
-export type MountMode = 'overlay' | 'dock'
-
-/**
- * 显示方式的持久化 key。
- * 只存浏览器本地（localStorage），不进插件配置：这是纯界面偏好，跟机器走、
- * 不跟会话走；写进配置会引入「配置项要进 schema / 迁移」的成本，收益为零。
- */
-export const MOUNT_MODE_KEY = 'agnes-panel-mount'
-
-/** 当前显示方式。读取失败一律回退到浮层 —— 坏数据不能把面板锁死在停靠态。 */
-export function getMountMode(): MountMode {
-  try {
-    return localStorage.getItem(MOUNT_MODE_KEY) === 'dock' ? 'dock' : 'overlay'
-  } catch {
-    return 'overlay'
-  }
+// 1.4.0 · A2：显示方式与面板壳状态统一收到 panel-state.ts（单一状态源）。
+// 这里保留原来的导出名：index.ts / seat.tsx / 外部调用方一行都不用改。
+export {
+  PANEL_KEY,
+  MOUNT_MODE_KEY,
+  getMountMode,
+  setMountMode,
+  subscribeMountMode,
+  toggleMountMode,
 }
-
-const mountModeListeners = new Set<() => void>()
-
-/** 订阅显示方式变化，返回退订函数。 */
-export function subscribeMountMode(listener: () => void): () => void {
-  mountModeListeners.add(listener)
-  return () => { mountModeListeners.delete(listener) }
-}
-
-/**
- * 切换显示方式并落盘。
- *
- * 通知顺序有讲究：先写 localStorage、再改内存值、最后逐个通知订阅者。
- * 订阅者（index.ts 的注册同步、seat.tsx 的重渲染）在**同一次同步调用**里跑完，
- * React 会把它们合并成一次提交 —— 面板组件树在整个切换过程中不断，
- * 用户当前页签与输入框内容因此原样保留（这是 1.1.8 的硬要求）。
- * @param mode - 目标显示方式。
- */
-export function setMountMode(mode: MountMode): void {
-  try {
-    localStorage.setItem(MOUNT_MODE_KEY, mode)
-  } catch { /* 隐私模式下写不进去：本次会话内仍然生效，刷新后回到浮层 */ }
-  for (const listener of [...mountModeListeners]) {
-    try {
-      listener()
-    } catch (error) {
-      console.error('[dsh-agnes-studio] mount-mode listener failed:', error)
-    }
-  }
-}
-
-/** 浮层 ⟷ 停靠 互切。 */
-export function toggleMountMode(): void {
-  setMountMode(getMountMode() === 'dock' ? 'overlay' : 'dock')
-}
+export type { MountMode }
 
 /**
  * 侧栏入口图标（16px nav-icon 观感）。
@@ -167,6 +135,19 @@ export const MODULES: NavModule[] = [
   ...CONFIG_GROUP.items,
 ]
 
+/**
+ * 1.4.0 · A3：底部 dock 常驻的 7 个高频入口。
+ *
+ * 其余 10 个进「更多」浮层（仍是一次点击可达）。数组顺序 = dock 顺序；
+ * 「更多」按钮固定在常驻项之后，不参与 rail 的横向滚动，窄屏也永远看得见。
+ */
+export const DOCK_PRIMARY: readonly string[] = [
+  'image', 'video', 'storyboard', 'anchor', 'canvas', 'library', 'settings',
+]
+
+/** 「更多」浮层里的模块（MODULES 中未常驻的项，保持 MODULES 的顺序）。 */
+export const DOCK_MORE: NavModule[] = MODULES.filter(m => !DOCK_PRIMARY.includes(m.id))
+
 /** 标题栏。 */
 export interface TitlebarProps {
   /** 当前页签 id，用于显示模块名。 */
@@ -179,6 +160,186 @@ export interface TitlebarProps {
   onCycleSize: () => void
   onClose: () => void
   onDragStart: (e: MouseEvent) => void
+}
+
+/** 复制文字：优先 Clipboard API，不可用时退回 execCommand。 */
+function copyPlainText(text: string): boolean {
+  try {
+    const area = document.createElement('textarea')
+    area.value = text
+    area.setAttribute('readonly', '')
+    area.style.position = 'fixed'
+    area.style.opacity = '0'
+    document.body.appendChild(area)
+    area.select()
+    const ok = document.execCommand('copy')
+    area.remove()
+    return ok
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 1.4.0 · A5：面板顶条的更新 chip（共享 update-store）。
+ *
+ * 行为：
+ *  - 有更新 → 显示「vX.Y.Z 可用」；点击且宿主支持一键更新时直接 POST 更新；
+ *  - 成功后按 `restartRequired` / `application` 显示「已更新 · 需重启 DSH」
+ *    （或「已更新 · 刷新页面」），不再固定刷新页面；
+ *  - 宿主明确 `canUpdate: false` → 只展开提示 + 复制更新命令，绝不 POST；
+ *  - 「稍后」→ 忽略本次会话（store 写 sessionStorage，侧栏圆点同步隐藏）。
+ */
+function TitlebarUpdateChip(): unknown {
+  useI18n()
+  const [info, setInfo] = useState<UpdateInfo | null>(() => getUpdateInfo())
+  const [busy, setBusy] = useState(false)
+  const [open, setOpen] = useState(false)
+  const [error, setError] = useState('')
+  const [copied, setCopied] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    setInfo(getUpdateInfo())
+    const off = subscribeUpdateInfo(() => {
+      if (!cancelled) setInfo(getUpdateInfo())
+    })
+    void refreshUpdateInfo().then((next) => {
+      if (!cancelled) setInfo(next)
+    })
+    return () => {
+      cancelled = true
+      off()
+    }
+  }, [])
+
+  if (info === null || info.latest === null || info.latest === '') return null
+  const latest = info.latest
+  const applied = info.applied === true
+  const available = info.hasUpdate === true && !applied
+  if (!available && !applied) return null
+
+  const restart = info.restartRequired === true || info.application === 'restart-required'
+  const appliedText = restart ? t('已更新 · 需重启 DSH') : t('已更新 · 刷新页面')
+  const chipText = busy
+    ? t('更新中…')
+    : applied
+      ? appliedText
+      : t('{0} 可用', [latest])
+  const chipTitle = applied
+    ? (restart
+        ? t('dsh-agnes-studio 已更新到 {0}，需完全重启 DSH 后生效', [latest])
+        : t('dsh-agnes-studio 已更新到 {0}，刷新页面后生效', [latest]))
+    : (info.canUpdate === false
+        ? t('发现新版本 {0}（当前宿主不支持一键更新，点击查看更新命令）', [latest])
+        : t('发现新版本 {0}，点击一键更新', [latest]))
+
+  const runApply = async (): Promise<void> => {
+    if (busy || applied || info.canUpdate === false) {
+      if (info.canUpdate === false) setOpen(v => !v)
+      return
+    }
+    setBusy(true)
+    setError('')
+    setCopied(false)
+    const outcome = await applyUpdateFromUi()
+    setBusy(false)
+    if (outcome.ok) {
+      setOpen(false)
+      setInfo(getUpdateInfo())
+      return
+    }
+    setError(outcome.error || t('更新失败'))
+    setOpen(true)
+  }
+
+  const showDetail = open && !applied
+
+  return createElement('span', { className: 'agnes-upd agnes-titlebar-upd' },
+    createElement('button', {
+      type: 'button',
+      className: 'agnes-upd-chip',
+      disabled: busy,
+      title: chipTitle,
+      'aria-expanded': showDetail ? 'true' : 'false',
+      onClick: (event: MouseEvent) => {
+        event.preventDefault()
+        event.stopPropagation()
+        void runApply()
+      },
+    }, chipText),
+    available
+      ? createElement('button', {
+          type: 'button',
+          className: 'agnes-titlebar-upd-later',
+          title: t('本次会话不再提醒'),
+          onClick: (event: MouseEvent) => {
+            event.preventDefault()
+            event.stopPropagation()
+            dismissUpdate()
+          },
+        }, t('稍后'))
+      : null,
+    showDetail
+      ? createElement('span', { className: 'agnes-upd-detail' },
+          createElement('span', { className: 'agnes-upd-body' },
+            createElement('span', { className: 'agnes-upd-title' },
+              error !== ''
+                ? t('更新失败：{0}', [error])
+                : (info.canUpdate === false
+                    ? t('当前宿主不支持一键更新，请复制更新命令手动更新。')
+                    : t('更新到 dsh-agnes-studio {0}（当前 {1}）', [latest, info.current])),
+            ),
+            info.canUpdate === false
+              ? createElement('code', { className: 'agnes-upd-cmd' },
+                  info.command || 'dsh plugin add dsh-agnes-studio@latest')
+              : null,
+            createElement('span', { className: 'agnes-upd-actions' },
+              info.canUpdate !== false
+                ? createElement('button', {
+                    type: 'button',
+                    className: 'agnes-upd-btn agnes-upd-btn-primary',
+                    disabled: busy,
+                    onClick: (event: MouseEvent) => {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      void runApply()
+                    },
+                  }, busy ? t('更新中…') : t('重试更新'))
+                : createElement('button', {
+                    type: 'button',
+                    className: 'agnes-upd-btn agnes-upd-btn-primary',
+                    onClick: (event: MouseEvent) => {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      const ok = copyPlainText(info.command || 'dsh plugin add dsh-agnes-studio@latest')
+                      setCopied(ok)
+                    },
+                  }, copied ? t('已复制 ✓') : t('复制更新命令')),
+              createElement('button', {
+                type: 'button',
+                className: 'agnes-upd-btn',
+                onClick: (event: MouseEvent) => {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setOpen(false)
+                },
+              }, t('关闭')),
+              createElement('button', {
+                type: 'button',
+                className: 'agnes-upd-btn',
+                onClick: (event: MouseEvent) => {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setOpen(false)
+                  dismissUpdate()
+                },
+              }, t('稍后提醒')),
+            ),
+          ),
+        )
+      : null,
+  )
 }
 
 /**
@@ -228,6 +389,7 @@ export function PanelTitlebar(props: TitlebarProps): unknown {
       className: 'agnes-badge agnes-badge-version',
       title: `dsh-agnes-studio v${PLUGIN_VERSION}`,
     }, `v${PLUGIN_VERSION}`),
+    createElement(TitlebarUpdateChip),
     createElement('span', { className: 'agnes-badge agnes-badge-free' }, t('生图/视频免费')),
     createElement('button', {
       className: 'agnes-titlebar-btn',
@@ -238,24 +400,104 @@ export function PanelTitlebar(props: TitlebarProps): unknown {
   )
 }
 
+// ── 1.4.0 · A4：本机 .env 路径（动态读宿主 dataRoot）───────────────────────
+
+/** 拿不到宿主存储信息时的兜底路径（与 README / 设置页口径一致）。 */
+export const FALLBACK_ENV_PATH = '$DSH_HOME/.env'
+
+/**
+ * 从 `/agnes-studio/api/storage/info` 的响应推导 `.env` 路径。
+ *
+ * 宿主返回 dataRoot 时优先展示真实路径；dataRoot 习惯是 `$DSH_HOME/agnes-studio`，
+ * 而 `.env` 位于它的上一级（`$DSH_HOME/.env`），两种形态都处理。
+ * 任何字段缺失都回落到 `$DSH_HOME/.env`，绝不显示写死的固定路径。
+ * @param raw - 接口 JSON（顶层或 `data` 包裹都接受）。
+ * @returns 展示给用户的本机 .env 路径。
+ */
+export function envPathFromStorageInfo(raw: unknown): string {
+  const top = raw !== null && typeof raw === 'object' ? raw as Record<string, unknown> : {}
+  const nested = top.data !== null && typeof top.data === 'object'
+    ? top.data as Record<string, unknown>
+    : {}
+  const pick = (key: string): string => {
+    for (const source of [top, nested]) {
+      const value = source[key]
+      if (typeof value === 'string' && value.trim() !== '') return value.trim()
+    }
+    return ''
+  }
+  const direct = pick('envPath') || pick('envFile')
+  if (direct !== '') return direct
+  const home = pick('dshHome') || pick('dshHomePath')
+  const root = pick('dataRoot')
+  if (root !== '') {
+    const clean = root.replace(/[\\/]+$/, '')
+    if (/(^|[\\/])agnes-studio$/i.test(clean)) {
+      const parent = clean.replace(/[\\/][^\\/]+$/, '')
+      if (parent !== '') return parent + '/.env'
+      return FALLBACK_ENV_PATH
+    }
+    if (home !== '') return home.replace(/[\\/]+$/, '') + '/.env'
+    return clean + '/.env'
+  }
+  if (home !== '') return home.replace(/[\\/]+$/, '') + '/.env'
+  return FALLBACK_ENV_PATH
+}
+
+/** 读一次宿主存储信息，返回 .env 路径（失败静默回落）。 */
+export async function fetchStorageEnvPath(): Promise<string> {
+  try {
+    const resp = await fetch('/agnes-studio/api/storage/info', {
+      headers: { accept: 'application/json' },
+      credentials: 'same-origin',
+    })
+    if (!resp.ok) return FALLBACK_ENV_PATH
+    const data: unknown = await resp.json()
+    return envPathFromStorageInfo(data)
+  } catch {
+    return FALLBACK_ENV_PATH
+  }
+}
+
+/** 组件用：挂载时读一次 .env 路径，拿不到就显示 `$DSH_HOME/.env`。 */
+export function useStorageEnvPath(): string {
+  const [path, setPath] = useState(FALLBACK_ENV_PATH)
+  useEffect(() => {
+    let cancelled = false
+    void fetchStorageEnvPath().then((next) => {
+      if (!cancelled) setPath(next)
+    })
+    return () => { cancelled = true }
+  }, [])
+  return path
+}
+
 /** 首用 API Key 引导。 */
 export interface KeyGuideProps {
   checkingKey: boolean
   keyStatus: KeyStatus
   onClose: () => void
   onRecheck: () => void
+  /** 1.4.0 · A4：切到面板设置页，让用户直接填厂商密钥。 */
+  onOpenSettings: () => void
 }
 
 /**
- * 首次使用的 Key 获取引导（三步 + 去注册/文档 + 重新检测）。
+ * 首次使用的 Key 获取引导。
+ *
+ * 1.4.0 · A4：不再写死固定路径、不再只说 Agnes ——
+ *  - 主按钮直接切到面板设置（厂商密钥）；
+ *  - 文案写明任一厂商 Key 即可 / Ollama 免 Key / 口播 TTS 另需 MIMO_API_KEY；
+ *  - 本机 .env 路径动态取自宿主 `/agnes-studio/api/storage/info` 的 dataRoot。
  * @param props - 数据与回调。
  */
 export function KeyGuide(props: KeyGuideProps): unknown {
-  const { checkingKey, keyStatus, onClose, onRecheck } = props
+  const { checkingKey, keyStatus, onClose, onRecheck, onOpenSettings } = props
+  const envPath = useStorageEnvPath()
 
   return createElement('div', { className: 'agnes-keyguide' },
     createElement('div', { className: 'agnes-keyguide-head' },
-      createElement('span', { className: 'agnes-keyguide-title' }, t('首次使用：需要一个 Agnes API Key')),
+      createElement('span', { className: 'agnes-keyguide-title' }, t('首次使用：配置一个 API Key')),
       createElement('button', {
         className: 'agnes-keyguide-close',
         onClick: onClose,
@@ -265,31 +507,36 @@ export function KeyGuide(props: KeyGuideProps): unknown {
     createElement('div', { className: 'agnes-keyguide-steps' },
       createElement('div', { className: 'agnes-keyguide-step' },
         createElement('span', { className: 'agnes-keyguide-num' }, '1'),
-        createElement('span', null, t('注册 / 登录 Agnes AI 平台（免费注册）')),
+        createElement('span', null, t('打开本面板「设置 → 厂商密钥」，填入任一厂商的 Key（Agnes / DeepSeek / Qwen / 豆包 / MiniMax 均可；Ollama 免 Key）')),
       ),
       createElement('div', { className: 'agnes-keyguide-step' },
         createElement('span', { className: 'agnes-keyguide-num' }, '2'),
-        createElement('span', null, t('在控制台「API Keys」里创建密钥，复制 sk- 开头的那一串')),
+        createElement('span', null,
+          t('也可以写进本机 .env：'),
+          createElement('code', null, envPath),
+          t('（如 '),
+          createElement('code', null, 'AGNES_API_KEY=sk-...'),
+          t('；口播 TTS 另需 '),
+          createElement('code', null, 'MIMO_API_KEY'),
+          t('）'),
+        ),
       ),
       createElement('div', { className: 'agnes-keyguide-step' },
         createElement('span', { className: 'agnes-keyguide-num' }, '3'),
-        createElement('span', null,
-          t('把它填到本机（任选一种）：DSH 设置 → 模型 → 填 API 密钥，名称用 '),
-          createElement('code', null, 'AGNES_API_KEY'),
-          t('；或在本机 '),
-          createElement('code', null, '/dsh/.env'),
-          t(' 写一行 '),
-          createElement('code', null, 'AGNES_API_KEY=sk-...'),
-        ),
+        createElement('span', null, t('点「重新检测」确认状态，状态栏显示「API 已连接」即可开始创作')),
       ),
     ),
     createElement('div', { className: 'agnes-keyguide-actions' },
-      createElement('a', {
+      createElement('button', {
         className: 'agnes-btn agnes-btn-sm agnes-btn-primary',
+        onClick: onOpenSettings,
+      }, t('打开面板设置 → 厂商密钥')),
+      createElement('a', {
+        className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
         href: AGNES_PLATFORM_URL,
         target: '_blank',
         rel: 'noopener noreferrer',
-      }, t('去注册 / 登录')),
+      }, t('去注册 / 登录 Agnes')),
       createElement('a', {
         className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
         href: AGNES_DOCS_URL,
@@ -306,12 +553,12 @@ export function KeyGuide(props: KeyGuideProps): unknown {
         : null,
     ),
     createElement('div', { className: 'agnes-keyguide-note' },
-      t('Key 只保存在本机、只由后端进程用于调用 API，网页里不会出现；免费额度以平台规则为准。'),
+      t('任一厂商 Key 即可；Ollama 免 Key；口播 TTS 另需 MIMO_API_KEY。Key 只保存在本机、只由后端进程用于调用 API，网页里不会出现；免费额度以平台规则为准。'),
     ),
   )
 }
 
-/** 左侧图标栏：全部模块一次列出。 */
+/** 左侧图标栏：常驻高频页 + 「更多」浮层。 */
 export interface NavRailProps {
   /** 当前页签 id。 */
   tab: string
@@ -319,14 +566,6 @@ export interface NavRailProps {
   /** 保留位：把主操作注入到栏底（当前由工作区自己承载）。 */
   trailing?: unknown
 }
-
-/**
- * dock 常驻的入口。
- *
- * 为什么不是全部 16 个：dock 是"动线终点"，塞满之后每一项都变得难瞄；
- * 稿子也是 6 个左右。其余模块收进「更多」浮层，仍然一次点击可达。
- */
-const DOCK_PRIMARY = MODULES.map(m => m.id)
 
 /** 「更多」浮层里的图标。 */
 const MORE_ICON =
@@ -338,23 +577,52 @@ const MORE_ICON =
   + '</svg>'
 
 /**
- * 底部 dock：常驻主入口 + 「更多」浮层 + 尾部主操作。
+ * 底部 dock：常驻 7 个高频入口 + 「更多」浮层 + 尾部主操作。
  *
  * 交互约定：
  *  - dock 可以**横向拖动/滚动**（鼠标拖、触控板横向滑、滚轮），窄窗口不会把按钮压扁；
  *  - 拖动超过 4px 就吞掉随后的 click，避免"滑一下顺手切了页签"；
- *  - 「更多」是原地浮层，不新开面板，点外部/按 Esc 关闭。
+ *  - 「更多」按钮固定在 rail 外侧（不随滚动消失），浮层原地弹出，点外部/按 Esc 关闭；
+ *  - 浮层里的 10 个入口与常驻项共用同一套按钮样式与页签切换回调。
  *
  * @param props - 数据与回调。
  */
 export function NavRail(props: NavRailProps): unknown {
   const { tab, onSelect, trailing } = props
   const railRef = useRef<HTMLElement | null>(null)
+  const moreWrapRef = useRef<HTMLDivElement | null>(null)
   const drag = useRef({ active: false, startX: 0, scrollLeft: 0, moved: 0 })
+  const [moreOpen, setMoreOpen] = useState(false)
 
   const primary = DOCK_PRIMARY
     .map(id => MODULES.find(m => m.id === id))
     .filter((m): m is NavModule => m !== undefined)
+  const moreItems = DOCK_MORE
+  const moreActive = moreItems.some(m => m.id === tab)
+
+  // 点击外部 / Esc 关闭「更多」浮层（只在打开时挂监听）
+  useEffect(() => {
+    if (!moreOpen) return undefined
+    const onDocDown = (event: MouseEvent): void => {
+      const wrap = moreWrapRef.current
+      if (wrap === null) return
+      const target = event.target as Node | null
+      if (target !== null && wrap.contains(target)) return
+      setMoreOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setMoreOpen(false)
+    }
+    document.addEventListener('mousedown', onDocDown, true)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onDocDown, true)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [moreOpen])
+
+  // 切换页签后把「更多」收起来（从命令面板/侧栏切页时也不该悬着）
+  useEffect(() => { setMoreOpen(false) }, [tab])
 
   const item = (m: NavModule): unknown => createElement('button', {
     key: m.id,
@@ -371,6 +639,24 @@ export function NavRail(props: NavRailProps): unknown {
       dangerouslySetInnerHTML: { __html: iconSvg(m.icon, 18) },
     }),
     createElement('span', { className: 'agnes-rail-label' }, t(m.name)),
+  )
+
+  const moreItem = (m: NavModule): unknown => createElement('button', {
+    key: m.id,
+    type: 'button',
+    className: `agnes-dock-more-item${tab === m.id ? ' active' : ''}`,
+    'data-tab': m.id,
+    title: t(m.name),
+    onClick: () => {
+      onSelect(m.id)
+      setMoreOpen(false)
+    },
+  },
+    createElement('span', {
+      className: 'agnes-dock-more-icon',
+      dangerouslySetInnerHTML: { __html: iconSvg(m.icon, 16) },
+    }),
+    createElement('span', { className: 'agnes-dock-more-label' }, t(m.name)),
   )
 
   // 拖动滚动：鼠标按下即抓取，位移超过阈值就当成滑动而不是点击
@@ -442,7 +728,6 @@ export function NavRail(props: NavRailProps): unknown {
     return () => { node.removeEventListener('wheel', onWheel) }
   }, [])
 
-
   return createElement('div', { className: 'agnes-dock-wrap' },
     createElement('nav', {
       className: 'agnes-rail',
@@ -457,7 +742,32 @@ export function NavRail(props: NavRailProps): unknown {
     },
       ...primary.map(item),
     ),
+    createElement('div', {
+      className: 'agnes-dock-more-wrap',
+      ref: moreWrapRef,
+    },
+      createElement('button', {
+        type: 'button',
+        className: `agnes-rail-item agnes-rail-more${moreOpen || moreActive ? ' active' : ''}`,
+        'data-ag-more': '',
+        'aria-haspopup': 'true',
+        'aria-expanded': moreOpen ? 'true' : 'false',
+        title: t('更多'),
+        onClick: () => setMoreOpen((v: boolean) => !v),
+      },
+        createElement('span', {
+          className: 'agnes-rail-icon',
+          dangerouslySetInnerHTML: { __html: MORE_ICON },
+        }),
+        createElement('span', { className: 'agnes-rail-label' }, t('更多')),
+      ),
+      moreOpen
+        ? createElement('div', {
+            className: 'agnes-dock-more',
+            role: 'menu',
+          }, ...moreItems.map(moreItem))
+        : null,
+    ),
     trailing ?? null,
   )
 }
-

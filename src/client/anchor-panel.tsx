@@ -16,6 +16,7 @@ import {
 import { iconSvg } from './icons.ts'
 import { downloadViaFileActions } from './file-actions'
 import { t } from './i18n.ts'
+import { type TtsProviderInfo, type CustomVoice, fetchTtsProviders, previewTts } from './drama.ts'
 
 // 图标用 SVG（icons.ts），不用 emoji：无 emoji 字体的系统上会显示成方框
 const MODES: Array<{ id: VisualMode; icon: string; name: string; desc: string }> = [
@@ -26,10 +27,27 @@ const MODES: Array<{ id: VisualMode; icon: string; name: string; desc: string }>
 
 const SAMPLE = '大家好，欢迎使用泡泡猫的影视工具。这里是数字人口播功能，只要输入文稿，系统就会自动完成分段、配音、画面和字幕。'
 
+/** 试听固定短句（≤30 字，宿主校验上限）。 */
+const PREVIEW_TEXT = '你好，这是配音引擎试听。'
+
+/** /audio/providers 读取失败时的兜底引擎清单（不阻塞口播面板）。 */
+const FALLBACK_PROVIDERS: TtsProviderInfo[] = [
+  { id: 'mimo', name: 'MiMo', configured: true, keyEnv: 'MIMO_API_KEY', voices: ANCHOR_VOICES.map(v => ({ id: v.id, name: v.name, lang: 'zh-CN' })) },
+  { id: 'minimax', name: 'MiniMax Speech', configured: true, keyEnv: 'MINIMAX_API_KEY', voices: [] },
+  { id: 'edge', name: 'Edge TTS', configured: true, keyEnv: '', voices: [] },
+]
+
+function defaultAnchorVoice(provider: string): string {
+  if (provider === 'edge') return 'zh-CN-XiaoxiaoNeural'
+  if (provider === 'minimax') return 'male-qn-qingse'
+  return ANCHOR_VOICES[0]?.id ?? 'mimo_default'
+}
+
 export function AnchorPanel() {
   injectStyles()
   const [text, setText] = useState('')
   const [mode, setMode] = useState<VisualMode>('static')
+  const [provider, setProvider] = useState('mimo')
   const [voice, setVoice] = useState(ANCHOR_VOICES[0]?.id ?? 'mimo_default')
   const [minSeg, setMinSeg] = useState(4)
   const [subtitles, setSubtitles] = useState(true)
@@ -44,9 +62,36 @@ export function AnchorPanel() {
   const [ff, setFf] = useState<{ available: boolean; font: string; hint: string } | null>(null)
   const cancelRef = useRef<(() => void) | null>(null)
 
+  // 1.4.0 · C3 声线档案 / C2 试听
+  const [providers, setProviders] = useState<TtsProviderInfo[]>([])
+  const [customVoices, setCustomVoices] = useState<CustomVoice[]>([])
+  const [selectedVoiceId, setSelectedVoiceId] = useState('')
+  const [previewAudio, setPreviewAudio] = useState('')
+  const [previewBusy, setPreviewBusy] = useState(false)
+  const [previewErr, setPreviewErr] = useState('')
+  // 1.4.0 · C7 对口型
+  const [lipsync, setLipsync] = useState(false)
+  const [lipsyncProvider, setLipsyncProvider] = useState<'wan' | 'sync'>('wan')
+  const [lipsyncImageUrl, setLipsyncImageUrl] = useState('')
+  const [lipsyncVideoUrl, setLipsyncVideoUrl] = useState('')
+  const [taskError, setTaskError] = useState('')
+
   useEffect(() => {
     fetchFfmpegStatus().then(setFf).catch(() => setFf(null))
-    return () => { cancelRef.current?.() }
+    let alive = true
+    fetchTtsProviders()
+      .then((r) => {
+        if (!alive) return
+        setProviders(r.providers)
+        setCustomVoices(r.customVoices)
+        const first = r.providers.find(p => p.configured) || r.providers[0]
+        if (first && (first.voices[0]?.id || defaultAnchorVoice(first.id))) {
+          setProvider(first.id)
+          setVoice(first.voices[0]?.id || defaultAnchorVoice(first.id))
+        }
+      })
+      .catch(() => { /* 引擎清单拿不到时继续用兜底清单 */ })
+    return () => { alive = false; cancelRef.current?.() }
   }, [])
 
   const pickFile = useCallback(async (file: File | undefined, kind: 'image' | 'clip') => {
@@ -65,10 +110,22 @@ export function AnchorPanel() {
     if (!text.trim()) { setError(t('请先输入口播文稿')); return }
     if (mode === 'static' && !imageData) { setError(t('静态形象图模式需要先选择一张图片')); return }
     if (mode === 'clip' && !clipData) { setError(t('视频素材模式需要先选择一个视频')); return }
-    setBusy(true); setError(''); setStatus(null); setSegments([])
+    setBusy(true); setError(''); setStatus(null); setSegments([]); setTaskError('')
     try {
       const payload: any = {
-        text: text.trim(), mode, voice, min_seg_sec: minSeg, subtitles,
+        text: text.trim(), mode, voice, provider, min_seg_sec: minSeg, subtitles,
+      }
+      const picked = customVoices.find(v => v.id === selectedVoiceId)
+      if (picked) {
+        const profile: Record<string, unknown> = { provider: picked.provider, voice_id: picked.voiceId }
+        if (typeof picked.speed === 'number') profile.speed = picked.speed
+        if (typeof picked.pitch === 'number') profile.pitch = picked.pitch
+        if (picked.emotion) profile.emotion = picked.emotion
+        if (picked.stylePrompt) profile.style_prompt = picked.stylePrompt
+        if (picked.language) profile.language = picked.language
+        payload.voice_profile = profile
+        payload.provider = picked.provider
+        payload.voice = picked.voiceId
       }
       if (mode === 'static') payload.image = { kind: 'data', value: imageData }
       if (mode === 'clip') payload.clip = { kind: 'data', value: clipData }
@@ -76,21 +133,34 @@ export function AnchorPanel() {
         payload.ai_prompt = aiPrompt.trim() || undefined
         payload.ai_per_segment = perSegment
       }
+      if (lipsync) {
+        payload.lipsync = true
+        payload.lipsync_provider = lipsyncProvider
+        if (lipsyncImageUrl.trim() !== '') payload.lipsync_image_url = lipsyncImageUrl.trim()
+        if (lipsyncVideoUrl.trim() !== '') payload.lipsync_video_url = lipsyncVideoUrl.trim()
+      }
 
       const r = await startAnchor(payload)
       cancelRef.current?.()
       cancelRef.current = pollAnchorStatus(r.anchor_id, (s) => {
         setStatus(s)
+        if (s.error) setTaskError(String(s.error))
         if (s.status === 'completed' || s.status === 'failed' || s.status === 'stopped') {
           setBusy(false)
-          getAnchorTask(r.anchor_id).then(t => setSegments(t.segments || [])).catch(() => {})
+          getAnchorTask(r.anchor_id)
+            .then((task) => {
+              setSegments(task.segments || [])
+              const te = (task as any).error
+              if (typeof te === 'string' && te !== '') setTaskError(te)
+            })
+            .catch(() => { /* 详情拿不到时仍显示状态里的 error */ })
         }
       })
     } catch (e: any) {
       setError(e?.message || t('提交失败'))
       setBusy(false)
     }
-  }, [text, mode, voice, minSeg, subtitles, imageData, clipData, aiPrompt, perSegment])
+  }, [text, mode, provider, voice, minSeg, subtitles, imageData, clipData, aiPrompt, perSegment, lipsync, lipsyncProvider, lipsyncImageUrl, lipsyncVideoUrl, customVoices, selectedVoiceId])
 
   const handleStop = useCallback(async () => {
     if (status?.anchor_id) await stopAnchor(status.anchor_id).catch(() => {})
@@ -119,6 +189,35 @@ export function AnchorPanel() {
     border: '1px solid var(--ag-line-2, rgba(32,96,190,0.32))',
     background: 'var(--ag-surface-2, rgba(255,255,255,0.55))',
     color: 'var(--ag-text, #0c1a33)', fontSize: '13px',
+  }
+
+  const effectiveProviders = providers.length > 0 ? providers : FALLBACK_PROVIDERS
+  const currentProvider = effectiveProviders.find(p => p.id === provider)
+  const voiceList: Array<{ id: string; name: string }> = []
+  for (const v of currentProvider?.voices || []) voiceList.push({ id: v.id, name: v.name })
+  for (const v of customVoices) {
+    if ((v.provider || 'mimo') !== provider) continue
+    if (voiceList.some(x => x.id === v.voiceId)) continue
+    voiceList.push({ id: v.voiceId, name: `★ ${v.name}` })
+  }
+  if (!voiceList.some(v => v.id === voice)) voiceList.push({ id: voice, name: voice })
+
+  const handlePreview = async () => {
+    if (!voice) { setPreviewErr(t('请先选择音色')); return }
+    setPreviewBusy(true); setPreviewErr(''); setPreviewAudio('')
+    try {
+      const picked = customVoices.find(v => v.id === selectedVoiceId)
+      const payload: Parameters<typeof previewTts>[0] = { provider, voiceId: voice, text: PREVIEW_TEXT }
+      if (picked && typeof picked.speed === 'number') payload.speed = picked.speed
+      if (picked && typeof picked.pitch === 'number') payload.pitch = picked.pitch
+      if (picked?.emotion) payload.emotion = picked.emotion
+      const r = await previewTts(payload)
+      setPreviewAudio(r.audioDataUrl)
+    } catch (e: any) {
+      setPreviewErr(e?.message || t('试听失败'))
+    } finally {
+      setPreviewBusy(false)
+    }
   }
 
   return createElement(
@@ -242,12 +341,45 @@ export function AnchorPanel() {
       // 标签与控件成组，避免 flex 换行时把 label 和 select 拆到两行
       createElement('div', { className: 'agnes-param-grid' },
         createElement('label', { className: 'agnes-param' },
+          createElement('span', { className: 'agnes-param-label' }, t('配音引擎')),
+          createElement('select', {
+            className: 'agnes-param-control',
+            value: provider,
+            onChange: (e: any) => {
+              const id = String(e.target.value)
+              setProvider(id); setSelectedVoiceId(''); setPreviewAudio(''); setPreviewErr('')
+              const p = effectiveProviders.find(x => x.id === id)
+              setVoice(p?.voices[0]?.id || defaultAnchorVoice(id))
+            },
+          }, ...effectiveProviders.map(p => createElement('option', {
+            key: p.id, value: p.id, disabled: !p.configured,
+          }, p.configured
+            ? p.name
+            : `${p.name} · ${t('未配置')}${p.keyEnv ? `（${p.keyEnv}）` : ''}`))),
+        ),
+        createElement('label', { className: 'agnes-param' },
           createElement('span', { className: 'agnes-param-label' }, t('音色')),
           createElement('select', {
             className: 'agnes-param-control',
             value: voice,
-            onChange: (e: any) => setVoice(e.target.value),
-          }, ...ANCHOR_VOICES.map(v => createElement('option', { key: v.id, value: v.id }, t(v.name)))),
+            onChange: (e: any) => { setVoice(e.target.value); setPreviewAudio('') },
+          }, ...voiceList.map(v => createElement('option', { key: v.id, value: v.id }, v.name))),
+        ),
+        createElement('label', { className: 'agnes-param' },
+          createElement('span', { className: 'agnes-param-label' }, t('声线档案')),
+          createElement('select', {
+            className: 'agnes-param-control',
+            value: selectedVoiceId,
+            onChange: (e: any) => {
+              const id = String(e.target.value)
+              setSelectedVoiceId(id); setPreviewAudio(''); setPreviewErr('')
+              const picked = customVoices.find(v => v.id === id)
+              if (picked) { setProvider(picked.provider); setVoice(picked.voiceId) }
+            },
+          },
+            createElement('option', { value: '' }, customVoices.length === 0 ? t('音色库为空') : t('自定义声线…')),
+            ...customVoices.map(v => createElement('option', { key: v.id, value: v.id }, `${v.name}（${v.provider}）`)),
+          ),
         ),
         createElement('label', { className: 'agnes-param' },
           createElement('span', { className: 'agnes-param-label' }, t('每段最少')),
@@ -265,6 +397,71 @@ export function AnchorPanel() {
           createElement('span', { className: 'agnes-param-label' }, t('烧录字幕')),
         ),
       ),
+      createElement('div', { style: { ...rowStyle, marginTop: '8px' } },
+        createElement('button', {
+          type: 'button',
+          className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
+          disabled: previewBusy || !voice,
+          title: t('用固定短句试听当前引擎与音色'),
+          onClick: () => { void handlePreview() },
+        }, previewBusy ? t('试听中…') : t('试听')),
+        previewAudio
+          ? createElement('audio', { controls: true, src: previewAudio, style: { height: '32px', maxWidth: '260px' } })
+          : null,
+        previewErr ? createElement('span', { style: { fontSize: '12px', color: '#ff6b6b' } }, previewErr) : null,
+      ),
+      currentProvider && !currentProvider.configured
+        ? createElement('div', { className: 'agnes-keyguide-note', style: { marginTop: '4px' } },
+            t('当前引擎未配置：{0}，请在 DSH 设置或本机 .env 填写 {1}。', [currentProvider.name, currentProvider.keyEnv || t('对应 Key')]))
+        : null,
+    ),
+
+    // 1.4.0 · C7 对口型
+    createElement('div', { className: 'agnes-section' },
+      createElement('div', { className: 'agnes-section-title' }, t('对口型')),
+      createElement('label', { style: { ...rowStyle, cursor: 'pointer' } },
+        createElement('input', {
+          type: 'checkbox', checked: lipsync,
+          onChange: (e: any) => setLipsync(Boolean(e.target.checked)),
+        }),
+        createElement('span', { style: { fontSize: '12px' } }, t('开启对口型（按片段生成说话视频）')),
+      ),
+      lipsync
+        ? createElement('div', null,
+            createElement('div', { style: { ...rowStyle, marginTop: '8px' } },
+              createElement('span', { style: labelStyle }, t('对口型引擎')),
+              createElement('select', {
+                style: { ...inputStyle, flex: '0 0 140px', minWidth: '140px' },
+                value: lipsyncProvider,
+                onChange: (e: any) => setLipsyncProvider(String(e.target.value) === 'sync' ? 'sync' : 'wan'),
+              },
+                createElement('option', { value: 'wan' }, 'Wan2.2-S2V'),
+                createElement('option', { value: 'sync' }, 'Sync.so'),
+              ),
+            ),
+            createElement('div', { style: { ...rowStyle, marginTop: '6px' } },
+              createElement('span', { style: labelStyle }, t('形象图公网 URL')),
+              createElement('input', {
+                style: inputStyle,
+                value: lipsyncImageUrl,
+                placeholder: 'https://…（Wan 需要）',
+                onChange: (e: any) => setLipsyncImageUrl(e.target.value),
+              }),
+            ),
+            createElement('div', { style: { ...rowStyle, marginTop: '6px' } },
+              createElement('span', { style: labelStyle }, t('视频公网 URL')),
+              createElement('input', {
+                style: inputStyle,
+                value: lipsyncVideoUrl,
+                placeholder: 'https://…（Sync 需要）',
+                onChange: (e: any) => setLipsyncVideoUrl(e.target.value),
+              }),
+            ),
+            createElement('div', { className: 'agnes-keyguide-note', style: { marginTop: '4px' } },
+              t('Wan 需要 QWEN_API_KEY 或 DASHSCOPE_API_KEY，Sync 需要 SYNC_API_KEY；两者都要求公网可访问的素材 URL。未提供公网 URL 会明确失败（本机文件外部服务读不到）。'),
+            ),
+          )
+        : null,
     ),
 
     error ? createElement('div', { className: 'agnes-error' }, error) : null,
@@ -308,8 +505,8 @@ export function AnchorPanel() {
           ),
           createElement('div', { style: { fontSize: '12px', color: 'var(--ag-text-2, #2a3c5e)', marginTop: '4px' } },
             t('配音 {0}/{1} 段', [status.done, status.segments])),
-          status.error ? createElement('div', { className: 'agnes-error', style: { marginTop: '8px' } },
-            `${status.error}`) : null,
+          (status.error || taskError) ? createElement('div', { className: 'agnes-error', style: { marginTop: '8px' } },
+            `${status.error || taskError}`) : null,
           status.status === 'failed'
             ? createElement('button', { className: 'agnes-btn', onClick: handleResume, style: { marginTop: '8px' } },
                 t('重新生成'))

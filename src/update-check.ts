@@ -472,7 +472,9 @@ export async function applyUpdate(ctx?: Context, requestedVersion?: string): Pro
         to,
         application: effectiveApplication,
         restartRequired,
-        message: '已更新，刷新页面后生效',
+        // 1.4.0 · A5：application 为 restart-required 时，DSH 需要完全重启才加载新包 ——
+        // 文案必须如实说明，不能再说「刷新页面后生效」。
+        message: restartRequired ? '已更新，需完全重启 DSH 后生效' : '已更新，刷新页面后生效',
       },
     }
   } finally {

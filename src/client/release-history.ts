@@ -19,6 +19,21 @@ export interface ReleaseEntry {
 
 export const RELEASE_HISTORY: ReleaseEntry[] = [
   {
+    version: '1.4.0',
+    date: '2026-12-18',
+    highlights: [
+      '数据目录从系统临时目录迁到持久目录（$DSH_PROFILE_DIR/agnes-studio 或 $DSH_HOME/agnes-studio），旧数据自动复制迁移',
+      '底部导航重排：常驻 7 个高频入口 +「更多」浮层（其余 10 个），英文标签不再截断、设置页补英文',
+      '首用 Key 引导统一到面板设置；更新提示区分「刷新页面」与「需完全重启 DSH」',
+      '长任务完成提醒（浏览器通知 / 标题角标 / 提示音）；视频任务刷新后可「继续查询」而不重新提交',
+      '声音升级：混音总线（BGM 循环/淡入淡出/侧链避让/两遍响度）、MiniMax Speech 2.8 + Edge TTS、角色声线档案与试听、音色设计/复刻、逐词卡拉 OK 字幕、对口型、多语言配音、音效与音频清洗',
+      '工作流与资产：配方包与玩法库、⌘K 命令面板、批量变量 + CSV 一行一任务、统一项目层、产物库标签/备注/清理、PNG 参数内嵌与外部带参图读取、Fountain/FDX 导入与 CSV/EDL/FCPXML 导出',
+      '市场新面孔：视频模型能力表与原生音频、短剧 Agent 工具组、剪映草稿（beta）/剪辑素材包导出、成片质检 3.0、视频解析→镜头清单→复刻项目',
+      '接入 DSH 官方能力：图片工具卡（toolview）、会话面板活动、聊天图片右键菜单、/studio 命令、全局快捷键、新会话发送、present 交付、可拖拽图片、右侧栏查看、主题跟随',
+      '开发：CI 覆盖 Windows + DSH rc.2/rc.3/rc.4 宿主侧检查；轮询卸载清理、tp- MiMo 配音、BGM 循环等旧遗留修复',
+    ],
+  },
+  {
     version: '1.3.1',
     date: '2026-12-17',
     highlights: [

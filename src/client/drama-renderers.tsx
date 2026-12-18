@@ -19,6 +19,9 @@ import {
   reviewCounts, ledgerTotals,
 } from './drama.ts'
 import { downloadViaFileActions } from './file-actions'
+import { ShotReviewBox, CommentExportButton } from './drama-comments.tsx'
+import { ShotAudioPanel } from './drama-audio-ui.tsx'
+import { ExchangePanel, JianyingPanel, ReconPanel } from './drama-delivery-ui.tsx'
 
 /**
  * 下载链接按钮：外观沿用原 `.agds-link` 文本链接样式（button 重置浏览器默认），
@@ -541,6 +544,10 @@ export interface ShotRenderOptions {
   onVoiceShot: (shotIndex: number) => void
   /** 正在配音的镜头号。 */
   voicing: number | null
+  /** 1.4.0 · 逐镜设置/批注/对比保存后刷新任务。 */
+  onRefresh?: () => Promise<void> | void
+  /** 1.4.0 · 可读错误透传（显示在顶部错误条）。 */
+  onError?: (msg: string) => void
 }
 
 /** 资产卡片的交互回调。 */
@@ -670,6 +677,11 @@ export function renderShots(task: DramaTask, opts: ShotRenderOptions) {
       t('分镜（{0} 个镜头）', [shots.length]),
     ),
     renderReviewSummary(task, opts),
+    createElement(
+      'div',
+      { style: { display: 'flex', justifyContent: 'flex-end', margin: '2px 0 6px' } },
+      createElement(CommentExportButton, { dramaId: task.drama_id }),
+    ),
     ...shots.map((shot, idx) => {
       const vr = videoResults.find((v) => v.shot_index === shot.shot_index)
       const review = reviewStatusOf(vr)
@@ -714,6 +726,7 @@ export function renderShots(task: DramaTask, opts: ShotRenderOptions) {
           key: idx,
           className: 'agnes-custom-model-item agdr-shot',
           style: { flexDirection: 'column', alignItems: 'stretch', padding: '12px' },
+          'data-agdr-shot': String(shot.shot_index),
         },
         // 头部：镜号 + 审核徽标 + 生成状态
         createElement(
@@ -855,7 +868,22 @@ export function renderShots(task: DramaTask, opts: ShotRenderOptions) {
 
         // 当前预览版本的视频
         previewUrl
-          ? createElement('video', { src: previewUrl, controls: true, className: 'agdr-video' })
+          ? createElement('video', {
+              src: previewUrl,
+              controls: true,
+              className: 'agdr-video',
+              'data-agdr-video': String(shot.shot_index),
+            })
+          : null,
+
+        // ── D6 批注 + 版本对比（挂播放器旁，按当前预览版本显示）──
+        vr
+          ? createElement(ShotReviewBox, {
+              task,
+              vr,
+              preview: pv,
+              onRefresh: opts.onRefresh,
+            })
           : null,
 
         // ── 配音 / 种子 ──
@@ -895,6 +923,14 @@ export function renderShots(task: DramaTask, opts: ShotRenderOptions) {
             }),
           ),
         ),
+
+        // ── C6 / A8 逐镜说话人 · 对白滤镜 · 音效 ──
+        createElement(ShotAudioPanel, {
+          dramaId: task.drama_id,
+          shot,
+          onRefresh: opts.onRefresh,
+          onError: opts.onError,
+        }),
 
         // 台账
         vr
@@ -1864,6 +1900,10 @@ export function renderFinalCut(
       platforms: opts.deliveryPlatforms,
       onTogglePlatform: opts.onToggleDeliveryPlatform,
     }),
+    // 1.4.0 · E4 成片质检（只给建议）→ E3 可编辑工程导出 → D8 交换导出
+    createElement(ReconPanel, { task }),
+    createElement(JianyingPanel, { task }),
+    createElement(ExchangePanel, { task }),
   )
 }
 

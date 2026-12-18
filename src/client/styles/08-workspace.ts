@@ -186,7 +186,34 @@ export const WORKSPACE_CSS = `
 /* [去重] 整条规则被后续同选择器 + 同上下文规则覆盖（后写胜出），已移除 */
 
 /* 「更多」：浮在 dock 上方的小格子面板 */
-[data-dsh-agnes-studio] .agnes-dock-more-wrap { position: relative; display: flex; }
+[data-dsh-agnes-studio] .agnes-dock-more-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  align-self: center;
+  margin: 8px 0 12px;
+}
+
+/* 1.4.0 · A3：浮层的底座样式（浅色可读；暗色由下方 dark 规则覆盖精修）。
+   位置相对「更多」按钮容器，向上弹出，不参与 rail 的横向滚动。 */
+[data-dsh-agnes-studio] .agnes-dock-more {
+  position: absolute;
+  bottom: calc(100% + 14px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  width: 340px;
+  max-width: calc(100vw - 24px);
+  padding: 10px;
+  border-radius: 20px;
+  background: var(--ag-panel-strong);
+  border: 1px solid var(--ag-line-2);
+  box-shadow: 0 24px 60px -24px rgba(24, 50, 100, 0.45);
+  color: var(--ag-text);
+}
 
 [data-ag-theme="dark"][data-dsh-agnes-studio] .agnes-dock-more {
   position: absolute;
@@ -230,7 +257,7 @@ export const WORKSPACE_CSS = `
   border-radius: 12px;
   border: 1px solid transparent;
   background: transparent;
-  color: rgba(238, 240, 247, 0.72);
+  color: var(--ag-text-2);
   font-family: inherit;
   font-size: 12px;
   text-align: left;
@@ -238,19 +265,38 @@ export const WORKSPACE_CSS = `
   transition: background 150ms ease, color 150ms ease;
 }
 [data-dsh-agnes-studio] .agnes-dock-more-item:hover {
-  background: rgba(255, 255, 255, 0.07);
-  color: #eef0f7;
+  background: var(--ag-surface-2);
+  color: var(--ag-text);
 }
 [data-dsh-agnes-studio] .agnes-dock-more-item.active {
-  background: rgba(255, 255, 255, 0.10);
-  color: #eef0f7;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  background: var(--ag-surface-3);
+  color: var(--ag-text);
+  box-shadow: inset 0 0 0 1px var(--ag-line-2);
 }
 [data-dsh-agnes-studio] .agnes-dock-more-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   color: inherit;
+}
+
+/* 1.4.0 · A5：顶条更新 chip 旁边的「稍后」小按钮。 */
+[data-dsh-agnes-studio] .agnes-titlebar-upd-later {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--ag-text-3);
+  font: inherit;
+  font-size: 10px;
+  line-height: 1.2;
+  padding: 2px 4px;
+  margin-left: 2px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+[data-dsh-agnes-studio] .agnes-titlebar-upd-later:hover {
+  color: var(--ag-text);
+  text-decoration: underline;
 }
 
 [data-dsh-agnes-studio] .agnes-right-scroll {
@@ -403,8 +449,14 @@ export const WORKSPACE_CSS = `
   from { opacity: 0; transform: translateY(6px) scale(0.98); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
+/* 浮层本体只淡入、不改 transform：否则 animation 的 fill-mode 会覆盖
+   translateX(-50%) 居中，桌面端也会整体右移、窄屏溢出。 */
+@keyframes ag-dock-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
 [data-dsh-agnes-studio] .agnes-dock-more {
-  animation: ag-dock-pop 180ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+  animation: ag-dock-fade 180ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
 }
 [data-dsh-agnes-studio] .agnes-dock-more-item {
   animation: ag-dock-pop 200ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
@@ -573,11 +625,11 @@ export const WORKSPACE_CSS = `
 [data-dsh-agnes-studio] .agnes-rail::-webkit-scrollbar { display: none; }
 
 /* 每一项：图标在上、文字在下 —— 原来 9px 被用户嫌小（2026-12-17），提到 12px；
-   17 项在 1280 宽面板里仍要一行放得下：项宽 55px（4 字标签 48px + 左右内边距/边框），
-   不换行、超长才省略。字号与项宽是一对约束，改一个就要回量另一个。 */
+   1.4.0 起 dock 只常驻 7 项 + 「更多」，宽度放宽到 62px，英文 Settings / Library
+   也能完整显示（其余入口在「更多」浮层里）。不换行、超长才省略。 */
 [data-dsh-agnes-studio] .agnes-rail-item {
   flex: 0 0 auto;
-  width: 55px;
+  width: 62px;
   padding: 6px 2px;
   gap: 3px;
   border-radius: 12px;
@@ -917,6 +969,50 @@ export const WORKSPACE_CSS = `
   [data-dsh-agnes-studio] .agnes-mcfg-row > input,
   [data-dsh-agnes-studio] .agnes-mcfg-row > select {
     flex: 1 1 100% !important;
+  }
+}
+
+/* 1.4.0 · A3：393px 级窄屏下「更多」浮层贴近面板两侧，避免溢出视口；dock 自身
+   仍靠 rail 横向滚动保留全部常驻入口，「更多」按钮固定在 rail 外侧永远可见。 */
+@media (max-width: 520px) {
+  [data-dsh-agnes-studio] .agnes-dock-wrap {
+    flex-wrap: wrap !important;
+    justify-content: flex-start !important;
+    row-gap: 4px !important;
+    padding: 0 8px !important;
+  }
+  [data-dsh-agnes-studio] .agnes-rail {
+    flex: 1 1 0% !important;
+    width: 0 !important;
+    min-width: 0 !important;
+    max-width: calc(100% - 84px) !important;
+    margin: 4px 0 !important;
+  }
+  [data-dsh-agnes-studio] .agnes-dock-more-wrap {
+    flex: 0 0 auto !important;
+    margin: 4px 0 !important;
+  }
+  /* 尾部主操作（参数 / 生成 / 队列）在窄屏独占一行，导航与「更多」完整保留在上方 */
+  [data-dsh-agnes-studio] .agnes-dock-trailing {
+    flex: 1 1 100%;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+  [data-dsh-agnes-studio] .agnes-dock-more {
+    position: fixed !important;
+    left: 12px !important;
+    right: 12px !important;
+    bottom: 84px !important;
+    top: auto !important;
+    width: auto !important;
+    max-width: none !important;
+    transform: none !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+  [data-dsh-agnes-studio] .agnes-dock-more::after {
+    display: none;
   }
 }
 `

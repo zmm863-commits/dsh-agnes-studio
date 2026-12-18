@@ -3,7 +3,7 @@
  * 功能：上传素材、启动分幕、查看分幕结果、任务管理、风格截图、一键出方案、角色管理、分镜编辑、联系表、出片、验收
  */
 
-import { React, useState, useEffect, useCallback, createElement } from './react-shim.ts'
+import { React, useState, useEffect, useCallback, useRef, createElement } from './react-shim.ts'
 import { StudioSplit } from './split-layout.tsx'
 import { FileField } from './file-field.tsx'
 import { t } from './i18n.ts'
@@ -67,6 +67,26 @@ export function BgVideoPanel() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
+  // 轮询生命周期：面板卸载或开始新一轮轮询时，必须停掉上一轮的 setTimeout，
+  // 否则关掉面板后仍会每 2 秒打一次 /status（旧循环还会和新循环互相覆盖状态）。
+  const alive = useRef(true)
+  const pollSeq = useRef(0)
+  const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const stopPolling = useCallback(() => {
+    pollSeq.current += 1
+    if (pollTimer.current !== null) {
+      clearTimeout(pollTimer.current)
+      pollTimer.current = null
+    }
+  }, [])
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+      stopPolling()
+    }
+  }, [stopPolling])
+
   // 表单状态
   const [audioFile, setAudioFile] = useState<File | null>(null)
   const [lrcFile, setLrcFile] = useState<File | null>(null)
@@ -119,8 +139,12 @@ export function BgVideoPanel() {
       })
 
       // 轮询状态
+      if (!alive.current) return
+      stopPolling()
+      const seq = pollSeq.current
       const pollStatus = async () => {
         const statusData = await apiCall<{ task: BgVideoTask }>('GET', `/status?task_id=${data.task_id}`)
+        if (!alive.current || seq !== pollSeq.current) return
         setCurrentTask(statusData.task)
         if (statusData.task.status === 'segmented' || statusData.task.status === 'completed') {
           setLoading(false)
@@ -129,15 +153,18 @@ export function BgVideoPanel() {
           setLoading(false)
           setError(statusData.task.message)
         } else {
-          setTimeout(pollStatus, 2000)
+          pollTimer.current = setTimeout(() => {
+            pollTimer.current = null
+            void pollStatus()
+          }, 2000)
         }
       }
-      pollStatus()
+      void pollStatus()
     } catch (e) {
       setError(e instanceof Error ? e.message : t('启动失败'))
       setLoading(false)
     }
-  }, [audioFile, lrcFile, scriptFile, refVideoFile, accompanimentFile, asrModel, scene, role, voice, frameEverySec, planOnly, loadTasks])
+  }, [audioFile, lrcFile, scriptFile, refVideoFile, accompanimentFile, asrModel, scene, role, voice, frameEverySec, planOnly, loadTasks, stopPolling])
 
   // 停止任务
   const handleStop = useCallback(async () => {
@@ -281,8 +308,12 @@ export function BgVideoPanel() {
     try {
       await apiCall('POST', '/generate', { task_id: currentTask.task_id })
       // 轮询状态
+      if (!alive.current) return
+      stopPolling()
+      const seq = pollSeq.current
       const pollStatus = async () => {
         const statusData = await apiCall<{ task: BgVideoTask }>('GET', `/status?task_id=${currentTask.task_id}`)
+        if (!alive.current || seq !== pollSeq.current) return
         setCurrentTask(statusData.task)
         if (statusData.task.status === 'completed') {
           setGeneratingVideo(false)
@@ -291,15 +322,18 @@ export function BgVideoPanel() {
           setGeneratingVideo(false)
           setError(statusData.task.message)
         } else {
-          setTimeout(pollStatus, 2000)
+          pollTimer.current = setTimeout(() => {
+            pollTimer.current = null
+            void pollStatus()
+          }, 2000)
         }
       }
-      pollStatus()
+      void pollStatus()
     } catch (e) {
       setError(e instanceof Error ? e.message : t('生成失败'))
       setGeneratingVideo(false)
     }
-  }, [currentTask])
+  }, [currentTask, stopPolling])
 
   // 验收（阶段 5）
   const [showPreview, setShowPreview] = useState(false)

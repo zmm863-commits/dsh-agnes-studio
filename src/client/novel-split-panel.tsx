@@ -3,7 +3,7 @@
  * 功能：导入小说、AI 拆分章节、去 AI 味处理
  */
 
-import { React, useState, useEffect, useCallback, createElement } from './react-shim.ts'
+import { React, useState, useEffect, useCallback, useRef, createElement } from './react-shim.ts'
 import { StudioSplit } from './split-layout.tsx'
 import { t } from './i18n.ts'
 
@@ -90,6 +90,25 @@ function SplitPanel() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
+  // 轮询生命周期：卸载或重新开始后停掉上一轮的定时器，避免卸载后仍打 /status。
+  const alive = useRef(true)
+  const pollSeq = useRef(0)
+  const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const stopPolling = useCallback(() => {
+    pollSeq.current += 1
+    if (pollTimer.current !== null) {
+      clearTimeout(pollTimer.current)
+      pollTimer.current = null
+    }
+  }, [])
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+      stopPolling()
+    }
+  }, [stopPolling])
+
   // 启动拆分
   const handleStart = useCallback(async () => {
     if (!sourceText.trim()) {
@@ -107,8 +126,12 @@ function SplitPanel() {
       })
 
       // 轮询状态
+      if (!alive.current) return
+      stopPolling()
+      const seq = pollSeq.current
       const pollStatus = async () => {
         const statusData = await apiCall<{ task: SplitTask }>(API_SPLIT, 'GET', `/status/${data.id}`)
+        if (!alive.current || seq !== pollSeq.current) return
         setCurrentTask(statusData.task)
         if (statusData.task.status === 'completed') {
           setLoading(false)
@@ -116,15 +139,18 @@ function SplitPanel() {
           setLoading(false)
           setError(statusData.task.message)
         } else {
-          setTimeout(pollStatus, 1000)
+          pollTimer.current = setTimeout(() => {
+            pollTimer.current = null
+            void pollStatus()
+          }, 1000)
         }
       }
-      pollStatus()
+      void pollStatus()
     } catch (e) {
       setError(e instanceof Error ? e.message : t('启动失败'))
       setLoading(false)
     }
-  }, [sourceText, nEps])
+  }, [sourceText, nEps, stopPolling])
 
   // 停止任务
   const handleStop = useCallback(async () => {
@@ -211,6 +237,25 @@ function DeaiPanel() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
+  // 同上：去 AI 味轮询也是自循环，卸载后必须收手。
+  const alive = useRef(true)
+  const pollSeq = useRef(0)
+  const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const stopPolling = useCallback(() => {
+    pollSeq.current += 1
+    if (pollTimer.current !== null) {
+      clearTimeout(pollTimer.current)
+      pollTimer.current = null
+    }
+  }, [])
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+      stopPolling()
+    }
+  }, [stopPolling])
+
   // 启动去 AI 味
   const handleStart = useCallback(async () => {
     if (!inputText.trim()) {
@@ -228,8 +273,12 @@ function DeaiPanel() {
       })
 
       // 轮询状态
+      if (!alive.current) return
+      stopPolling()
+      const seq = pollSeq.current
       const pollStatus = async () => {
         const statusData = await apiCall<{ status: string; message: string; text?: string; done?: number; total?: number }>(API_DEAI, 'GET', `/status/${data.tid}`)
+        if (!alive.current || seq !== pollSeq.current) return
         // 之前这里只更新了 loading/error，**改写结果从来没被展示** —— 界面上会
         // 显示"处理完成"但下面空白。宿主把结果放在 text 字段里，这里要接住。
         setCurrentTask({
@@ -249,15 +298,18 @@ function DeaiPanel() {
           setLoading(false)
           setError(statusData.message)
         } else {
-          setTimeout(pollStatus, 1000)
+          pollTimer.current = setTimeout(() => {
+            pollTimer.current = null
+            void pollStatus()
+          }, 1000)
         }
       }
-      pollStatus()
+      void pollStatus()
     } catch (e) {
       setError(e instanceof Error ? e.message : t('启动失败'))
       setLoading(false)
     }
-  }, [inputText, op])
+  }, [inputText, op, stopPolling])
 
   return createElement(StudioSplit, {
     title: t('去 AI 味'),

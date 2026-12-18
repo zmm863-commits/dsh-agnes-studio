@@ -341,7 +341,9 @@ check('client registers no Oh Story seat slot',
 check('client registers no Oh Story workbench slots',
   !slotRegistrations.some(r => String(r.spec?.name ?? '').includes('oh-story')))
 check('client registers no Oh Story tool views',
-  slotRegistrations.filter(r => r.spec?.name === 'tool.call.toolview').length === 0,
+  // 1.4.0 B1：agnes_generate_image 合法注册了专属图片工具卡；这里只守 Oh Story 不再注册。
+  slotRegistrations.filter(r => r.spec?.name === 'tool.call.toolview'
+    && String(r.spec?.key ?? '').startsWith('oh_story')).length === 0,
   JSON.stringify(slotRegistrations.map(r => r.spec?.name)))
 
 // ── the click path: entry click must open the slot-rendered panel ──────

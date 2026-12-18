@@ -9,10 +9,20 @@
  * 独立修改，而不会牵动 StudioPanel 的业务逻辑；也避免了两处各自维护一份
  * 「自定义模型 → 模型列表」的同步代码。
  */
-import { createElement } from './react-shim.ts'
+import { createElement, useEffect, useState } from './react-shim.ts'
 import { AGNES_DOCS_URL, AGNES_PLATFORM_URL, PRODUCT_NAME } from './constants.ts'
 import { vendorOf, type KeyStatus } from './studio.ts'
-import { t } from './i18n.ts'
+import { t, useI18n } from './i18n.ts'
+import { useStorageEnvPath } from './panel-chrome.tsx'
+import {
+  getNotificationPermission,
+  getNotificationSettings,
+  requestNotificationPermission,
+  setNotificationSettings,
+  subscribeNotificationSettings,
+  type NotificationPermissionState,
+  type TaskNotificationSettings,
+} from './notifications.ts'
 
 /** 厂商凭据探测结果。 */
 export interface VendorStatus {
@@ -73,10 +83,109 @@ export interface AddModelModalProps {
 }
 
 /**
+ * 1.4.0 · A10：「任务提醒」设置卡。
+ *
+ * 完成 / 失败开关、提示音开关、系统通知权限按钮；全部存 localStorage
+ * （notifications.ts 的 NOTIFY_SETTINGS_KEY）。在设置页（panel.tsx）和
+ * SettingsTab 里都挂这一张卡。
+ */
+export function TaskNotifyCard(): unknown {
+  useI18n()
+  const [settings, setSettings] = useState<TaskNotificationSettings>(() => getNotificationSettings())
+  const [permission, setPermission] = useState<NotificationPermissionState>(() => getNotificationPermission())
+  const [asking, setAsking] = useState(false)
+
+  useEffect(() => subscribeNotificationSettings(() => setSettings(getNotificationSettings())), [])
+  useEffect(() => {
+    const refresh = (): void => { setPermission(getNotificationPermission()) }
+    try {
+      window.addEventListener('focus', refresh)
+      document.addEventListener('visibilitychange', refresh)
+      return () => {
+        window.removeEventListener('focus', refresh)
+        document.removeEventListener('visibilitychange', refresh)
+      }
+    } catch {
+      return undefined
+    }
+  }, [])
+
+  const update = (patch: Partial<TaskNotificationSettings>): void => {
+    setSettings(setNotificationSettings(patch))
+  }
+
+  const toggleRow = (key: keyof TaskNotificationSettings, label: string, title: string): unknown =>
+    createElement('label', { className: 'agnes-setting-row', style: { cursor: 'pointer' } },
+      createElement('span', { className: 'agnes-setting-label' }, t(label)),
+      createElement('input', {
+        type: 'checkbox',
+        checked: settings[key] === true,
+        style: { width: '16px', height: '16px', accentColor: 'var(--ag-accent, #0891b2)', cursor: 'pointer' },
+        'data-ag-notify-toggle': key,
+        onChange: (event: Event) => {
+          const checked = (event.target as HTMLInputElement).checked
+          update({ [key]: checked } as Partial<TaskNotificationSettings>)
+        },
+      }),
+      createElement('span', {
+        style: { fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)', lineHeight: '1.5' },
+      }, t(title)),
+    )
+
+  const permissionLabel = permission === 'granted' ? t('已授权')
+    : permission === 'denied' ? t('已拒绝')
+      : permission === 'unsupported' ? t('浏览器不支持') : t('未请求')
+
+  const askPermission = async (): Promise<void> => {
+    if (asking || permission === 'granted' || permission === 'unsupported') return
+    setAsking(true)
+    try {
+      const next = await requestNotificationPermission()
+      setPermission(next)
+    } finally {
+      setAsking(false)
+    }
+  }
+
+  return createElement('div', { className: 'agnes-setting-group', 'data-ag-task-notify': '' },
+    createElement('div', { className: 'agnes-setting-group-title' }, t('任务提醒')),
+    createElement('div', { style: { fontSize: '12px', color: 'var(--ag-text-3, #6e80a3)', lineHeight: '1.6', marginBottom: '8px' } },
+      t('长任务在后台完成或失败时提醒：优先浏览器通知（需授权）；不可用或未授权时用标签页标题角标（✓ / ●）加提示音。同一任务只提醒一次，排队不提醒。'),
+    ),
+    toggleRow('onDone', '任务完成时提醒', '生图 / 生视频任务成功结束时提醒'),
+    toggleRow('onFailed', '任务失败时提醒', '任务失败时提醒，方便及时重试'),
+    toggleRow('sound', '提示音', '未使用系统通知时播放一段简短提示音'),
+    createElement('div', { className: 'agnes-setting-row' },
+      createElement('span', { className: 'agnes-setting-label' }, t('系统通知权限')),
+      createElement('span', {
+        className: permission === 'granted' ? 'agnes-badge agnes-badge-free' : permission === 'denied' ? 'agnes-badge agnes-badge-error' : 'agnes-badge',
+      }, permissionLabel),
+      permission !== 'granted' && permission !== 'unsupported'
+        ? createElement('button', {
+            className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+            disabled: asking,
+            onClick: () => { void askPermission() },
+          }, asking ? t('请求中…') : t('请求通知权限'))
+        : null,
+    ),
+    permission === 'unsupported'
+      ? createElement('div', { style: { fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)', lineHeight: '1.6' } },
+          t('当前浏览器不支持系统通知，将使用标题角标 + 提示音。'))
+      : null,
+    permission === 'denied'
+      ? createElement('div', { style: { fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)', lineHeight: '1.6' } },
+          t('系统通知已被拒绝：可在浏览器站点设置里重新允许；在此之前仍会使用标题角标 + 提示音。'))
+      : null,
+  )
+}
+
+/**
  * 设置页签：API Key 状态 / 配置指南 / 自定义模型 / 关于。
  * @param props - 数据与回调。
  */
 export function SettingsTab(props: SettingsTabProps): unknown {
+  useI18n()
+  const envPath = useStorageEnvPath()
   const {
     vendorStatus, checkingKey, onRecheckKey, guideOpen, onToggleGuide,
     keyStatus, textModels, imageModels, videoModels,
@@ -142,7 +251,9 @@ export function SettingsTab(props: SettingsTabProps): unknown {
     createElement('div', { className: 'agnes-setting-group' },
       createElement('div', { className: 'agnes-setting-group-title' }, t('配置指南')),
       createElement('div', { style: { fontSize: '12px', color: 'var(--ag-text-3, #6e80a3)', lineHeight: '1.6', marginBottom: '8px' } },
-        t('所有模型都需要对应厂商的 API Key（插件包里不含任何 Key）。Agnes 的图 / 视频有免费额度，但仍需自己的 AGNES_API_KEY；其余厂商按量计费。Key 可从下方入口获取后配置到 DSH。'),
+        t('填入任一厂商的 API Key 即可（Agnes / DeepSeek / Qwen / 豆包 / MiniMax 等；插件包里不含任何 Key）；Ollama 免 Key；口播 TTS 另需 MIMO_API_KEY。Key 可在上方厂商密钥或 DSH 设置里配置，也可写进本机 '),
+        createElement('code', null, envPath),
+        t('（如 AGNES_API_KEY=sk-...）。Agnes 的图 / 视频有免费额度，其余厂商按量计费。'),
       ),
       createElement('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
         createElement('a', {
@@ -213,6 +324,8 @@ export function SettingsTab(props: SettingsTabProps): unknown {
             t('暂无自定义模型。添加后可在模型选择器里直接选用。'),
           ),
     ),
+
+    createElement(TaskNotifyCard),
 
     createElement('div', { className: 'agnes-setting-group' },
       createElement('div', { className: 'agnes-setting-group-title' }, t('关于')),

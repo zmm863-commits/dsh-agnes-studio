@@ -25,6 +25,14 @@ import { basename, join, relative } from 'node:path'
 import { dataRoot } from './ffmpeg.js'
 import { getVendorFromModel } from './vendors.js'
 import { checkOutboundUrl, containedPath } from './http-guard.js'
+import {
+  embedPngMetadata,
+  readAssetSidecar,
+  resolveRelPath,
+  summarizeAssetParams,
+  writeAssetSidecar,
+  type AssetSidecarInput,
+} from './asset-meta.js'
 
 // ═══════════════════════════════════════════════════════════════════════
 // 桥接：由 index.ts 注入的宿主能力
@@ -387,16 +395,27 @@ interface HistoryEntry {
   bytes: number
   /** T1 归档路由带来的批次号（B 组批量归组要用），没有就不写。 */
   batchId?: string
+  /** 1.4.0 D5：所属 Project（可选；只出现在分类标签里，不影响落盘）。 */
+  projectId?: string
 }
 
 function historyPath(): string {
   return join(agentDir(), 'history.json')
 }
 
+/**
+ * 读 history 时按 rel 重算绝对路径（1.4.0 A1：数据根迁出 /tmp 后，条目里
+ * 历史记录的 absolutePath 可能指向旧 tmp 目录）。rel 不合法时保留原值。
+ */
 function readHistory(): HistoryEntry[] {
   try {
     const raw = JSON.parse(readFileSync(historyPath(), 'utf8')) as HistoryEntry[]
-    return Array.isArray(raw) ? raw : []
+    if (!Array.isArray(raw)) return []
+    return raw.map(entry => {
+      if (entry === null || typeof entry !== 'object') return entry
+      const abs = typeof entry.rel === 'string' && entry.rel !== '' ? resolveRelPath(entry.rel) : null
+      return abs !== null && abs !== entry.absolutePath ? { ...entry, absolutePath: abs } : entry
+    })
   } catch {
     return []
   }
@@ -624,6 +643,7 @@ interface GenerateImageArgs {
   ratio?: string
   seed?: number
   images?: string[]
+  projectId?: string
 }
 
 async function generateImage(
@@ -640,6 +660,7 @@ async function generateImage(
     ratio: optionalString(args, 'ratio'),
     seed: optionalNumber(args, 'seed'),
     images: optionalStringArray(args, 'images'),
+    projectId: optionalString(args, 'projectId'),
   }
 
   const model = input.model ?? 'agnes-image-2.5-flash'
@@ -687,15 +708,27 @@ async function generateImage(
   const saved = await saveImage(data[0] ?? {})
   const elapsedMs = Date.now() - startedAt
   const rel = workspaceRelative(saved.absolutePath)
+  const dataRel = relative(dataRoot(), saved.absolutePath).split('\\').join('/')
+
+  writeSidecarForSaved(saved.absolutePath, 'image', {
+    prompt: input.prompt,
+    model,
+    size,
+    ...(input.ratio !== undefined && input.ratio !== '' ? { ratio: input.ratio } : {}),
+    ...(input.seed !== undefined ? { seed: input.seed } : {}),
+    ...(saved.sourceUrl !== null && saved.sourceUrl !== '' ? { sourceUrl: saved.sourceUrl } : {}),
+    ...(input.projectId !== undefined && input.projectId !== '' ? { projectId: input.projectId } : {}),
+  })
 
   appendHistory({
     kind: 'image',
-    rel: relative(dataRoot(), saved.absolutePath),
+    rel: dataRel,
     absolutePath: saved.absolutePath,
     prompt: input.prompt,
     model,
     at: Date.now(),
     bytes: saved.bytes,
+    ...(input.projectId !== undefined && input.projectId !== '' ? { projectId: input.projectId } : {}),
   })
 
   const view: Record<string, unknown> = {
@@ -751,6 +784,8 @@ export interface SaveAgentMediaInput {
   model: string
   /** 批次号：本轮只存不展示（B 组批量归组要用）。 */
   batchId?: string
+  /** 1.4.0 D5：归属的 Project id（写入 history 与产物侧车）。 */
+  projectId?: string
   /** 下载超时；路由侧给 8s —— 归档是补充动作，超时就放弃。 */
   timeoutMs?: number
 }
@@ -782,23 +817,80 @@ export async function saveAgentMedia(input: SaveAgentMediaInput): Promise<SaveAg
     timeoutMs: input.timeoutMs,
   })
 
+  const rel = relative(dataRoot(), saved.absolutePath).split('\\').join('/')
+  // D1：落盘后写 `.agnes.json` 侧车；图片额外把同一份元数据内嵌进 PNG（iTXt）。
+  // 侧车失败绝不影响已经落盘成功的产物。
+  writeSidecarForSaved(saved.absolutePath, type, {
+    prompt: String(input.prompt ?? ''),
+    model: String(input.model ?? ''),
+    sourceUrl: input.url,
+    ...(input.batchId !== undefined && input.batchId !== '' ? { batchId: input.batchId } : {}),
+    ...(input.projectId !== undefined && input.projectId !== '' ? { projectId: input.projectId } : {}),
+  })
+
   // history.json 记账：与生图 / 视频轮询同一条追加路径（上限 500 条）
   appendHistory({
     kind: type,
-    rel: relative(dataRoot(), saved.absolutePath).split('\\').join('/'),
+    rel,
     absolutePath: saved.absolutePath,
     prompt: String(input.prompt ?? ''),
     model: String(input.model ?? ''),
     at: Date.now(),
     bytes: saved.bytes,
     ...(input.batchId !== undefined && input.batchId !== '' ? { batchId: input.batchId } : {}),
+    ...(input.projectId !== undefined && input.projectId !== '' ? { projectId: input.projectId } : {}),
   })
 
   return {
-    rel: relative(dataRoot(), saved.absolutePath).split('\\').join('/'),
+    rel,
     mediaUrl: mediaUrlOf(saved.absolutePath),
     absolutePath: saved.absolutePath,
     bytes: saved.bytes,
+  }
+}
+
+/**
+ * 统一写产物侧车（+ PNG 内嵌）：agent-tools 的生图、视频轮询、归档三条路都走这里。
+ * 任何失败都静默忽略 —— 文件已经落盘，元数据是增强信息。
+ */
+function writeSidecarForSaved(
+  file: string,
+  kind: 'image' | 'video',
+  info: { prompt: string; model: string; sourceUrl?: string; batchId?: string; projectId?: string; size?: string; ratio?: string; seed?: number },
+): void {
+  try {
+    const params: Record<string, unknown> = {}
+    if (info.prompt !== '') params.prompt = info.prompt
+    if (info.model !== '') params.model = info.model
+    if (info.size !== undefined && info.size !== '') params.size = info.size
+    if (info.ratio !== undefined && info.ratio !== '') params.ratio = info.ratio
+    if (info.seed !== undefined) params.seed = info.seed
+    const input: AssetSidecarInput = {
+      kind,
+      recipe: {
+        kind,
+        prompt: info.prompt,
+        ...(info.model !== '' ? { model: info.model } : {}),
+        ...(info.size !== undefined && info.size !== '' ? { size: info.size } : {}),
+        ...(info.ratio !== undefined && info.ratio !== '' ? { ratio: info.ratio } : {}),
+        ...(info.seed !== undefined ? { seed: info.seed } : {}),
+        ...(info.batchId !== undefined ? { batchId: info.batchId } : {}),
+      },
+      params,
+      ...(info.projectId !== undefined && info.projectId !== '' ? { projectId: info.projectId } : {}),
+      ...(info.batchId !== undefined ? { batchId: info.batchId } : {}),
+      user: {
+        tags: [],
+        note: '',
+        ...(info.sourceUrl !== undefined && info.sourceUrl !== '' ? { sourceUrl: info.sourceUrl } : {}),
+      },
+    }
+    const sidecar = writeAssetSidecar(file, input)
+    if (kind === 'image' && file.toLowerCase().endsWith('.png')) {
+      embedPngMetadata(file, sidecar)
+    }
+  } catch {
+    // 元数据写入失败不影响产物本身
   }
 }
 
@@ -1154,9 +1246,14 @@ async function pollJob(host: AgentToolHost, raw: unknown): Promise<Record<string
     job.outputPath = file
     job.lastStatus = rawStatus
     saveJob(job)
+    writeSidecarForSaved(file, 'video', {
+      prompt: job.prompt,
+      model: job.model,
+      sourceUrl: url,
+    })
     appendHistory({
       kind: 'video',
-      rel: relative(dataRoot(), file),
+      rel: relative(dataRoot(), file).split('\\').join('/'),
       absolutePath: file,
       prompt: job.prompt,
       model: job.model,
@@ -1304,6 +1401,8 @@ function collect(
       continue
     }
     if (!stat.isFile()) continue
+    // 1.4.0 D1：侧车 `*.agnes.json` 不是产物，列出/索引时一律跳过
+    if (name.endsWith('.agnes.json')) continue
     const dot = name.lastIndexOf('.')
     const ext = dot >= 0 ? name.slice(dot).toLowerCase() : ''
     const isImage = IMAGE_EXT.has(ext)
@@ -1381,6 +1480,15 @@ export interface MediaIndexItem {
   bytes: number
   /** 最后修改时间（epoch 毫秒），来自 `collect()` 的 mtimeMs。 */
   mtime: number
+  /** 1.4.0 D7：侧车里的用户标签（没有侧车时为空数组）。 */
+  tags: string[]
+  /** 1.4.0 D7：侧车里的备注（没有时为空串）。 */
+  note: string
+  /** 1.4.0 D1/D5：侧车里的来源 URL 与 projectId（有才出现）。 */
+  sourceUrl?: string
+  projectId?: string
+  /** 1.4.0 D1：配方参数摘要（prompt 截断 200 字 + model/size/ratio/mode/seconds/seed）。 */
+  params?: Record<string, unknown>
 }
 
 export interface MediaIndexOptions {
@@ -1390,6 +1498,10 @@ export interface MediaIndexOptions {
   q?: string
   /** 返回条数上限；缺省 500，封顶 1000。 */
   limit?: number
+  /** 1.4.0 D5/D7：按侧车 projectId 精确过滤（`?projectId=`）。 */
+  projectId?: string
+  /** 1.4.0 D7：按侧车用户标签过滤（`?tag=`，大小写不敏感精确匹配）。 */
+  tag?: string
 }
 
 /** 索引默认上限：同步扫描是阻塞 IO，500 条足够一页总览，别把宿主卡住。 */
@@ -1449,14 +1561,67 @@ export function listMediaIndex(opts: MediaIndexOptions = {}): MediaIndexItem[] {
   }
 
   out.sort((a, b) => b.mtimeMs - a.mtimeMs)
-  return out.slice(0, limit).map(item => ({
-    rel: relative(dataRoot(), item.absolutePath).split('\\').join('/'),
-    url: item.mediaUrl,
-    kind: item.kind,
-    source: item.source,
-    bytes: item.bytes,
-    mtime: Math.round(item.mtimeMs),
-  }))
+
+  const projectFilter = typeof opts.projectId === 'string' ? opts.projectId.trim() : ''
+  const tagFilter = typeof opts.tag === 'string' ? opts.tag.trim().toLowerCase() : ''
+
+  // history 里可能记了 projectId 但侧车写失败：作为兜底来源，按需惰性读取
+  let historyProjects: Map<string, string> | null = null
+  const historyProjectOf = (rel: string): string | undefined => {
+    if (historyProjects === null) {
+      historyProjects = new Map()
+      for (const entry of readHistory()) {
+        if (
+          typeof entry.rel === 'string' && entry.rel !== ''
+          && typeof entry.projectId === 'string' && entry.projectId !== ''
+          && !historyProjects.has(entry.rel)
+        ) {
+          historyProjects.set(entry.rel, entry.projectId)
+        }
+      }
+    }
+    return historyProjects.get(rel)
+  }
+
+  const decorate = (item: MediaItem): MediaIndexItem => {
+    const rel = relative(dataRoot(), item.absolutePath).split('\\').join('/')
+    const sidecar = readAssetSidecar(item.absolutePath)
+    const projectId = sidecar?.projectId !== undefined && sidecar.projectId !== ''
+      ? sidecar.projectId
+      : historyProjectOf(rel)
+    const params = sidecar !== undefined && sidecar !== null ? summarizeAssetParams(sidecar) : undefined
+    return {
+      rel,
+      url: item.mediaUrl,
+      kind: item.kind,
+      source: item.source,
+      bytes: item.bytes,
+      mtime: Math.round(item.mtimeMs),
+      tags: sidecar?.user.tags ?? [],
+      note: sidecar?.user.note ?? '',
+      ...(sidecar?.user.sourceUrl !== undefined ? { sourceUrl: sidecar.user.sourceUrl } : {}),
+      ...(projectId !== undefined ? { projectId } : {}),
+      ...(params !== undefined ? { params } : {}),
+    }
+  }
+
+  // 没有 projectId/tag 过滤：只给最终这一页合并侧车（最多 limit 次读取）
+  if (projectFilter === '' && tagFilter === '') {
+    return out.slice(0, limit).map(decorate)
+  }
+
+  // 有侧车过滤：边扫边读，凑够 limit 条就停；读取次数同样受扫描预算约束
+  const matched: MediaIndexItem[] = []
+  let scanned = 0
+  for (const item of out) {
+    if (matched.length >= limit || scanned >= MEDIA_INDEX_SCAN_BUDGET) break
+    scanned += 1
+    const decorated = decorate(item)
+    if (projectFilter !== '' && decorated.projectId !== projectFilter) continue
+    if (tagFilter !== '' && !decorated.tags.some(tag => tag.toLowerCase() === tagFilter)) continue
+    matched.push(decorated)
+  }
+  return matched
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -1600,7 +1765,8 @@ export function registerAgentTools(
       'agnes_generate_image',
       '用「泡泡猫的影视工具」的文生图 / 图生图能力生成一张图片，落盘后返回相对路径、耗时与所用模型。' +
       '入参 prompt 必填；model 默认 agnes-image-2.5-flash；size 如 1024x1024；ratio 如 1:1；' +
-      'seed 为可选整数种子；images 为可选的参考图数组（URL 或 data URL，用于图生图）。' +
+      'seed 为可选整数种子；images 为可选的参考图数组（URL 或 data URL，用于图生图）；' +
+      'projectId 为可选的项目 id（写入生成历史与产物侧车）。' +
       '缺厂商 Key 时错误里会写明具体变量名（如 AGNES_API_KEY）。厂商 URL 24 小时过期，本工具一律落盘返回。',
       {
         type: 'object',
@@ -1611,6 +1777,7 @@ export function registerAgentTools(
           ratio: { type: 'string', description: '宽高比，如 1:1、16:9' },
           seed: { type: 'number', description: '随机种子（整数）' },
           images: { type: 'array', items: { type: 'string' }, description: '参考图 URL 或 data URL' },
+          projectId: { type: 'string', description: '可选：归属的 Project id（写入历史与产物侧车）' },
         },
         required: ['prompt'],
       },

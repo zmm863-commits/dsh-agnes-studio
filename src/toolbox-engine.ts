@@ -8,6 +8,7 @@ import { mkdirSync, readFileSync, writeFileSync, readdirSync, existsSync, statSy
 import { execFile } from 'node:child_process'
 import { join } from 'node:path'
 import { dataRoot } from './ffmpeg.js'
+import { synthesizeTts } from './tts-engine.js'
 
 // ─── Host 能力注入 ──────────────────────────────────────────────────────────
 
@@ -130,17 +131,48 @@ export async function handleToolboxRoute(
     return { status: 404, data: { error: '文件不存在' } }
   }
 
-  // POST /tts - 文本转音频（真实 MiMo TTS，返回可直接播放的 data URL）
+  // POST /tts - 文本转音频（1.4.0 起走统一 TTS 层：mimo / minimax / edge）
   if (method === 'POST' && sub === 'tts') {
-    const { text, voice } = body as { text?: string; voice?: string }
+    const { text, voice, provider, speed, pitch, emotion, stylePrompt, language } = body as {
+      text?: string; voice?: string; provider?: string; speed?: number; pitch?: number
+      emotion?: string; stylePrompt?: string; language?: string
+    }
     const content = String(text ?? '').trim()
     if (content === '') return { status: 400, data: { error: '缺少 text' } }
     if (content.length > 2000) return { status: 400, data: { error: '一次最多 2000 字，请分段' } }
-    try {
-      const audio = await synthesizeSpeech(host, content, String(voice ?? 'mimo_default'))
-      return { status: 200, data: { success: true, audio: `data:audio/wav;base64,${audio}`, bytes: Math.round(audio.length * 0.75) } }
-    } catch (error) {
-      return { status: 500, data: { error: error instanceof Error ? error.message : String(error) } }
+    // ToolboxHost 只有 resolveKey/call：映射成 TTS 层需要的 resolveCredential 形态
+    const ttsHost = {
+      resolveCredential: async (_name: string, envName: string) => {
+        const vendor = envName === 'MIMO_API_KEY' ? 'mimo' : envName === 'MINIMAX_API_KEY' ? 'minimax' : ''
+        if (!vendor) throw new Error(`未配置 ${envName}`)
+        return host.resolveKey(vendor)
+      },
+      call: host.call.bind(host),
+    }
+    const result = await synthesizeTts(ttsHost, {
+      provider: provider ?? 'mimo',
+      voice: String(voice ?? 'mimo_default'),
+      text: content,
+      speed: speed === undefined ? undefined : Number(speed),
+      pitch: pitch === undefined ? undefined : Number(pitch),
+      emotion,
+      stylePrompt,
+      language,
+    })
+    if (!result.ok || !result.audio) {
+      return { status: 400, data: { error: result.error || 'TTS 失败' } }
+    }
+    const mime = result.mime || 'audio/wav'
+    return {
+      status: 200,
+      data: {
+        success: true,
+        audio: `data:${mime};base64,${result.audio.toString('base64')}`,
+        bytes: result.audio.length,
+        provider: result.provider,
+        mime,
+        ...(result.words ? { words: result.words } : {}),
+      },
     }
   }
 
@@ -168,32 +200,6 @@ function execFileAsync(command: string, args: string[], timeout: number): Promis
       })
     })
   })
-}
-
-/**
- * 用 MiMo TTS 合成一段语音，返回 base64（WAV）。
- *
- * 契约与 anchor-engine 一致（已对线上验证过）：
- * POST /chat/completions 带 `audio` 块，WAV 以 base64 回在 choices[0].message.audio.data。
- */
-async function synthesizeSpeech(host: ToolboxHost, text: string, voice: string): Promise<string> {
-  const data = await host.call('mimo', '/chat/completions', {
-    body: {
-      model: 'mimo-v2.5-tts',
-      messages: [
-        { role: 'user', content: '自然、清晰、适合中文口播。语速中等，节奏稳定。' },
-        { role: 'assistant', content: text },
-      ],
-      audio: { format: 'wav', voice: voice === '' ? 'mimo_default' : voice },
-    },
-    timeoutMs: 180_000,
-  }) as { choices?: Array<{ message?: { audio?: { data?: string } } }>; error?: { message?: string } }
-  const b64 = data.choices?.[0]?.message?.audio?.data
-  if (typeof b64 !== 'string' || b64 === '') {
-    const detail = data.error?.message ?? '响应里没有 audio.data'
-    throw new Error(`TTS 返回异常：${detail}`)
-  }
-  return b64
 }
 
 // ─── 核心算法 ──────────────────────────────────────────────────────────────

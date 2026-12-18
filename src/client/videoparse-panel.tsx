@@ -3,9 +3,11 @@
  * 功能：视频内容分析、关键帧提取、视频提示词生成
  */
 
-import { React, useState, useCallback, createElement } from './react-shim.ts'
+import { React, useState, useEffect, useCallback, useRef, createElement } from './react-shim.ts'
 import { StudioSplit } from './split-layout.tsx'
 import { t } from './i18n.ts'
+import { openPanelPage } from './nav-bus.ts'
+import { createRemakeProject, downloadTextFile } from './drama.ts'
 
 // ─── 类型定义 ──────────────────────────────────────────────────────────────
 
@@ -113,6 +115,25 @@ function ParsePanel() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
+  // 轮询生命周期：卸载 / 重新解析时清掉上一轮 setTimeout（模式同 bgvideo-panel）。
+  const alive = useRef(true)
+  const pollSeq = useRef(0)
+  const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const stopPolling = useCallback(() => {
+    pollSeq.current += 1
+    if (pollTimer.current !== null) {
+      clearTimeout(pollTimer.current)
+      pollTimer.current = null
+    }
+  }, [])
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+      stopPolling()
+    }
+  }, [stopPolling])
+
   const handleParse = useCallback(async () => {
     if (!videoFile.trim()) {
       setError(t('请输入视频文件路径'))
@@ -126,24 +147,38 @@ function ParsePanel() {
       const data = await apiCall<{ id: string }>(API_VIDEO, 'POST', '/parse', { video_file: videoFile })
 
       // 轮询状态
+      if (!alive.current) return
+      stopPolling()
+      const seq = pollSeq.current
       const pollStatus = async () => {
-        const statusData = await apiCall<{ task: VideoparseTask }>(API_VIDEO, 'GET', `/parse/status/${data.id}`)
-        setCurrentTask(statusData.task)
-        if (statusData.task.status === 'completed') {
+        if (!alive.current || seq !== pollSeq.current) return
+        try {
+          const statusData = await apiCall<{ task: VideoparseTask }>(API_VIDEO, 'GET', `/parse/status/${data.id}`)
+          if (!alive.current || seq !== pollSeq.current) return
+          setCurrentTask(statusData.task)
+          if (statusData.task.status === 'completed') {
+            setLoading(false)
+          } else if (statusData.task.status === 'failed') {
+            setLoading(false)
+            setError(statusData.task.message)
+          } else {
+            pollTimer.current = setTimeout(() => {
+              pollTimer.current = null
+              void pollStatus()
+            }, 1000)
+          }
+        } catch (e) {
+          if (!alive.current || seq !== pollSeq.current) return
           setLoading(false)
-        } else if (statusData.task.status === 'failed') {
-          setLoading(false)
-          setError(statusData.task.message)
-        } else {
-          setTimeout(pollStatus, 1000)
+          setError(e instanceof Error ? e.message : t('解析失败'))
         }
       }
-      pollStatus()
+      void pollStatus()
     } catch (e) {
       setError(e instanceof Error ? e.message : t('解析失败'))
       setLoading(false)
     }
-  }, [videoFile])
+  }, [videoFile, stopPolling])
 
   return createElement(StudioSplit, {
     title: t('视频解析'),
@@ -246,6 +281,12 @@ function ParsePanel() {
             ),
           ),
         ),
+        createElement(RemakeShotList, {
+          analysis,
+          taskId: currentTask.id,
+          videoFile: currentTask.video_file,
+          keyframes: currentTask.keyframes,
+        }),
       )
     })(),
       currentTask === null && createElement('div', { className: 'agnes-empty' },
@@ -343,4 +384,353 @@ function VptPanel() {
       t('生成的提示词会显示在这里，可直接复制去生视频。')),
     ],
   })
+}
+
+// ─── E5 · 解析结果 → 镜头清单 → 复刻项目 ────────────────────────────────────
+
+export interface RemakeShotDraft {
+  key: string
+  selected: boolean
+  start: number
+  end: number
+  prompt: string
+  action: string
+  thumb?: string
+  shotSize?: string
+  camera?: string
+  mood?: string
+}
+
+function round1(n: number): number {
+  return Math.round(n * 10) / 10
+}
+
+/** 解析结果 → 镜头清单草稿（默认全选；prompt 优先用场景提示词，action 用画面描述）。 */
+export function buildRemakeDrafts(analysis: VideoAnalysis, keyframes?: string[]): RemakeShotDraft[] {
+  return analysis.scenes.map((scene, i) => {
+    const thumb = keyframes && typeof keyframes[i] === 'string' && keyframes[i] !== '' ? keyframes[i] : undefined
+    const prompt = scene.prompt && scene.prompt.trim() !== '' ? scene.prompt.trim() : (scene.description || '')
+    const action = scene.description || scene.dialogue || ''
+    return {
+      key: `shot-${scene.index}-${i}`,
+      selected: true,
+      start: round1(scene.start),
+      end: round1(scene.end),
+      prompt,
+      action,
+      ...(thumb ? { thumb } : {}),
+      shotSize: scene.shotSize,
+      camera: scene.camera,
+      mood: scene.mood,
+    }
+  })
+}
+
+/** 合并相邻的已选镜头（未选中的镜头会打断相邻关系；合并后起止取首尾）。 */
+export function mergeAdjacentDrafts(drafts: RemakeShotDraft[]): RemakeShotDraft[] {
+  const out: RemakeShotDraft[] = []
+  let i = 0
+  while (i < drafts.length) {
+    const d = drafts[i]
+    if (!d.selected) { out.push(d); i++; continue }
+    const group: RemakeShotDraft[] = [d]
+    let j = i
+    while (j + 1 < drafts.length && drafts[j + 1].selected) {
+      j++
+      group.push(drafts[j])
+    }
+    if (group.length === 1) {
+      out.push(d)
+      i = j + 1
+      continue
+    }
+    const first = group[0]
+    const last = group[group.length - 1]
+    out.push({
+      ...first,
+      key: `${first.key}+${last.key}`,
+      start: first.start,
+      end: last.end,
+      prompt: group.map(g => g.prompt.trim()).filter(s => s !== '').join(' / '),
+      action: group.map(g => g.action.trim()).filter(s => s !== '').join(' '),
+      selected: true,
+    })
+    i = j + 1
+  }
+  return out
+}
+
+/** 起止时间 ±0.1s 微调（起点不能小于 0，终点至少比起点晚 0.1s）。 */
+export function adjustDraftTime(draft: RemakeShotDraft, edge: 'start' | 'end', delta: number): RemakeShotDraft {
+  if (edge === 'start') {
+    const next = round1(Math.max(0, Math.min(draft.end - 0.1, draft.start + delta)))
+    return { ...draft, start: next }
+  }
+  const next = round1(Math.max(draft.start + 0.1, draft.end + delta))
+  return { ...draft, end: next }
+}
+
+function csvCell(v: string): string {
+  return /[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v
+}
+
+/** 镜头清单 → CSV（只含勾选镜头，列：index,start,end,prompt,action）。 */
+export function remakeDraftsToCsv(drafts: RemakeShotDraft[]): string {
+  const rows = ['index,start,end,prompt,action']
+  drafts.filter(d => d.selected).forEach((d, i) => {
+    rows.push([String(i + 1), String(d.start), String(d.end), csvCell(d.prompt), csvCell(d.action)].join(','))
+  })
+  return rows.join('\r\n') + '\r\n'
+}
+
+function RemakeShotList(props: {
+  analysis: VideoAnalysis
+  taskId: string
+  videoFile: string
+  keyframes?: string[]
+}) {
+  const { analysis, taskId, videoFile, keyframes } = props
+  const [drafts, setDrafts] = useState(buildRemakeDrafts(analysis, keyframes))
+  const [title, setTitle] = useState('')
+  const [ratio, setRatio] = useState('9:16')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+
+  useEffect(() => {
+    setDrafts(buildRemakeDrafts(analysis, keyframes))
+    setTitle('')
+    setError('')
+    setNotice('')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [taskId])
+
+  const selectedCount = drafts.filter(d => d.selected).length
+
+  const adjust = (index: number, edge: 'start' | 'end', delta: number) => {
+    setDrafts((prev: RemakeShotDraft[]) => prev.map((d, i) => (i === index ? adjustDraftTime(d, edge, delta) : d)))
+  }
+
+  const setTime = (index: number, edge: 'start' | 'end', raw: string) => {
+    const n = Number(raw)
+    if (!Number.isFinite(n)) return
+    setDrafts((prev: RemakeShotDraft[]) => prev.map((d, i) => {
+      if (i !== index) return d
+      if (edge === 'start') return { ...d, start: round1(Math.max(0, Math.min(d.end - 0.1, n))) }
+      return { ...d, end: round1(Math.max(d.start + 0.1, n)) }
+    }))
+  }
+
+  const toggle = (index: number) => {
+    setDrafts((prev: RemakeShotDraft[]) => prev.map((d, i) => (i === index ? { ...d, selected: !d.selected } : d)))
+  }
+
+  const handleExportJson = () => {
+    const list = drafts.filter(d => d.selected)
+    if (list.length === 0) { setError(t('没有勾选的镜头，无法导出')); return }
+    const payload = list.map((d, i) => ({
+      index: i + 1,
+      start: d.start,
+      end: d.end,
+      prompt: d.prompt,
+      action: d.action,
+      ...(d.thumb ? { thumb: d.thumb } : {}),
+    }))
+    const ok = downloadTextFile(`镜头清单-${taskId}.json`, JSON.stringify(payload, null, 2), 'application/json;charset=utf-8')
+    setError('')
+    setNotice(ok ? t('已导出 JSON（{0} 镜）', [list.length]) : t('浏览器未能发起下载'))
+  }
+
+  const handleExportCsv = () => {
+    const list = drafts.filter(d => d.selected)
+    if (list.length === 0) { setError(t('没有勾选的镜头，无法导出')); return }
+    const ok = downloadTextFile(`镜头清单-${taskId}.csv`, remakeDraftsToCsv(drafts), 'text/csv;charset=utf-8')
+    setError('')
+    setNotice(ok ? t('已导出 CSV（{0} 镜）', [list.length]) : t('浏览器未能发起下载'))
+  }
+
+  const handleCreateRemake = async () => {
+    const list = drafts.filter(d => d.selected)
+    if (list.length === 0) { setError(t('至少勾选一个镜头才能新建复刻项目')); return }
+    if (list.some(d => !(d.end > d.start))) { setError(t('每个镜头都要满足：终点 > 起点')); return }
+    setBusy(true); setError(''); setNotice('')
+    try {
+      const sourceName = (videoFile || '').split(/[\\/]/).pop() || ''
+      const r = await createRemakeProject({
+        ...(title.trim() !== '' ? { title: title.trim() } : {}),
+        ...(sourceName !== '' ? { source_name: sourceName } : {}),
+        ratio,
+        shots: list.map(d => ({
+          start: d.start,
+          end: d.end,
+          ...(d.prompt.trim() !== '' ? { prompt: d.prompt.trim() } : {}),
+          ...(d.action.trim() !== '' ? { action: d.action.trim() } : {}),
+          ...(d.thumb ? { thumb: d.thumb } : {}),
+        })),
+        duration_sec: Math.max(...list.map(d => d.end)),
+      })
+      if (!r.ok) { setError(r.error || t('新建复刻项目失败')); return }
+      setNotice(t('已新建复刻项目 {0}（{1} 镜），正在打开短剧分镜页…', [r.drama_id || '', r.shots ?? list.length]))
+      openPanelPage('storyboard')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t('新建复刻项目失败'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const btnStyle = { padding: '2px 6px', fontSize: '12px' }
+  const timeInput = { width: '62px', padding: '2px 4px', fontSize: '12px' }
+  const rowStyle = { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' as const }
+
+  return createElement(
+    'div',
+    { className: 'parse-section', style: { marginTop: '12px' } },
+    createElement('h4', null, t('镜头清单')),
+    createElement(
+      'div',
+      { style: { fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)', lineHeight: 1.5, marginBottom: '6px' } },
+      t('从解析结果生成可编辑镜头清单：起止可 ±0.1s 微调、可勾选/反选/合并相邻/删除；导出 JSON/CSV 或一键新建复刻项目（不自动生成、不产生费用）。'),
+    ),
+    createElement(
+      'div',
+      { style: { ...rowStyle, marginBottom: '6px' } },
+      createElement('button', {
+        type: 'button', className: 'agnes-btn agnes-btn-sm agnes-btn-ghost', onClick: () => setDrafts((prev: RemakeShotDraft[]) => prev.map(d => ({ ...d, selected: true }))),
+      }, t('全选')),
+      createElement('button', {
+        type: 'button', className: 'agnes-btn agnes-btn-sm agnes-btn-ghost', onClick: () => setDrafts((prev: RemakeShotDraft[]) => prev.map(d => ({ ...d, selected: !d.selected }))),
+      }, t('反选')),
+      createElement('button', {
+        type: 'button', className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+        title: t('把相邻的已选镜头合并为一镜（起止取首尾）'),
+        onClick: () => {
+          setDrafts((prev: RemakeShotDraft[]) => mergeAdjacentDrafts(prev))
+          setNotice(t('已合并相邻的已选镜头'))
+        },
+      }, t('合并相邻')),
+      createElement('button', {
+        type: 'button', className: 'agnes-btn agnes-btn-sm agnes-btn-danger',
+        onClick: () => {
+          setDrafts((prev: RemakeShotDraft[]) => prev.filter(d => !d.selected))
+          setNotice(t('已删除勾选的镜头'))
+        },
+      }, t('删除所选')),
+      createElement('span', { style: { fontSize: '12px', color: 'var(--ag-text-2, #2a3c5e)' } },
+        t('已勾选 {0}/{1} 镜', [selectedCount, drafts.length]),
+      ),
+    ),
+    drafts.length === 0
+      ? createElement('div', { style: { fontSize: '12px', color: 'var(--ag-text-3, #6e80a3)' } }, t('镜头清单为空。'))
+      : createElement(
+          'div',
+          null,
+          ...drafts.map((d, i) => createElement(
+            'div',
+            {
+              key: d.key,
+              style: {
+                display: 'flex', gap: '8px', alignItems: 'flex-start', padding: '6px 0',
+                borderBottom: '1px dashed var(--ag-line, rgba(32,74,150,0.15))', opacity: d.selected ? 1 : 0.55,
+              },
+            },
+            createElement('input', {
+              type: 'checkbox', checked: d.selected, style: { marginTop: '6px' },
+              onChange: () => toggle(i),
+            }),
+            // 缩略图（解析暂未产出逐镜缩略图时显示镜号占位；thumb 可省略，不阻塞创建）
+            d.thumb
+              ? createElement('img', {
+                  src: d.thumb, alt: t('镜头 {0} 缩略图', [i + 1]),
+                  style: { width: '72px', height: '44px', objectFit: 'cover', borderRadius: '6px', background: '#000', flexShrink: 0 },
+                })
+              : createElement(
+                  'div',
+                  {
+                    style: {
+                      width: '72px', height: '44px', borderRadius: '6px', flexShrink: 0,
+                      display: 'flex', alignItems: 'center', justifyContent: 'center',
+                      background: 'linear-gradient(135deg, rgba(32,74,150,0.18), rgba(32,74,150,0.06))',
+                      color: 'var(--ag-text-2, #2a3c5e)', fontSize: '12px', fontWeight: 600,
+                    },
+                    title: t('暂无缩略图（创建复刻项目时可省略 thumb）'),
+                  },
+                  `#${i + 1}`,
+                ),
+            createElement(
+              'div',
+              { style: { flex: 1, minWidth: '220px' } },
+              createElement(
+                'div',
+                { style: { ...rowStyle, fontSize: '12px', color: 'var(--ag-text-2, #2a3c5e)' } },
+                createElement('span', { style: { fontWeight: 600 } }, `#${i + 1}`),
+                createElement('span', { style: { color: 'var(--ag-text-3, #6e80a3)' } }, `${d.start.toFixed(1)}–${d.end.toFixed(1)}s`),
+                d.shotSize ? createElement('span', { className: 'parse-scene-tag' }, d.shotSize) : null,
+                d.camera ? createElement('span', { className: 'parse-scene-tag' }, d.camera) : null,
+                d.mood ? createElement('span', { className: 'parse-scene-tag' }, d.mood) : null,
+              ),
+              // 起点 / 终点 ±0.1s 微调
+              createElement(
+                'div',
+                { style: { ...rowStyle, marginTop: '3px' } },
+                createElement('span', { style: { fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)' } }, t('起点')),
+                createElement('button', { type: 'button', className: 'agnes-btn agnes-btn-sm agnes-btn-ghost', style: btnStyle, onClick: () => adjust(i, 'start', -0.1) }, '−0.1'),
+                createElement('input', {
+                  className: 'agnes-input', type: 'number', step: 0.1, style: timeInput, value: String(d.start),
+                  onChange: (e: any) => setTime(i, 'start', String(e.target.value)),
+                }),
+                createElement('button', { type: 'button', className: 'agnes-btn agnes-btn-sm agnes-btn-ghost', style: btnStyle, onClick: () => adjust(i, 'start', 0.1) }, '+0.1'),
+                createElement('span', { style: { fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)', marginLeft: '4px' } }, t('终点')),
+                createElement('button', { type: 'button', className: 'agnes-btn agnes-btn-sm agnes-btn-ghost', style: btnStyle, onClick: () => adjust(i, 'end', -0.1) }, '−0.1'),
+                createElement('input', {
+                  className: 'agnes-input', type: 'number', step: 0.1, style: timeInput, value: String(d.end),
+                  onChange: (e: any) => setTime(i, 'end', String(e.target.value)),
+                }),
+                createElement('button', { type: 'button', className: 'agnes-btn agnes-btn-sm agnes-btn-ghost', style: btnStyle, onClick: () => adjust(i, 'end', 0.1) }, '+0.1'),
+              ),
+              createElement(
+                'div',
+                { style: { fontSize: '12px', color: 'var(--ag-text-2, #2a3c5e)', marginTop: '3px', whiteSpace: 'pre-wrap' as const } },
+                d.prompt || t('（无提示词）'),
+              ),
+              d.action
+                ? createElement('div', { style: { fontSize: '11px', color: 'var(--ag-text-3, #6e80a3)', marginTop: '2px', whiteSpace: 'pre-wrap' as const } }, d.action)
+                : null,
+            ),
+          )),
+        ),
+    error ? createElement('div', { style: { fontSize: '12px', color: '#ff6b6b', marginTop: '6px' } }, error) : null,
+    notice ? createElement('div', { style: { fontSize: '12px', color: '#2ecc71', marginTop: '6px' } }, notice) : null,
+    createElement(
+      'div',
+      { style: { ...rowStyle, marginTop: '8px' } },
+      createElement('input', {
+        className: 'agnes-input', style: { padding: '3px 6px', fontSize: '12px', width: '150px' },
+        value: title, placeholder: t('复刻项目标题（可选）'),
+        onChange: (e: any) => setTitle(String(e.target.value)),
+      }),
+      createElement('select', {
+        className: 'agnes-select', style: { padding: '3px 6px', fontSize: '12px', width: 'auto' },
+        value: ratio, title: t('画幅'),
+        onChange: (e: any) => setRatio(String(e.target.value)),
+      },
+        createElement('option', { value: '9:16' }, '9:16'),
+        createElement('option', { value: '16:9' }, '16:9'),
+        createElement('option', { value: '1:1' }, '1:1'),
+        createElement('option', { value: '3:4' }, '3:4'),
+      ),
+      createElement('button', {
+        type: 'button', className: 'agnes-btn agnes-btn-sm agnes-btn-secondary', onClick: handleExportJson,
+      }, t('导出 JSON')),
+      createElement('button', {
+        type: 'button', className: 'agnes-btn agnes-btn-sm agnes-btn-secondary', onClick: handleExportCsv,
+      }, t('导出 CSV')),
+      createElement('button', {
+        type: 'button', className: 'agnes-btn agnes-btn-sm agnes-btn-primary',
+        disabled: busy || selectedCount === 0,
+        title: t('按勾选镜头新建短剧复刻任务（不自动生成、不产生费用）'),
+        onClick: () => { void handleCreateRemake() },
+      }, busy ? t('创建中…') : t('用此清单新建复刻项目')),
+    ),
+  )
 }

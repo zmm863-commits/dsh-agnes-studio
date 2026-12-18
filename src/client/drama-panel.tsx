@@ -189,6 +189,23 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
     }
   }, [])
 
+  /**
+   * 重新拉一次当前任务：
+   * 1.4.0 的子区域（声线档案 / BGM / 字幕样式 / 批注 / 版权限）改完后都走这里，
+   * 让配音区、分镜卡、成片区拿到宿主落盘后的真实字段，而不是各自维护一份副本。
+   */
+  const handleRefreshTask = useCallback(async () => {
+    if (!currentTask) return
+    try {
+      const fresh = await getDramaStatus(currentTask.drama_id)
+      setCurrentTask(fresh)
+      saveDramaTask(fresh)
+      void listDramaTasks().then(setTaskList)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t('刷新任务失败'))
+    }
+  }, [currentTask])
+
   // ── Model option lists ────────────────────────────────────────────────
   const imgOpts = buildModelOptions(imageModels, IMAGE_MODELS_DEFAULT)
   const vidOpts = buildModelOptions(videoModels, VIDEO_MODELS_DEFAULT)
@@ -1127,6 +1144,8 @@ export function DramaPanel({ imageModels, videoModels }: DramaPanelProps) {
     superresProbe, superresBusy, superresResult, onSuperresolve: handleSuperresolve,
     postError,
     imgOpts, vidOpts,
+    onRefreshTask: handleRefreshTask,
+    onNotice: setNotice,
   }
 
   // ── Root layout ──────────────────────────────────────────────────────

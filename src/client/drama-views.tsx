@@ -19,8 +19,10 @@ import {
   type CropApiResult, type InterpolateResult, type SuperResProbeResult, type SuperResolveResult,
   createDrama, importScript, getDramaStatus, stopDrama, resumeDrama, confirmDrama,
   regenerateDrama, generateAllShotVideos, mergeDrama, pollDramaStatus, saveDramaTask, listDramaTasks,
-  deleteDramaTask,
+  deleteDramaTask, importExchangeFile, scenesToScriptText,
 } from './drama.ts'
+import { VoiceStudioSection } from './drama-audio-ui.tsx'
+import { ScriptExchangeImport } from './drama-delivery-ui.tsx'
 import {
   TEXT_MODELS, IMAGE_MODELS_DEFAULT, VIDEO_MODELS_DEFAULT, DURATION_OPTIONS, TERMINAL, STATUS_LABELS,
   MIMO_VOICES,
@@ -146,6 +148,11 @@ export interface DramaViewVars {
   setSelectedTaskId: (id: string | null) => void
   setIncludeUnreviewed: (value: boolean) => void
   setCostPerSecond: (value: number) => void
+
+  // ── 1.4.0 · P8 任务刷新 / 提示透传 ──
+  /** 子区域改动后重新拉一次任务（配音/曲库/字幕样式/批注/质检等）。 */
+  onRefreshTask: () => Promise<void> | void
+  onNotice: (msg: string) => void
 
   // ── 动作 ──
   handleStart: () => void | Promise<void>
@@ -357,6 +364,58 @@ export function renderNewTaskForm(v: DramaViewVars): unknown {
           },
           t('导入剧本'),
         ),
+        createElement(
+          'button',
+          {
+            className: 'agnes-btn agnes-btn-secondary',
+            onClick: () => {
+              const input = document.createElement('input')
+              input.type = 'file'
+              input.accept = '.fountain,.fdx,.xml,.txt'
+              input.onchange = async (e: Event) => {
+                const file = (e.target as HTMLInputElement).files?.[0]
+                if (!file) return
+                const reader = new FileReader()
+                reader.onload = async (ev) => {
+                  const raw = String(ev.target?.result ?? '')
+                  if (!raw) return
+                  setLoading(true); setError('')
+                  try {
+                    const lower = file.name.toLowerCase()
+                    const format: 'fountain' | 'fdx' = (lower.endsWith('.fdx') || lower.endsWith('.xml') || /<FinalDraft/i.test(raw.slice(0, 500))) ? 'fdx' : 'fountain'
+                    const parsed = await importExchangeFile(format, raw)
+                    if (!parsed.ok) { setError(parsed.error || t('导入失败')); return }
+                    const script = scenesToScriptText(parsed.scenes)
+                    if (!script.trim()) { setError(t('导入结果没有可用的剧本内容')); return }
+                    const { drama_id } = await importScript({
+                      script,
+                      prompt: parsed.title || file.name.replace(/\.[^.]+$/, ''),
+                      text_model: textModel,
+                      image_model: imageModel,
+                      video_model: videoModel,
+                      shot_duration: shotDuration,
+                    })
+                    const stopPoll = pollDramaStatus(drama_id, (task) => {
+                      saveDramaTask(task)
+                      if (['completed', 'failed', 'stopped'].includes(task.status)) {
+                        stopPoll(); void listDramaTasks().then(setTaskList)
+                      }
+                    }, 3000)
+                    void listDramaTasks().then(setTaskList)
+                    setSelectedTaskId(drama_id)
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : t('导入失败'))
+                  } finally { setLoading(false) }
+                }
+                reader.readAsText(file)
+              }
+              input.click()
+            },
+            disabled: loading,
+            title: t('读取 Fountain 剧本或 Final Draft FDX，直接进入短剧流水线'),
+          },
+          t('导入 Fountain/FDX'),
+        ),
         error
         ? createElement(
             'div',
@@ -566,104 +625,34 @@ export function renderProjectBind(v: DramaViewVars): unknown {
 }
 
 /**
- * 配音区：角色 → 音色映射 + 全片配音 + BGM 音量。
+ * 配音区：角色声线档案 / 引擎试听 / 语言字幕 / BGM 混音 / 配音先行 / 全片配音。
  *
  * 【为什么按「角色」而不是按「镜头」配】声纹要跨镜一致：同一角色在第 3 镜和
  * 第 17 镜换了音色，观众立刻听得出。所以映射的键是说话人，镜头只是取值。
+ * 1.4.0 起声音相关的表单与弹窗都收在 `drama-audio-ui.tsx` 的
+ * `VoiceStudioSection` 里，这里只负责挂载。
  */
 export function renderVoiceSection(v: DramaViewVars): unknown {
-  const { currentTask, voiceMap, onVoiceMapChange, onVoiceAll, voiceBusy, bgmVolume, onBgmVolumeChange } = v
+  const { currentTask, voiceBusy, onVoiceAll } = v
   if (!currentTask) return null
   const shots = currentTask.shots || currentTask.storyboard?.shots || []
   if (shots.length === 0) return null
 
-  const speakers: string[] = []
-  for (const s of shots) {
-    if (!String(s.dialogue || '').trim()) continue
-    const name = String(s.dialogue_speaker || s.characters?.[0] || '').trim() || '旁白'
-    if (!speakers.includes(name)) speakers.push(name)
-  }
-
-  const done = shots.filter((s) => s.audio_file).length
-
-  return createElement(
-    'div',
-    { className: 'agnes-section' },
-    createElement(
-      'div',
-      { className: 'agnes-section-title' },
-      t('配音'),
-      createElement(
-        'span',
-        { className: 'agdr-hint', style: { marginLeft: '8px', fontWeight: 400 } },
-        t('已配 {0}/{1} 镜', [done, shots.filter((s) => String(s.dialogue || '').trim()).length]),
-      ),
-    ),
-    speakers.length === 0
-      ? createElement('div', { className: 'agdp-bind-hint' }, t('没有任何镜头带台词，无需配音。'))
-      : createElement(
-          'div',
-          { className: 'agdr-voice-map' },
-          ...speakers.map((name) =>
-            createElement(
-              'div',
-              { key: name, className: 'agdr-voice-row' },
-              createElement('span', { className: 'agdr-voice-name' }, name === '旁白' ? t('旁白') : name),
-              createElement(
-                'select',
-                {
-                  className: 'agnes-select agdr-reason',
-                  value: voiceMap[name] || 'mimo_default',
-                  onChange: (e: Event) => onVoiceMapChange(name, (e.target as HTMLSelectElement).value),
-                },
-                ...MIMO_VOICES.map((voice) =>
-                  createElement('option', { key: voice.value, value: voice.value }, t(voice.label)),
-                ),
-              ),
-            ),
-          ),
-        ),
-    createElement(
-      'div',
-      { className: 'agdr-actions' },
-      createElement(
-        'button',
-        {
-          className: 'agnes-btn agnes-btn-sm agnes-btn-primary',
-          disabled: voiceBusy || speakers.length === 0,
-          title: t('逐镜合成台词配音（需要已配置 MIMO_API_KEY）'),
-          onClick: onVoiceAll,
-        },
-        voiceBusy ? t('配音中…') : t('全片配音'),
-      ),
-      createElement(
-        'label',
-        { className: 'agdr-price-wrap', title: t('BGM 音量（0~1），0 表示不混入背景音乐') },
-        createElement('span', null, t('BGM 音量')),
-        createElement('input', {
-          className: 'agnes-input agdr-price',
-          type: 'number',
-          min: 0,
-          max: 1,
-          step: 0.05,
-          value: String(bgmVolume),
-          onChange: (e: Event) => onBgmVolumeChange(Number((e.target as HTMLInputElement).value)),
-        }),
-      ),
-    ),
-    createElement(
-      'div',
-      { className: 'agdp-bind-hint' },
-      t('配音依赖 MIMO_API_KEY；没配置时会直接报错，不会静默出一条空音轨。字幕按实际配音时长对齐。'),
-    ),
-  )
+  return createElement(VoiceStudioSection, {
+    task: currentTask,
+    voiceBusy,
+    onVoiceAll,
+    onRefresh: v.onRefreshTask,
+    onError: v.setError,
+    onNotice: v.onNotice,
+  })
 }
 
 export function renderCenter(v: DramaViewVars): unknown {
   const {
     currentTask, editContent, ffStatus, finalCut, handleConfirmField, handleConfirmVideoShot,
     handleGenerateBatch, handleMerge, handleRegenerateStep, handleResume, handleStop, merging, notice, error,
-    setEditContent, preflight, includeUnreviewed, costPerSecond, previewVersions,
+    setEditContent, setError, preflight, includeUnreviewed, costPerSecond, previewVersions,
     setIncludeUnreviewed, setCostPerSecond, handlePreviewVersion, handleReviewShot,
     // T2 出厂预检 / 归一化，T3 投稿包
     specReport, specFile, specBusy, specNote, normalizing, normalizeArmed, normalizeResult,
@@ -715,6 +704,9 @@ export function renderCenter(v: DramaViewVars): unknown {
           : null,
         // Script editor
         task.status === 'paused_script'
+          ? createElement(ScriptExchangeImport, { key: task.drama_id, dramaId: task.drama_id, onFill: setEditContent, onError: setError })
+          : null,
+        task.status === 'paused_script'
           ? renderTextEditor({ task, field: 'script', editContent, onEditChange: setEditContent, onConfirm: handleConfirmField, onRegenerate: handleRegenerateStep })
           : null,
         // Completed view
@@ -745,6 +737,8 @@ export function renderCenter(v: DramaViewVars): unknown {
               onSeedChange: v.onSeedChange,
               onVoiceShot: v.onVoiceShot,
               voicing: v.voicing,
+              onRefresh: v.onRefreshTask,
+              onError: setError,
             })
           : null,
         // Assets

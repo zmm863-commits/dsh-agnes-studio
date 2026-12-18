@@ -10,16 +10,129 @@
  */
 
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, writeFileSync, rmSync, renameSync, statSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, dirname, delimiter, basename, extname } from 'node:path'
+import { existsSync, mkdirSync, writeFileSync, rmSync, renameSync, statSync, cpSync, readdirSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { join, dirname, delimiter, basename, extname, resolve } from 'node:path'
 
 // ─── 路径 ──────────────────────────────────────────────────────────────────
 
-/** Cross-platform data root (Linux: /tmp, Windows: %TEMP%). */
+/** 旧版数据根（系统临时目录），仅作为最后回落与一次性迁移的来源。 */
+function legacyDataRoot(): string {
+  return join(tmpdir(), 'dsh-agnes-studio')
+}
+
+/** 迁移标记文件名：写在**新数据根**里，存在即表示迁移已经做过。 */
+const MIGRATION_MARKER = '.migration-from-tmp.json'
+
+/**
+ * 解析当前数据根的候选路径（同步、随环境变量实时变化）。
+ *
+ * 解析顺序（1.4.0 A1：数据根迁出 /tmp）：
+ *   1. `DSH_AGNES_STUDIO_DATA` —— 测试 / 多实例的显式覆盖（同时关闭自动迁移，保证隔离）
+ *   2. `$DSH_PROFILE_DIR/agnes-studio`
+ *   3. `$DSH_HOME/agnes-studio`
+ *   4. `~/.dsh-agnes-studio`
+ *   5. 只有以上都不可用时才回落 `<系统临时目录>/dsh-agnes-studio`
+ */
+export function resolveDataRootFromEnv(
+  env: Record<string, string | undefined>,
+  home: string = homedir(),
+): { dir: string; explicit: boolean } {
+  const envData = env.DSH_AGNES_STUDIO_DATA
+  if (envData !== undefined && envData.trim() !== '') {
+    return { dir: resolve(envData.trim()), explicit: true }
+  }
+  const profileDir = env.DSH_PROFILE_DIR
+  if (profileDir !== undefined && profileDir.trim() !== '') {
+    return { dir: join(resolve(profileDir.trim()), 'agnes-studio'), explicit: false }
+  }
+  const dshHome = env.DSH_HOME
+  if (dshHome !== undefined && dshHome.trim() !== '') {
+    return { dir: join(resolve(dshHome.trim()), 'agnes-studio'), explicit: false }
+  }
+  if (home !== undefined && home !== '') {
+    return { dir: join(home, '.dsh-agnes-studio'), explicit: false }
+  }
+  return { dir: legacyDataRoot(), explicit: false }
+}
+
+function candidateDataRoot(): { dir: string; explicit: boolean } {
+  return resolveDataRootFromEnv(process.env)
+}
+
+function countFiles(dir: string): number {
+  let total = 0
+  let entries: Array<{ name: string; isDirectory(): boolean; isFile(): boolean }>
+  try {
+    entries = readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return 0
+  }
+  for (const entry of entries) {
+    if (entry.isDirectory()) total += countFiles(join(dir, entry.name))
+    else if (entry.isFile()) total += 1
+  }
+  return total
+}
+
+/**
+ * 把旧数据根递归复制到新数据根（幂等、绝不删除旧目录）。
+ *
+ * - 新目录已有迁移标记 → 直接跳过；
+ * - 旧目录不存在 / 为空 → 无需迁移；
+ * - 复制时 `force:false, errorOnExist:false`：新目录里已存在的文件不覆盖；
+ * - 复制后在新数据根写 `.migration-from-tmp.json` 作为标记。
+ *
+ * 任何失败都只返回错误信息，绝不 throw —— 数据根解析不能让整个插件起不来。
+ */
+export function migrateLegacyDataRoot(fromDir: string, toDir: string): { migrated: boolean; files: number; error?: string } {
+  try {
+    if (resolve(fromDir) === resolve(toDir)) return { migrated: false, files: 0 }
+    if (!existsSync(fromDir)) return { migrated: false, files: 0 }
+    let entries: string[] = []
+    try {
+      entries = readdirSync(fromDir)
+    } catch {
+      return { migrated: false, files: 0 }
+    }
+    if (entries.length === 0) return { migrated: false, files: 0 }
+    mkdirSync(toDir, { recursive: true })
+    const marker = join(toDir, MIGRATION_MARKER)
+    if (existsSync(marker)) return { migrated: false, files: 0 }
+    cpSync(fromDir, toDir, { recursive: true, force: false, errorOnExist: false })
+    const files = countFiles(toDir)
+    writeFileSync(
+      marker,
+      JSON.stringify({ from: fromDir, to: toDir, migratedAt: new Date().toISOString(), files }, null, 2),
+      'utf8',
+    )
+    return { migrated: true, files }
+  } catch (error) {
+    return { migrated: false, files: 0, error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+const preparedRoots = new Set<string>()
+
+/**
+ * 数据根（同步返回 string —— ~30 个调用方都按同步函数使用它）。
+ *
+ * 1.4.0 起默认落在 `$DSH_HOME/agnes-studio`（或 `$DSH_PROFILE_DIR/agnes-studio`、
+ * `~/.dsh-agnes-studio`），不再默认写 `/tmp`。首次解析到新目录且旧
+ * `<tmpdir>/dsh-agnes-studio` 里有内容时，会一次性递归复制过去（保留旧目录）。
+ */
 export function dataRoot(): string {
-  const dir = join(tmpdir(), 'dsh-agnes-studio')
+  const { dir, explicit } = candidateDataRoot()
   try { mkdirSync(dir, { recursive: true }) } catch {}
+  if (!preparedRoots.has(dir)) {
+    preparedRoots.add(dir)
+    if (!explicit) {
+      try {
+        const legacy = legacyDataRoot()
+        if (resolve(legacy) !== resolve(dir)) migrateLegacyDataRoot(legacy, dir)
+      } catch {}
+    }
+  }
   return dir
 }
 

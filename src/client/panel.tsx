@@ -17,9 +17,10 @@ import { PromptExpertPanel } from './prompt-expert-panel.tsx'
 import { AnchorPanel } from './anchor-panel.tsx'
 import { CanvasPanel } from './canvas-panel.tsx'
 import { CoverPanel } from './cover-panel.tsx'
-import { SettingsTab, AddModelModal } from './settings-tab.tsx'
+import { SettingsTab, AddModelModal, TaskNotifyCard } from './settings-tab.tsx'
 import { ModelConfigPanel } from './model-config-panel.tsx'
-import { PanelTitlebar, KeyGuide, NavRail } from './panel-chrome.tsx'
+import { PanelTitlebar, KeyGuide, NavRail, MODULES } from './panel-chrome.tsx'
+import { supportsNativeAudio, validateVideoParams } from '../model-capabilities.ts'
 import { ImageVideoWorkspace } from './image-video-workspace.tsx'
 import {
   PANEL_SIZE_KEY, PANEL_SIZE_ORDER, PARAMS_OPEN_KEY, resolvePanelSize, resolveParamsOpen, type PanelSize,
@@ -34,6 +35,11 @@ import { WechatPanel } from './wechat-panel.tsx'
 import { VptPanel } from './vpt-panel.tsx'
 import { MediaLibraryPanel } from './media-library-panel.tsx'
 import { downloadViaFileActions, copyTextToClipboard } from './file-actions'
+import { subscribePanelPage, subscribePanelSeed, takePanelSeed, type PanelSeed } from './nav-bus.ts'
+import { startSessionWithPrompt } from './workspace-sender.ts'
+import { CommandPalette } from './command-palette.tsx'
+import { OnboardingChecklist } from './onboarding.tsx'
+import { getColorScheme, subscribeColorScheme, type ColorScheme } from './theme-store.ts'
 
 /**
  * Mount a component into a container with React 18's createRoot.
@@ -75,6 +81,16 @@ type TabType =
   | 'vpt'
   // 1.2.0 · T1：跨页产物总览（产物库）
   | 'library'
+
+/** 合法页签（导航 MODULES + 历史遗留的 models 页）。外部入口传进来的 id 先校验。 */
+const KNOWN_TABS: ReadonlySet<string> = new Set<string>([
+  ...MODULES.map((m: { id: string }) => m.id),
+  'models',
+])
+
+function isKnownTab(id: string): boolean {
+  return KNOWN_TABS.has(id)
+}
 
 
 
@@ -260,9 +276,11 @@ function QueueChip(props: {
   onToggle: () => void
   onCancel: (id: string) => void
   onRetry: (id: string) => void
+  onResume: (id: string) => void
   onClear: () => void
+  notice?: string
 }): unknown {
-  const { jobs, open, onToggle, onCancel, onRetry, onClear } = props
+  const { jobs, open, onToggle, onCancel, onRetry, onResume, onClear, notice } = props
   const running = jobs.filter((j: JobRecord) => j.status === 'running').length
   const queued = jobs.filter((j: JobRecord) => j.status === 'queued').length
   const pending = jobs.filter((j: JobRecord) => j.status === 'failed' || j.status === 'canceled' || j.status === 'interrupted').length
@@ -305,6 +323,14 @@ function QueueChip(props: {
                 createElement('span', { className: 'agnes-queue-state' },
                   j.canceling ? t('取消中…') : t(JOB_STATUS_LABEL[j.status] ?? j.status),
                 ),
+                // 1.4.0 · A9：带平台侧任务 ID 的视频任务可手动续查（只轮询，不重新提交）
+                j.kind === 'video' && typeof j.remoteId === 'string' && j.remoteId !== '' && j.status !== 'done'
+                  ? createElement('button', {
+                      className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+                      onClick: () => onResume(j.id),
+                      title: t('按已保存的平台任务 ID 继续查询进度（不会重新提交、不重复扣费）'),
+                    }, t('继续查询'))
+                  : null,
                 j.status === 'running'
                   ? createElement('button', {
                       className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
@@ -332,6 +358,9 @@ function QueueChip(props: {
           ),
           jobs.some((j: JobRecord) => j.status === 'failed')
             ? createElement('div', { className: 'agnes-queue-note' }, t('失败任务的原参数已保留，点「重试」原样再跑一次。'))
+            : null,
+          notice
+            ? createElement('div', { className: 'agnes-queue-note', style: { color: 'var(--ag-danger, #ff6b6b)' } }, notice)
             : null,
         )
       : null,
@@ -367,12 +396,18 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
 
   // ── Core state ─────────────────────────────────────────────────────────
   const [tab, setTab] = useState<TabType>('image')
-  // Light/dark are BOTH supported; this only picks the starting one.
-  // 只有深色一套皮肤：不再读取、也不允许切换主题。
-  const theme = 'dark' as const
+  // 1.4.0 · B10：主题跟随 DSH（ctx.theme 由 P5 写入 theme-store）。
+  // 拿不到信号时默认 dark，保持改造前的外观。
+  const [colorScheme, setColorScheme] = useState<ColorScheme>(() => getColorScheme())
+  useEffect(() => subscribeColorScheme(() => { setColorScheme(getColorScheme()) }), [])
+  const theme: ColorScheme = colorScheme === 'light' ? 'light' : 'dark'
   const [panelSize, setPanelSize] = useState<PanelSize>(() => resolvePanelSize())
   const [paramsOpen, setParamsOpen] = useState<boolean>(() => resolveParamsOpen())
   const [prompt, setPrompt] = useState('')
+  // 1.4.0 · P7 契约：从 nav-bus 带进来的种子（参考图 / 首帧），交给工作区消费。
+  const [pendingSeed, setPendingSeed] = useState<PanelSeed | null>(null)
+  /** 队列抽屉里「继续查询」的反馈（成功 / 失败都写在这里，用户不用切回生视频页）。 */
+  const [queueNotice, setQueueNotice] = useState('')
 
   // ── 生成队列（T1）────────────────────────────────────────────────────────
   /** 队列快照：徽标、「生成中」判定、取消/重试都读它。 */
@@ -464,6 +499,8 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
   // ── Video mode ─────────────────────────────────────────────────────────
   const [videoMode, setVideoMode] = useState<'text' | 'keyframe' | 'reference'>('text')
   const [firstFrame, setFirstFrame] = useState<string>('')
+  /** 1.4.0 E1：模型原生音频偏好（仅声明 nativeAudio 的模型可开启）。 */
+  const [nativeAudio, setNativeAudio] = useState(false)
   const [lastFrame, setLastFrame] = useState<string>('')
   const [videoResolution, setVideoResolution] = useState('720P')
   const [videoAspectRatio, setVideoAspectRatio] = useState('16:9')
@@ -532,6 +569,51 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
   }, [])
 
   useEffect(() => { void checkKey(true) }, [checkKey])
+
+  // ── 1.4.0 · P5/P7 契约：外部入口（命令面板 / 快捷键 / 右键菜单）的页签与种子 ──
+  useEffect(() => {
+    const applySeed = (): void => {
+      const next = takePanelSeed()
+      if (next === null) return
+      setPendingSeed(next)
+      if (typeof next.page === 'string' && isKnownTab(next.page)) setTab(next.page as TabType)
+      if (next.videoMode === 'text' || next.videoMode === 'keyframe' || next.videoMode === 'reference') {
+        setVideoMode(next.videoMode)
+      }
+    }
+    const offPage = subscribePanelPage((page: string) => {
+      if (isKnownTab(page)) setTab(page as TabType)
+    })
+    // 面板隐藏时不挂载（座位返回 null），订阅瞬间补发一次待处理种子，避免丢弃
+    applySeed()
+    const offSeed = subscribePanelSeed(applySeed)
+    return () => {
+      offPage()
+      offSeed()
+    }
+  }, [])
+
+  // ── 1.4.0 · B6：无会话时「发送到会话」改走官方 startSessionWithPrompt ──────
+  /**
+   * 发一条提示词到当前会话；`sendTask` 为空（没有会话 / 槽位没注入）时
+   * 用官方 uiWorkspace.startSession 新建空白会话并把提示词放进草稿。
+   */
+  const sendToSession = useCallback((text: string) => {
+    if (typeof sendTask === 'function') {
+      sendTask(text)
+      return
+    }
+    setNotice(t('正在新建会话并放入提示词…'))
+    void startSessionWithPrompt(text).then((ok: boolean) => {
+      if (ok) {
+        setNotice(t('已发送到新会话的输入框'))
+      } else {
+        setNotice(t('发送失败：当前没有可用会话，且新建会话服务不可用'))
+      }
+    }).catch((error: unknown) => {
+      setNotice(t('发送失败：{0}', [error instanceof Error ? error.message : String(error)]))
+    })
+  }, [sendTask])
 
   // ── 打开耗时埋点（T3）：挂载 → 首帧 ─────────────────────────────────────
   // 起点在渲染期就记下（effect 里再记就已经画完一帧了），这里只负责等到
@@ -680,9 +762,10 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
       lastFrame: videoMode === 'keyframe' ? lastFrame : undefined,
       images: videoMode === 'reference' && refImages.length > 0 ? [...refImages] : undefined,
       seed: usedSeed,
+      audio: supportsNativeAudio(selectedVideoModel) ? (nativeAudio || undefined) : undefined,
       scene: projectRef.current ? { projectId: projectRef.current.id, index: selectedScene } : undefined,
     }
-  }, [prompt, selectedVideoModel, videoMode, videoDuration, videoResolution, videoAspectRatio, firstFrame, lastFrame, refImages, seedFor, selectedScene])
+  }, [prompt, selectedVideoModel, videoMode, videoDuration, videoResolution, videoAspectRatio, firstFrame, lastFrame, refImages, seedFor, selectedScene, nativeAudio])
 
   /**
    * T1：把刚记下的生成历史**异步**落到宿主磁盘（fire-and-forget）。
@@ -881,7 +964,16 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
         lastFrame: params.mode === 'keyframe' ? params.lastFrame : undefined,
         images: params.mode === 'reference' ? params.images : undefined,
         seed: usedSeed,
+        audio: params.audio,
       })
+
+      // 1.4.0 · A9：提交成功那一刻就把平台侧任务 ID 记进队列并落盘 ——
+      // 之后刷新页面可以手动「继续查询」，绝不重新提交（不重复扣费）。
+      if (typeof resp.videoId === 'string' && resp.videoId !== '') {
+        try {
+          ctl.attachRemote(resp.videoId, params.model)
+        } catch { /* 队列侧落盘失败不阻塞生成流程 */ }
+      }
 
       setLoadingText(t('视频生成中...'))
 
@@ -896,7 +988,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
         }
         attempts++
 
-        const status = await pollVideoStatus(resp.videoId)
+        const status = await pollVideoStatus(resp.videoId, params.model)
         setProgress(Math.min(status.progress || 0, 99))
 
         if (status.status === 'completed' && status.url) {
@@ -979,9 +1071,18 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
    * 首尾帧模式没有首帧，发出去不是 400 就是出废片 —— 按钮直接禁掉，
    * 并把原因写在控件旁边，而不是等失败了让用户从错误里猜。
    */
-  const blockReason = tab === 'video' && videoMode === 'keyframe' && !firstFrame
+  const blockReason = (tab === 'video' && videoMode === 'keyframe' && !firstFrame
     ? t('首尾帧模式需要先上传首帧（尾帧可选）')
-    : ''
+    : '')
+    // 1.4.0 E1：模型能力表校验（秒数/分辨率/模式/参考图数）失败时也挡住提交
+    || (tab === 'video'
+      ? (validateVideoParams(selectedVideoModel, {
+          seconds: videoDuration, size: videoResolution, ratio: videoAspectRatio, mode: videoMode,
+          images: videoMode === 'reference' ? refImages : undefined,
+          firstFrame: videoMode === 'keyframe' ? firstFrame : undefined,
+          lastFrame: videoMode === 'keyframe' ? lastFrame : undefined,
+        }).errors[0] ?? '')
+      : '')
 
   /**
    * 入队一个图片任务：生图页的「生成」与 Ctrl+Enter 都走这里。
@@ -1009,6 +1110,19 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
     queue.enqueue('video', jobLabel(params.prompt, 1), params)
     setNotice(t('已排队：提交后按顺序执行'))
   }, [prompt, blockReason, loadingState, buildVideoParams])
+
+  /**
+   * 1.4.0 · A9：续查带 remoteId 的视频任务（只轮询，不重新提交）。
+   * 失败原因原样展示在队列抽屉里；不把错误只丢进 console 或别的页签。
+   */
+  const handleResumeRemote = useCallback((id: string) => {
+    setQueueNotice('')
+    void queue.resumeRemote(id).then(() => {
+      setQueueNotice(t('已继续查询：结果会回写到队列'))
+    }).catch((error: unknown) => {
+      setQueueNotice(t('继续查询失败：{0}', [error instanceof Error ? error.message : String(error)]))
+    })
+  }, [])
 
   /**
    * Esc 与「停止」共用的取消入口。
@@ -1724,7 +1838,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
       case 'anchor':
         return createElement(AnchorPanel)
       case 'ohstory':
-        return createElement(OhStoryPanel, { sendTask })
+        return createElement(OhStoryPanel, { sendTask: sendToSession })
       case 'bgvideo':
         return createElement(BgVideoPanel)
       case 'mv':
@@ -1766,6 +1880,8 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
         // 打开耗时埋点作为它上面的一张卡由本模块拼装。
         return createElement('div', { className: 'agnes-page-stack' },
           createElement(OpenMetrics, { times: openTimes }),
+          // 1.4.0 · A10：任务提醒设置（完成/失败开关、声音、通知权限）
+          createElement(TaskNotifyCard),
           createElement(ModelConfigPanel, {}),
         )
       default:
@@ -1788,6 +1904,10 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
       return guard('workspace', createElement(ImageVideoWorkspace, {
         inactive: !active,
         tab,
+        // P7 契约（lead 定名，避免与数值种子 prop `seed` 冲突）：
+        // 带进来的参考图 / 首帧种子；工作区消费后回调清空
+        panelSeed: pendingSeed,
+        onPanelSeedConsumed: () => setPendingSeed(null),
         paramsOpen,
         // 停止 =交给队列：图片断请求、视频只停止等待（话术见 stopCurrentJob）
         onCancel: stopCurrentJob,
@@ -1860,8 +1980,11 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
         onVideoAspectRatioChange: setVideoAspectRatio,
         videoDuration,
         onVideoDurationChange: setVideoDuration,
+        nativeAudio,
+        onNativeAudioChange: setNativeAudio,
         refImages,
         onRefImagesChange: setRefImages,
+        onFirstFrameChange: setFirstFrame,
         keyStatus,
         // ── 种子 / 批量 / 提示词历史 / 诊断 / 对比（v1.1.7）──
         seedMode,
@@ -1955,6 +2078,10 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
       keyStatus,
       onClose: () => setGuideOpen(false),
       onRecheck: () => { void checkKey(false) },
+      onOpenSettings: () => {
+        setGuideOpen(false)
+        setTab('settings')
+      },
     }) : null,
     // ── Workspace: vertical nav rail + content ──
     createElement('div', { className: 'agnes-shell' },
@@ -1997,7 +2124,9 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
             onToggle: () => setQueueOpen((v: boolean) => !v),
             onCancel: (id: string) => queue.cancel(id),
             onRetry: (id: string) => queue.retry(id),
+            onResume: handleResumeRemote,
             onClear: () => queue.clearFinished(),
+            notice: queueNotice,
           }),
         ),
       }),
@@ -2037,6 +2166,15 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
     ),
 
     // ── Modals ──
+    // 1.4.0 · P7 契约：命令面板 ⌘K 与首启三步清单（桩阶段返回 null，不占位）
+    createElement(CommandPalette, {
+      onOpenPage: (id: string) => { if (isKnownTab(id)) setTab(id as TabType) },
+      onOpenSettings: () => setTab('settings'),
+    }),
+    createElement(OnboardingChecklist, {
+      onOpenPage: (id: string) => { if (isKnownTab(id)) setTab(id as TabType) },
+      onOpenSettings: () => setTab('settings'),
+    }),
     createElement(AddModelModal, {
       open: showAddModelModal,
       draft: newModel,

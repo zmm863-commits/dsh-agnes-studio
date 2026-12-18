@@ -15,8 +15,9 @@
  * 本模块提供同样的四件事，但**密钥只落在宿主侧的文件里，永不回传浏览器**
  * （接口只返回打码后的形态）。
  *
- * 存储位置：`<系统临时目录>/dsh-agnes-studio/model-config.json`（与 ffmpeg 产物同根）。
- * 环境变量 `DSH_AGNES_STUDIO_CONFIG` 可覆盖路径（测试/多实例用）。
+ * 存储位置：`dataRoot()/model-config.json`（1.4.0 A1 起 dataRoot 默认在
+ * `$DSH_HOME/agnes-studio` 或 `$DSH_PROFILE_DIR/agnes-studio`，不再默认落在系统临时目录；
+ * 详见 ffmpeg.ts 的 dataRoot）。环境变量 `DSH_AGNES_STUDIO_CONFIG` 可覆盖路径（测试/多实例用）。
  */
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'

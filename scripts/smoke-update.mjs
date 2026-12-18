@@ -294,8 +294,8 @@ const call = async (method, url, payload) => {
   check('update-apply calls pluginManager.updateBundle exactly once',
     updateCalls.length === 1 && updateCalls[0].name === 'dsh-agnes-studio' && updateCalls[0].version === NEWER,
     JSON.stringify(updateCalls))
-  check('update-apply reports restart-required and the refresh hint',
-    res.body.restartRequired === true && String(res.body.message).includes('刷新页面后生效'),
+  check('update-apply reports restart-required and the restart hint',
+    res.body.restartRequired === true && String(res.body.message).includes('需完全重启 DSH'),
     JSON.stringify({ restartRequired: res.body.restartRequired, message: res.body.message }))
   check('successful update clears the stale update badge state',
     mod.describeUpdate().hasUpdate === false, JSON.stringify(mod.describeUpdate()))

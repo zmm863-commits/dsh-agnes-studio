@@ -6,12 +6,13 @@
  * 关于谱曲：本插件没有音乐生成模型，所以**只有歌词时直接失败并说明**，
  * 不伪造一个 music_id。用户需要自己上传音频（这正是面板上"上传音乐"的入口）。
  */
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { ffmpeg, dataRoot } from './ffmpeg.js'
+import { ffmpeg, dataRoot, probeMedia } from './ffmpeg.js'
+import { renderMixTrack } from './audio-mix.js'
 
 /** 分镜一段。 */
-interface MvShot {
+export interface MvShot {
   index: number
   start: number
   end: number
@@ -41,17 +42,65 @@ export async function mvProbeDuration(path: string): Promise<number> {
   return m === null ? 0 : Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3])
 }
 
-/** 把原曲挂到成片上（视频原有音轨替换为上传的音乐）。 */
-export async function muxMusic(videoPath: string, audioPath: string, outPath: string): Promise<{ ok: boolean; detail: string }> {
-  const res = await ffmpeg([
-    '-y', '-i', videoPath, '-i', audioPath,
-    '-map', '0:v:0', '-map', '1:a:0',
-    '-c:v', 'copy', '-c:a', 'aac', '-shortest',
-    '-movflags', '+faststart', outPath,
-  ], 600_000)
-  return res.ok
-    ? { ok: true, detail: outPath }
-    : { ok: false, detail: res.stderr.slice(-300) }
+/**
+ * 把原曲挂到成片上（视频原有音轨替换为上传的音乐）。
+ *
+ * 1.4.0 · C1：改走混音总线 —— 音乐用 `-stream_loop -1` 循环铺满成片时长
+ * （成片比原曲长时不会无声）、带淡入淡出、末端 alimiter 与两遍 loudnorm。
+ * 原 3 参数调用保持兼容。
+ */
+export async function muxMusic(
+  videoPath: string,
+  audioPath: string,
+  outPath: string,
+  opts: {
+    bgm_volume?: number
+    bgm_loop?: boolean
+    bgm_fade_in?: number
+    bgm_fade_out?: number
+    loudness_target?: number | null
+    loudness?: boolean
+  } = {},
+): Promise<{ ok: boolean; detail: string }> {
+  const probe = await probeMedia(videoPath)
+  const durationSec = probe.ok && probe.duration > 0 ? probe.duration : 0
+  const dir = join(dataRoot(), 'mv')
+  try { mkdirSync(dir, { recursive: true }) } catch { /* ignore */ }
+  const mixedFile = join(dir, `music-mix-${Date.now()}.m4a`)
+  try {
+    const mix = await renderMixTrack({
+      durationSec: durationSec > 0 ? durationSec : undefined,
+      output: mixedFile,
+      bgm: {
+        file: audioPath,
+        volume: opts.bgm_volume ?? 1,
+        loop: opts.bgm_loop !== false,
+        fadeIn: opts.bgm_fade_in,
+        fadeOut: opts.bgm_fade_out,
+        ducking: 0,
+      },
+      loudnessTarget: opts.loudness_target === undefined ? -14 : opts.loudness_target,
+      loudness: opts.loudness,
+      bitrate: '256k',
+    })
+    if (!mix.ok || !mix.file) {
+      return { ok: false, detail: `配乐混音失败：${mix.error || '未知原因'}` }
+    }
+    const res = await ffmpeg([
+      '-y', '-i', videoPath, '-i', mix.file,
+      '-map', '0:v:0', '-map', '1:a:0',
+      '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k',
+      '-shortest',
+      '-movflags', '+faststart', outPath,
+    ], 600_000)
+    return res.ok
+      ? { ok: true, detail: outPath }
+      : { ok: false, detail: res.stderr.slice(-300) }
+  } catch (e) {
+    return { ok: false, detail: e instanceof Error ? e.message : String(e) }
+  } finally {
+    try { rmSync(mixedFile, { force: true }) } catch { /* ignore */ }
+  }
 }
 
 /** 拼接多段视频（同规格）。 */
