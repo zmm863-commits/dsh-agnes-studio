@@ -49,7 +49,7 @@
         "en": "Paopaocat Film Studio"
       },
       "description": {
-        "zh": "生图 / 生视频 / 短剧 / 口播 / 封面 / 视频解析，并把 Oh Story 的短剧、网文、视频解说、小说改游戏技能全量并入。带生成阅历（历史参数回填、种子锁定、批量出图、A/B 对比）与短剧逐镜审核。v1.4.1：首启「三步上手」收进状态栏（不再遮挡参数区/更多浮层），浅色主题文字变量补齐。v1.4：数据目录迁出 /tmp、常驻 7 入口 +「更多」浮层、Key 引导与更新提示、长任务完成提醒、视频任务刷新后续查；混音总线与 BGM、MiniMax/Edge TTS、角色声线档案、配音先行、逐词/卡拉 OK/双语字幕、对口型、多语言配音、音效与清洗；配方包、批量变量+CSV、统一项目层、产物库标签/回收站、Fountain/FDX 与 CSV/EDL/FCPXML；视频模型能力表+原生音频、短剧 Agent 工具（付费审批）、剪映草稿（beta）、成片质检 3.0、视频解析一键复刻；接入 DSH 图片工具卡、会话面板、右键菜单、/studio 命令、快捷键与主题跟随。当前版需 DSH ^0.3.0-rc.2（旧版见版本记录）。",
+        "zh": "生图 / 生视频 / 短剧 / 口播 / 封面 / 视频解析，并把 Oh Story 的短剧、网文、视频解说、小说改游戏技能全量并入。带生成阅历（历史参数回填、种子锁定、批量出图、A/B 对比）与短剧逐镜审核。v1.4.2：README 截图按 1.4.1 界面重拍（含首启胶囊）；v1.4.1：首启「三步上手」收进状态栏（不再遮挡参数区/更多浮层），浅色主题文字变量补齐。v1.4：数据目录迁出 /tmp、常驻 7 入口 +「更多」浮层、Key 引导与更新提示、长任务完成提醒、视频任务刷新后续查；混音总线与 BGM、MiniMax/Edge TTS、角色声线档案、配音先行、逐词/卡拉 OK/双语字幕、对口型、多语言配音、音效与清洗；配方包、批量变量+CSV、统一项目层、产物库标签/回收站、Fountain/FDX 与 CSV/EDL/FCPXML；视频模型能力表+原生音频、短剧 Agent 工具（付费审批）、剪映草稿（beta）、成片质检 3.0、视频解析一键复刻；接入 DSH 图片工具卡、会话面板、右键菜单、/studio 命令、快捷键与主题跟随。当前版需 DSH ^0.3.0-rc.2（旧版见版本记录）。",
         "en": "Image / video generation, short drama, anchor narration, covers and video analysis, bundling Oh Story skills. Ships a generation gallery (reuse parameters, lock seed, batch, A/B compare) and shot-level review. v1.4.1 moves the first-run checklist into the status bar (no longer covers controls) and fixes light-theme text tokens. v1.4 moves the data root out of /tmp, adds 7 primary entries + a More popover, key guide and update prompts, task completion notifications and resumable video jobs; audio mix bus and BGM, MiniMax/Edge TTS, voice profiles, voice-first timing, word-level/karaoke/bilingual subtitles, lip sync, multilingual dubbing, SFX and audio cleanup; recipe packs, batch variables + CSV, unified projects, library tags/trash, Fountain/FDX and CSV/EDL/FCPXML exchange; video model capability table + native audio, drama agent tools (paid generation via approval), Jianying draft (beta), QC 3.0, video-parse remakes; DSH tool card, session panel activities, context menu, /studio command, shortcuts and theme following. Current version requires DSH ^0.3.0-rc.2 (see version history for older releases)."
       },
       "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjE2IiBoZWlnaHQ9IjE2IiByb2xlPSJpbWciIGFyaWEtbGFiZWw9IuazoeazoeeMq+eahOW9seinhuW3peWFtyI+CiAgPHRpdGxlPuazoeazoeeMq+eahOW9seinhuW3peWFtzwvdGl0bGU+CiAgPCEtLSDoh6rljIXlkKvmt7HoibLlnIbop5LlupXmnb/vvJrmtYXoibLnlYzpnaLkuIvpnaDlupXmnb/vvIzmt7HoibLnlYzpnaLkuIvpnaDmtYXoibLnur/mnaHvvIzpg73og73or7sgLS0+CiAgPHJlY3Qgd2lkdGg9IjE2IiBoZWlnaHQ9IjE2IiByeD0iMy42IiBmaWxsPSIjMWExZjM1Ii8+CiAgPCEtLSDlnLrorrDmnb/kuIrnm5bvvJrmlpzlkJHnlZnkuInpgZPnvJ3vvIzlsI/lsLrlr7jkuIvor7vkvZzlnLrorrDmnaEgLS0+CiAgPHBhdGggZD0iTTIuMiA1LjMgMTMuOCAzLjF2MS43TDIuMiA3WiIgZmlsbD0iIzdjOWFmZiIvPgogIDxwYXRoIGQ9Ik01LjU1IDQuOSA2LjYgNC43MnYxLjdsLTEuMDUuMThaIiBmaWxsPSIjMWExZjM1Ii8+CiAgPHBhdGggZD0iTTkuNzUgNC4zIDEwLjggNC4xMnYxLjdMOS43NSA2WiIgZmlsbD0iIzFhMWYzNSIvPgogIDwhLS0g5Zy66K6w5p2/5pys5L2T5LiO5pKt5pS+5LiJ6KeS77yM5Y+q55WZ57q/5p2hIC0tPgogIDxyZWN0IHg9IjIuMyIgeT0iNi41IiB3aWR0aD0iMTEuNCIgaGVpZ2h0PSI2LjQiIHJ4PSIxLjMiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2U4ZWVmYyIgc3Ryb2tlLXdpZHRoPSIxLjEiLz4KICA8cGF0aCBkPSJNNi43IDguMTV2Mi45bDMuNS0xLjQ1WiIgZmlsbD0iIzdjOWFmZiIvPgo8L3N2Zz4=",
@@ -76,6 +76,17 @@
         "sortKeys": {}
       },
       "versions": [
+        {
+          "version": "1.4.2",
+          "publishTimestamp": 1797610419,
+          "source": {
+            "type": "npm",
+            "registry": "https://registry.npmjs.org"
+          },
+          "engines": {
+            "dsh": "^0.3.0-rc.2"
+          }
+        },
         {
           "version": "1.4.1",
           "publishTimestamp": 1797608575,
