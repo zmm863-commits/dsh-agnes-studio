@@ -19,6 +19,13 @@ export interface ReleaseEntry {
 
 export const RELEASE_HISTORY: ReleaseEntry[] = [
   {
+    version: '1.4.2',
+    date: '2026-12-18',
+    highlights: [
+      'README 截图按 1.4.1 界面重拍；新增状态栏「三步上手」胶囊与清单浮层截图',
+    ],
+  },
+  {
     version: '1.4.1',
     date: '2026-12-18',
     highlights: [
