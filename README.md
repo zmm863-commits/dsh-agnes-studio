@@ -4,6 +4,8 @@
 [![DSH](https://img.shields.io/badge/DSH-0.3.0--rc.2%20tested%20%7C%20CI%20rc.2--rc.4-2ea44f)](#兼容性)
 [![License](https://img.shields.io/badge/license-MIT-3b82f6)](LICENSE)
 
+> 收录声明：本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
+
 一个 DSH 侧边栏插件：把**生图 → 生视频 → 短剧 / 口播 / 封面 / 提示词**这条创作流水线放进同一个浮层面板，并全量并入 Oh Story 的短剧、网文、视频解说、小说改游戏技能集（原 `@oh-story/dsh` 不再是独立插件行）。
 
 需要 DSH `^0.3.0-rc.2`（本机运行环境 `0.3.0-rc.2` 实测；CI 覆盖 `0.3.0-rc.2` / `0.3.0-rc.3` / `0.3.0-rc.4` 的宿主侧兼容检查）。**插件包里不含任何 API Key**，Key 由你在各厂商申请后配置，宿主进程读取，浏览器不接触。
