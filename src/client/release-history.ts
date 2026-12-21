@@ -19,6 +19,14 @@ export interface ReleaseEntry {
 
 export const RELEASE_HISTORY: ReleaseEntry[] = [
   {
+    version: '1.5.0',
+    date: '2026-12-21',
+    highlights: [
+      '全屏图片查看器：点大图或双击历史缩略图打开，滚轮/双指缩放、拖动平移、双击复位、←/→ 切换、Esc 关闭',
+      '手机 / 窄屏适配：面板变成全屏页，展示区与参数区改为上下单列，标题栏精简并保留关闭按钮',
+    ],
+  },
+  {
     version: '1.4.2',
     date: '2026-12-18',
     highlights: [

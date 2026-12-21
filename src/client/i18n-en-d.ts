@@ -556,4 +556,15 @@ export const EN_D: Record<string, string> = {
   "未选择文件": "No file selected",
   "自有（Agnes）": "Native (Agnes)",
   "未知": "Unknown",
+  // 1.5.0 · 全屏图片查看器 + 手机适配
+  "图片查看器": "Image viewer",
+  "缩小": "Zoom out",
+  "适应": "Fit",
+  "适应窗口（双击也可切换）": "Fit to window (double-click toggles)",
+  "上一张": "Previous",
+  "下一张": "Next",
+  "点击放大查看": "Click to zoom in",
+  "双击放大查看": "Double-click to zoom in",
+  "全屏查看这张图（滚轮缩放 / 拖动平移）": "View full screen (wheel to zoom / drag to pan)",
+  "批量结果": "Batch result",
 }

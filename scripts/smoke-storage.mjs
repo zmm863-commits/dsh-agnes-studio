@@ -21,6 +21,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { crc32 } from 'node:zlib'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+const PKG_VERSION = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version
 const workRoot = mkdtempSync(join(tmpdir(), 'agnes-smoke-storage-'))
 const dataDir = join(workRoot, 'data')
 process.env.DSH_AGNES_STUDIO_DATA = dataDir
@@ -183,7 +184,7 @@ const sidecar = mod.assetMeta.writeAssetSidecar(imgFile, {
 })
 check('writeAssetSidecar 写 <basename>.agnes.json', existsSync(join(imgDir, 'smoke-1.agnes.json')))
 check('侧车含 schema/sha256/插件版本/projectId/user', sidecar.schema === 'dsh-agnes-studio/asset-meta'
-  && sidecar.sha256.length === 64 && sidecar.pluginVersion === '1.4.0'
+  && sidecar.sha256.length === 64 && sidecar.pluginVersion === PKG_VERSION
   && sidecar.projectId === projectId && sidecar.user.tags.includes('角色') && sidecar.user.note === '备注一')
 check('PNG 内嵌 iTXt 成功', mod.assetMeta.embedPngMetadata(imgFile, sidecar) === true)
 const pngRead = mod.assetMeta.readPngMetadata(imgFile)
@@ -357,7 +358,7 @@ const exportRes = await call('GET', api('/recipe/export'))
 const pack = exportRes.data.pack
 check('GET /recipe/export 包结构与来源信息', exportRes.data.ok === true
   && pack.type === 'dsh-agnes-studio/recipe-pack' && pack.version === 1
-  && pack.source?.app === 'dsh-agnes-studio' && pack.source?.version === '1.4.0'
+  && pack.source?.app === 'dsh-agnes-studio' && pack.source?.version === PKG_VERSION
   && typeof pack.source?.exportedAt === 'string' && pack.items.length >= 1)
 check('导出包不带 base_url / api_key', (() => {
   const text = JSON.stringify(pack)

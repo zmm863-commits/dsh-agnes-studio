@@ -373,4 +373,185 @@ export const LIBRARY_DELIVERY_CSS = `
 [data-dsh-agnes-studio] .agds-copy-label {
   text-transform: none;
 }
+
+/* ═══════════════════════════════════════════════════════════════════════
+   1.5.0 · 全屏图片查看器（灯箱）—— 生图工作区 / 素材库共用
+   纯本地查看：滚轮/双指缩放、拖动平移、双击复位、←/→ 切换。盖在页面根内。
+   ═══════════════════════════════════════════════════════════════════════ */
+/* 查看器覆盖整个面板：浮层态根元素带 transform（fixed 的包含块是面板本身），
+   手机全屏态根元素无 transform 但面板就是视口 —— 两种情况都正好铺满。
+   停靠态 / 全屏尺寸档根元素没有 transform，退回 absolute（盖住页面主体）。 */
+[data-dsh-agnes-studio] .agnes-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  overflow: hidden;
+  /* 近实底：手机全屏时底下是状态栏，留透明度会让状态栏文字透上来和底部字幕叠在一起。
+     !important：宿主主题可能对通用容器（如 [role="dialog"]）有更高优先级的背景覆盖。 */
+  background: rgba(4, 6, 12, 0.97) !important;
+  backdrop-filter: blur(6px);
+}
+[data-ag-dock="main"] [data-dsh-agnes-studio] .agnes-lightbox,
+[data-dsh-agnes-studio][data-ag-size="full"] .agnes-lightbox {
+  position: absolute;
+}
+[data-dsh-agnes-studio] .agnes-lightbox-stage {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 56px 48px 64px;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+}
+[data-dsh-agnes-studio] .agnes-lightbox-stage:active { cursor: grabbing; }
+[data-dsh-agnes-studio] .agnes-lightbox-img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 6px;
+  background: #05070d;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.6);
+  will-change: transform;
+  -webkit-user-drag: none;
+}
+[data-dsh-agnes-studio] .agnes-lightbox-broken {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 28px;
+  color: #ff8b8b;
+  font-size: 13px;
+}
+[data-dsh-agnes-studio] .agnes-lightbox-broken-alt {
+  max-width: 70vw;
+  color: #cbd5e1;
+  font-size: 11px;
+  word-break: break-all;
+  text-align: center;
+}
+[data-dsh-agnes-studio] .agnes-lightbox-top {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+[data-dsh-agnes-studio] .agnes-lightbox-top > * { pointer-events: auto; }
+[data-dsh-agnes-studio] .agnes-lightbox-count {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(18, 22, 34, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #e2e8f0;
+  font-size: 12px;
+  white-space: nowrap;
+}
+[data-dsh-agnes-studio] .agnes-lightbox-zoom {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  padding: 4px;
+  border-radius: 12px;
+  background: rgba(18, 22, 34, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+[data-dsh-agnes-studio] .agnes-lightbox-pct {
+  min-width: 44px;
+  text-align: center;
+  color: #e2e8f0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+[data-dsh-agnes-studio] .agnes-lightbox-btn,
+[data-dsh-agnes-studio] .agnes-lightbox-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #e9eef8;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+[data-dsh-agnes-studio] .agnes-lightbox-btn { background: rgba(255, 255, 255, 0.06); }
+[data-dsh-agnes-studio] .agnes-lightbox-btn:hover,
+[data-dsh-agnes-studio] .agnes-lightbox-close:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+[data-dsh-agnes-studio] .agnes-lightbox-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+[data-dsh-agnes-studio] .agnes-lightbox-close {
+  margin-left: 2px;
+  background: rgba(18, 22, 34, 0.82);
+  font-size: 15px;
+}
+[data-dsh-agnes-studio] .agnes-lightbox-nav {
+  position: absolute;
+  top: 50%;
+  z-index: 2;
+  transform: translateY(-50%);
+  width: 42px;
+  height: 64px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(18, 22, 34, 0.72);
+  color: #e9eef8;
+  font-size: 30px;
+  line-height: 1;
+  cursor: pointer;
+}
+[data-dsh-agnes-studio] .agnes-lightbox-nav:hover { background: rgba(40, 46, 66, 0.9); }
+[data-dsh-agnes-studio] .agnes-lightbox-prev { left: 8px; }
+[data-dsh-agnes-studio] .agnes-lightbox-next { right: 8px; }
+[data-dsh-agnes-studio] .agnes-lightbox-bottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 12px 12px;
+  background: linear-gradient(180deg, transparent, rgba(4, 6, 12, 0.88) 70%);
+}
+[data-dsh-agnes-studio] .agnes-lightbox-caption {
+  max-width: 92%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #cbd5e1;
+  font-size: 12px;
+}
+[data-dsh-agnes-studio] .agnes-lightbox-bottom .agnes-lib-zoom-bar { justify-content: center; }
+[data-dsh-agnes-studio] .agnes-lightbox-bottom .agnes-lib-zoom-rel { flex: 1 1 100%; text-align: center; }
+
+/* 手机视口：灯箱按钮放大触摸区（与 08 层的手机布局同一断点） */
+@media (max-width: 720px) {
+  [data-dsh-agnes-studio] .agnes-lightbox-stage { padding: 60px 10px 72px; }
+  [data-dsh-agnes-studio] .agnes-lightbox-btn,
+  [data-dsh-agnes-studio] .agnes-lightbox-close { min-width: 40px; height: 40px; }
+  [data-dsh-agnes-studio] .agnes-lightbox-nav { width: 36px; height: 56px; font-size: 26px; }
+}
 `

@@ -19,7 +19,7 @@ import { dataRoot } from './ffmpeg.js'
 import { containedPath } from './http-guard.js'
 
 /** 插件版本（写进侧车与 PNG 内嵌）。与 package.json 对齐，发版时一起改。 */
-export const PLUGIN_VERSION = '1.4.0'
+export const PLUGIN_VERSION = '1.5.0'
 
 /** 侧车文件后缀。 */
 export const SIDECAR_SUFFIX = '.agnes.json'

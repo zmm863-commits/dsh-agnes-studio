@@ -20,6 +20,7 @@ import type { PanelSeed } from './nav-bus.ts'
 import { supportsNativeAudio, validateVideoParams } from '../model-capabilities.ts'
 import { CsvBatchDialog, extractVariables, type CsvBuildContext } from './batch-csv.tsx'
 import { RecipeActions, type RecipeView } from './recipe-ui.tsx'
+import { ImageLightbox, type LightboxItem } from './image-lightbox.tsx'
 
 /** 生成结果。 */
 export interface GenerationResult {
@@ -368,6 +369,8 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
   const [expandedBatch, setExpandedBatch] = useState(null)
   /** 对比滑杆位置：0 表示全是左边那张，100 表示全是右边。 */
   const [compareSplit, setCompareSplit] = useState(50)
+  /** 1.5.0：全屏图片查看器当前显示第几张（-1 = 关闭）。纯 UI 态，不持久化。 */
+  const [lightboxIndex, setLightboxIndex] = useState(-1)
   /** 「存为预设」的内联输入态（面板是浮层，能不弹模态就不弹）。 */
   const [presetDraftOpen, setPresetDraftOpen] = useState(false)
   const [presetDraft, setPresetDraft] = useState('')
@@ -590,6 +593,34 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
       String(h.prompt ?? '').toLowerCase().includes(query) ||
       String(h.model ?? '').toLowerCase().includes(query)),
   )
+  /**
+   * 1.5.0：灯箱里的图片列表 —— 当前结果（若有）+ 批量结果 + 筛选后历史里的图片，
+   * 按 src 去重。生视频页结果是视频，不进列表；但历史里的旧图仍可放大看。
+   */
+  const lightboxImages: LightboxItem[] = (() => {
+    const out: LightboxItem[] = []
+    const seen = new Set<string>()
+    const push = (src: string, fallbackSrc?: string, alt?: string): void => {
+      if (typeof src !== 'string' || src === '' || seen.has(src)) return
+      seen.add(src)
+      out.push({ src, fallbackSrc, alt })
+    }
+    if (Array.isArray(batchResults)) {
+      for (const it of batchResults) push(it.url, undefined, t('批量结果'))
+    }
+    if (result !== null && result !== undefined && result.type === 'image') {
+      push(result.url, result.fallbackUrl, t('生成结果'))
+    }
+    for (const h of visibleHistory) {
+      if (h.type === 'image') push(h.mediaUrl || h.url, h.mediaUrl ? h.url : undefined, h.prompt)
+    }
+    return out
+  })()
+  /** 按图片地址打开灯箱（地址不在列表里就忽略，绝不打开错的那张）。 */
+  const openLightbox = (src: string): void => {
+    const i = lightboxImages.findIndex((x: LightboxItem) => x.src === src)
+    if (i >= 0) setLightboxIndex(i)
+  }
   /** 筛选 chip（四个共用一套观感，active 态由样式层给描边）。 */
   const filterChip = (label: string, active: boolean, onClick: () => unknown): unknown =>
     createElement('button', {
@@ -615,7 +646,8 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
       className: `agnes-history-thumb${openHistoryId === h.id ? ' active' : ''}`
         + `${isHead ? ' batch-head' : ''}${member ? ' batch-member' : ''}`,
       title: `${h.prompt.length > 80 ? h.prompt.slice(0, 80) + '…' : h.prompt}\n${historySummary(h)}`
-        + (isHead ? '\n' + t('同批 {0} 张 — 点击展开 / 收起', [batchTotal]) : ''),
+        + (isHead ? '\n' + t('同批 {0} 张 — 点击展开 / 收起', [batchTotal]) : '')
+        + (h.type === 'image' ? '\n' + t('双击放大查看') : ''),
       onClick: () => {
         if (isHead && bid) {
           setExpandedBatch(expandedBatch === bid ? null : bid)
@@ -623,6 +655,10 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
           return
         }
         setOpenHistoryId(openHistoryId === h.id ? null : h.id)
+      },
+      // 1.5.0：历史缩略图双击直接进全屏查看器（单击仍是展开动作条）
+      onDoubleClick: () => {
+        if (h.type === 'image') openLightbox(h.mediaUrl || h.url)
       },
     },
       h.type === 'image'
@@ -742,10 +778,13 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
                       ? createElement('img', {
                           src: result.url,
                           alt: t('选中结果'),
-                          className: 'agnes-preview-img',
-                          style: { maxWidth: '100%', maxHeight: '100%' },
+                          className: 'agnes-preview-img agnes-preview-zoomable',
+                          title: t('点击放大查看'),
+                          style: { maxWidth: '100%', maxHeight: '100%', cursor: 'zoom-in' },
                           // T1：本地副本 404 时回落厂商 URL，两边都挂就藏掉（不留破图）
                           onError: imgFallback(result.fallbackUrl),
+                          // 1.5.0：点大图进全屏查看器（缩放 / 平移 / 双击复位 / 左右切换）
+                          onClick: () => { openLightbox(result.url) },
                         })
                       : null,
                   ),
@@ -773,10 +812,13 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
                   ? createElement('img', {
                       src: result.url,
                       alt: t('生成结果'),
-                      className: 'agnes-preview-img',
-                      style: { maxWidth: '100%', maxHeight: 'calc(100% - 40px)' },
+                      className: 'agnes-preview-img agnes-preview-zoomable',
+                      title: t('点击放大查看'),
+                      style: { maxWidth: '100%', maxHeight: 'calc(100% - 40px)', cursor: 'zoom-in' },
                       // T1：从历史回看时 url 是本地副本，404 就回落厂商 URL
                       onError: imgFallback(result.fallbackUrl),
+                      // 1.5.0：点大图进全屏查看器
+                      onClick: () => { openLightbox(result.url) },
                     })
                   : createElement('video', {
                       src: result.url,
@@ -1004,6 +1046,12 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
               className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
               onClick: () => onApplyHistory(active, 'seed'),
             }, t('复用种子 {0}', [active.seed])) : null,
+            // 1.5.0：全屏查看这张图（滚轮缩放 / 拖动平移 / 左右切换）
+            active.type === 'image' ? createElement('button', {
+              className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+              title: t('全屏查看这张图（滚轮缩放 / 拖动平移）'),
+              onClick: () => openLightbox(active.mediaUrl || active.url),
+            }, t('放大')) : null,
             other ? createElement('button', {
               className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
               // T1：两侧都优先本地副本，厂商 URL 过期后对比就是两张破图
@@ -1357,6 +1405,15 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
 
           ),
         )
+      : null,
+    // 1.5.0：全屏图片查看器（挂在页面根内，绝对定位盖住整页，不逃出浮层）
+    lightboxIndex >= 0 && lightboxImages.length > 0
+      ? createElement(ImageLightbox, {
+          items: lightboxImages,
+          index: lightboxIndex,
+          onIndexChange: setLightboxIndex,
+          onClose: () => { setLightboxIndex(-1) },
+        })
       : null,
     // 1.4.0 D4：CSV 批量确认弹窗（预览行数 × 张数、坏行列表、确认后逐行入队）
     csvDialog !== null

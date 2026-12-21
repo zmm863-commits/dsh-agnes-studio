@@ -21,6 +21,7 @@ import { t } from './i18n.ts'
 import { injectStyles } from './styles.ts'
 import { copyTextToClipboard } from './file-actions'
 import { AgnesImage } from './drag-image.tsx'
+import { ImageLightbox } from './image-lightbox.tsx'
 import { openMediaInSidebar } from './sidebar-tab.tsx'
 import { openPanelPage } from './nav-bus.ts'
 import {
@@ -704,6 +705,9 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
 
   /** 当前可见条目（剔掉缩略图加载失败的）。工具条批量评分与网格共用同一份。 */
   const visibleItems = items.filter((it: MediaLibraryItem) => broken[it.rel] !== true)
+  /** 1.5.0：灯箱里可左右切换的图片（当前可见条目里的 image 类）。 */
+  const zoomImageItems = visibleItems.filter((it: MediaLibraryItem) => isImageKind(it.kind))
+  const zoomImageIndex = zoom === null ? -1 : zoomImageItems.findIndex((it: MediaLibraryItem) => it.rel === zoom.rel)
   /** 批量评分只打当前可见的图片类条目（最多 16 个，按列表顺序；视频/其它跳过）。 */
   const scoreTargets = visibleItems.filter((it: MediaLibraryItem) => isImageKind(it.kind)).slice(0, MAX_SCORE_ITEMS)
 
@@ -1237,8 +1241,40 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
     // ── 网格 / 状态 ──
     createElement('div', { className: 'agnes-lib-body' }, body()),
 
-    // ── 大图遮罩（点空白关闭）──
-    zoom ? createElement('div', {
+    // ── 1.5.0：图片类条目走全屏查看器（缩放 / 平移 / 左右切换同筛选结果里的图片）──
+    zoom !== null && isImageKind(zoom.kind) && zoomImageIndex >= 0
+      ? createElement(ImageLightbox, {
+          items: zoomImageItems.map((it: MediaLibraryItem) => ({ src: it.url, alt: it.rel })),
+          index: zoomImageIndex,
+          onIndexChange: (i: number) => {
+            const next = zoomImageItems[i]
+            if (next !== undefined) { setZoom(next); setZoomBroken(false) }
+          },
+          onClose: () => { setZoom(null) },
+          renderActions: (item: { src: string; alt?: string }, i: number) => {
+            const target = zoomImageItems[i]
+            if (target === undefined) return null
+            return createElement('div', { className: 'agnes-lib-zoom-bar' },
+              createElement('span', { className: 'agnes-lib-zoom-rel', title: target.rel }, target.rel),
+              createElement('button', {
+                className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
+                onClick: () => { insertRef(target) },
+              }, refImages.includes(target.url) ? t('已在参考图') : t('插入参考图')),
+              createElement('button', {
+                className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+                onClick: () => { copyRel(target) },
+              }, t('复制 rel')),
+              createElement('button', {
+                className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+                onClick: () => { setZoom(null) },
+              }, t('关闭')),
+            )
+          },
+        })
+      : null,
+
+    // ── 视频 / 其它类型弹窗（点空白关闭）；图片见上面的全屏查看器 ──
+    zoom !== null && !isImageKind(zoom.kind) ? createElement('div', {
       className: 'agnes-lib-zoom',
       onClick: () => { setZoom(null) },
     },
@@ -1251,15 +1287,8 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
               t('这张图加载失败'), createElement('div', { className: 'agnes-lib-state-detail' }, zoom.rel))
           : zoom.kind === 'video'
             ? createElement('video', { src: zoom.url, controls: true, className: 'agnes-lib-zoom-media' })
-            : zoom.kind === 'other'
-              ? createElement('div', { className: 'agnes-lib-zoom-broken' },
-                  t('这个文件类型无法直接预览'), createElement('div', { className: 'agnes-lib-state-detail' }, zoom.rel))
-              : createElement(AgnesImage, {
-                  src: zoom.url,
-                  alt: zoom.rel,
-                  className: 'agnes-lib-zoom-media',
-                  onError: () => { setZoomBroken(true); markBroken(zoom.rel) },
-                }),
+            : createElement('div', { className: 'agnes-lib-zoom-broken' },
+                t('这个文件类型无法直接预览'), createElement('div', { className: 'agnes-lib-state-detail' }, zoom.rel)),
         createElement('div', { className: 'agnes-lib-zoom-bar' },
           createElement('span', { className: 'agnes-lib-zoom-rel', title: zoom.rel }, zoom.rel),
           createElement('button', {

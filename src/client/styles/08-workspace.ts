@@ -1015,4 +1015,153 @@ export const WORKSPACE_CSS = `
     display: none;
   }
 }
+
+/* ═══════════════════════════════════════════════════════════════════════
+   1.5.0 · 社区优化：手机 / 窄屏适配
+   手机上的 DSH（dsh-mobile / dsh-pocket 等）把插件面板当桌面浮层来看会挤成两条：
+   右栏固定 320px 后预览区只剩几十像素。≤720px 时：
+     · 面板成为全屏页（贴边、无圆角、100dvh 适配地址栏）；
+     · 生图/生视频/短剧的「展示区 | 参数区」改成上下单列，整页纵向滚动；
+     · 底部 dock、标题栏按钮加大触摸区，弹窗/灯箱按钮同样不小于 40px。
+   ═══════════════════════════════════════════════════════════════════════ */
+@media (max-width: 720px) {
+  [data-dsh-agnes-studio] {
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    transform: none !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    max-width: none !important;
+    max-height: none !important;
+    border-radius: 0 !important;
+    border: none !important;
+    animation: none !important;
+    --agnes-sidebar-w: 0px;
+  }
+  /* 移动浏览器地址栏伸缩时 100vh 会裁掉底部 dock，支持 dvh 就跟着视口走 */
+  @supports (height: 100dvh) {
+    [data-dsh-agnes-studio] { height: 100dvh !important; }
+  }
+  /* 面板根的直接子元素都是 z-index:1（.agnes-root > *），状态栏排在 shell 之后会
+     盖住全屏灯箱（灯箱在 shell 的层叠上下文里）. 手机端把 shell 抬到状态栏之上。 */
+  [data-dsh-agnes-studio] .agnes-shell { z-index: 2 !important; }
+  [data-dsh-agnes-studio] .agnes-main {
+    padding: 6px 8px !important;
+    /* 暗色主题给 .agnes-main 加了 perspective（fixed 的包含块会变成主区而不是视口），
+       手机全屏灯箱要铺满视口就必须去掉 */
+    perspective: none !important;
+  }
+  [data-dsh-agnes-studio] .agnes-body {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    height: 100% !important;
+    overflow-y: auto !important;
+    overflow-x: hidden !important;
+    gap: 8px !important;
+    -webkit-overflow-scrolling: touch;
+  }
+  [data-dsh-agnes-studio] .agnes-center {
+    flex: 0 0 auto !important;
+    width: 100% !important;
+    height: 44vh !important;
+    min-height: 260px !important;
+    max-height: 520px !important;
+  }
+  [data-dsh-agnes-studio] .agnes-left {
+    flex: 0 0 auto !important;
+    width: 100% !important;
+    max-height: 34vh !important;
+    margin: 0 !important;
+    border-radius: 16px !important;
+  }
+  [data-dsh-agnes-studio] .agnes-right {
+    flex: 0 0 auto !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    max-height: none !important;
+    margin: 0 !important;
+    border-radius: 16px !important;
+    overflow: visible !important;
+  }
+  [data-dsh-agnes-studio] .agnes-right-scroll {
+    overflow: visible !important;
+    max-height: none !important;
+    padding: 10px !important;
+  }
+  [data-dsh-agnes-studio] .agnes-preview-area {
+    padding: 8px !important;
+  }
+  [data-dsh-agnes-studio] .agnes-main > div:not(.agnes-body) {
+    padding: 6px 8px 12px !important;
+  }
+  [data-dsh-agnes-studio] .agnes-dock-wrap {
+    flex-wrap: wrap !important;
+    row-gap: 4px !important;
+    padding: 0 6px !important;
+  }
+  [data-dsh-agnes-studio] .agnes-rail {
+    flex: 1 1 0% !important;
+    width: 0 !important;
+    min-width: 0 !important;
+    max-width: calc(100% - 80px) !important;
+    margin: 4px 0 !important;
+  }
+  [data-dsh-agnes-studio] .agnes-dock-trailing {
+    flex: 1 1 100%;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+  [data-dsh-agnes-studio] .agnes-dock-more {
+    position: fixed !important;
+    left: 10px !important;
+    right: 10px !important;
+    bottom: 88px !important;
+    top: auto !important;
+    width: auto !important;
+    max-width: none !important;
+    transform: none !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+  [data-dsh-agnes-studio] .agnes-dock-more::after { display: none; }
+  /* 标题栏在手机上放不下全部控件：隐藏「浮层/停靠」「尺寸」「模块」「免费」徽标
+     与更新芯片，只留 图标 + 标题 + 版本 + 关闭；按钮不换行，标题可省略。 */
+  [data-dsh-agnes-studio] .agnes-titlebar {
+    height: 52px !important;
+    flex: 0 0 52px !important;
+    gap: 6px !important;
+    padding: 0 8px !important;
+  }
+  [data-dsh-agnes-studio] .agnes-titlebar-text {
+    font-size: 14px !important;
+    min-width: 0;
+  }
+  [data-dsh-agnes-studio] .agnes-titlebar-module,
+  [data-dsh-agnes-studio] .agnes-titlebar-upd,
+  [data-dsh-agnes-studio] .agnes-titlebar .agnes-size-toggle,
+  [data-dsh-agnes-studio] .agnes-titlebar .agnes-badge-free {
+    display: none !important;
+  }
+  [data-dsh-agnes-studio] .agnes-titlebar .agnes-badge-version {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    font-size: 10px;
+    padding: 2px 6px;
+  }
+  [data-dsh-agnes-studio] .agnes-titlebar-btn {
+    width: 40px !important;
+    height: 40px !important;
+    flex: 0 0 auto;
+  }
+  [data-dsh-agnes-studio] .agnes-rail-item {
+    width: 58px;
+    padding: 6px 2px;
+  }
+  [data-dsh-agnes-studio] .agnes-modal { width: min(480px, 94vw); max-height: 86vh; }
+}
+
 `
