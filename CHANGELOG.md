@@ -1,5 +1,13 @@
 # 更新日志
 
+## v1.5.1 — 2026-12-30
+
+兼容性版本：声明支持 DSH `0.4.0-rc.2`。
+
+- `engines.dsh`、`peerDependencies`（`dsh-host-webserver`）与 `dshWorkshop.compatibility.dshVersions` 统一为 `0.4.0-rc.2`
+- CI 的 DSH 兼容矩阵改为 `0.4.0-rc.2`
+- 本机运行环境 0.4.0-rc.2 构建 + 冒烟通过
+
 ## v1.5.0 — 2026-12-21
 
 主题：**社区调研第二轮 —— 全屏图片查看器 + 手机 / 窄屏适配**。
