@@ -35,6 +35,7 @@ export interface GifBuildResult {
 }
 
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp'])
+const VIDEO_EXT = new Set(['.mp4', '.mov', '.webm', '.mkv', '.m4v', '.avi'])
 const MAX_FRAMES = 24
 
 export async function buildGifFromRels(rawRels: string[], opts: GifBuildOptions = {}): Promise<GifBuildResult> {
@@ -94,5 +95,71 @@ export async function buildGifFromRels(rawRels: string[], opts: GifBuildOptions 
     frames: files.length,
     bytes,
     fps,
+  }
+}
+
+export interface GifVideoOptions extends GifBuildOptions {
+  /** 起始秒（默认 0，0–86400）。 */
+  startSec?: number
+  /** 截取时长（默认 5，0.2–30）。 */
+  durationSec?: number
+}
+
+/**
+ * 1.7.0：视频截取一段 → 循环 GIF（本地 ffmpeg，两遍调色板）。
+ *
+ * `-ss` 放在 `-i` 前做快速定位再解码，配合 `-t` 限制时长，避免把整段长视频
+ * 全解一遍；`fps` 先降帧再出调色板，GIF 才不会动辄几十 MB。
+ */
+export async function buildGifFromVideo(rawRel: string, opts: GifVideoOptions = {}): Promise<GifBuildResult & { startSec: number; durationSec: number }> {
+  const rel = typeof rawRel === 'string' ? rawRel.trim() : ''
+  if (rel === '') throw new Error('缺少视频文件')
+  const root = dataRoot()
+  const abs = containedPath(root, rel)
+  if (abs === null) throw new Error('文件路径不合法：' + rel)
+  if (!existsSync(abs)) throw new Error('文件不存在：' + rel)
+  if (!VIDEO_EXT.has(extname(abs).toLowerCase())) throw new Error('只能选视频文件截 GIF：' + rel)
+
+  const fpsRaw = Number(opts.fps)
+  const fps = Number.isFinite(fpsRaw) && fpsRaw > 0 ? Math.min(24, Math.max(1, Math.round(fpsRaw))) : 8
+  const sideRaw = Number(opts.maxSide)
+  const side = Number.isFinite(sideRaw) && sideRaw > 0 ? Math.min(1024, Math.max(120, Math.round(sideRaw))) : 480
+  const startRaw = Number(opts.startSec)
+  const start = Number.isFinite(startRaw) && startRaw > 0 ? Math.min(86400, startRaw) : 0
+  const durRaw = Number(opts.durationSec)
+  const duration = Number.isFinite(durRaw) && durRaw > 0 ? Math.min(30, Math.max(0.2, durRaw)) : 5
+
+  const outDir = join(root, 'agent', 'images')
+  mkdirSync(outDir, { recursive: true })
+  const name = `gif-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}.gif`
+  const out = join(outDir, name)
+
+  const filter = [
+    `fps=${fps}`,
+    `scale=${side}:${side}:force_original_aspect_ratio=decrease`,
+    `pad=${side}:${side}:(ow-iw)/2:(oh-ih)/2:color=black`,
+    'setsar=1',
+    'format=rgb24',
+    'split[a][b]',
+  ].join(',') + ';[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5'
+  const args = [
+    '-y', '-hide_banner', '-loglevel', 'error',
+    '-ss', String(start), '-t', String(duration), '-i', abs,
+    '-filter_complex', filter, '-loop', '0', out,
+  ]
+  const result = await ffmpeg(args, 120_000)
+  if (!result.ok || !existsSync(out)) {
+    throw new Error('GIF 合成失败：' + ((result.error || result.stderr || 'ffmpeg 未输出文件').slice(0, 300)))
+  }
+  const bytes = statSync(out).size
+  return {
+    rel: `agent/images/${name}`,
+    url: `/agnes-studio/api/media/agent/images/${name}`,
+    name,
+    frames: Math.max(1, Math.round(duration * fps)),
+    bytes,
+    fps,
+    startSec: start,
+    durationSec: duration,
   }
 }

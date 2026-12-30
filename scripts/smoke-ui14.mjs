@@ -40,7 +40,7 @@ const themes = read('src/client/styles/04-themes.ts')
 const workspace = read('src/client/styles/08-workspace.ts')
 const e2ePath = join(root, 'scripts/e2e-shell14.mjs')
 
-// ── A3 底部导航：7 常驻 + 10 更多（共 17 个入口）───────────────────────────
+// ── A3 底部导航：7 常驻 + 11 更多（共 18 个入口，1.7.0 新增「角色卡」）───────────
 const primaryMatch = /export const DOCK_PRIMARY[^=]*=\s*\[([\s\S]*?)\]/.exec(chrome)
 const primaryIds = primaryMatch
   ? [...primaryMatch[1].matchAll(/['"]([a-z0-9-]+)['"]/g)].map((m) => m[1])
@@ -52,8 +52,8 @@ check('dock 常驻入口是约定的 7 个高频页',
   JSON.stringify(primaryIds))
 const moduleItems = [...chrome.matchAll(/\{\s*id:\s*'([a-z0-9-]+)',\s*icon:/g)].map((m) => m[1])
 const remaining = moduleItems.filter((id) => !primaryIds.includes(id))
-check('导航模块共 17 个（16 功能页 + 设置）', moduleItems.length === 17, String(moduleItems.length))
-check('其余 10 个入口进「更多」浮层', remaining.length === 10, JSON.stringify(remaining))
+check('导航模块共 18 个（17 功能页 + 设置）', moduleItems.length === 18, String(moduleItems.length))
+check('其余 11 个入口进「更多」浮层', remaining.length === 11, JSON.stringify(remaining))
 check('「更多」浮层覆盖其余全部入口（创作台/背景视频/MTV/小说工具/多能宝箱/视频解析/公众号/封面/提示词/转提示词）',
   ['ohstory', 'bgvideo', 'mv', 'novel-split', 'toolbox', 'videoparse', 'wechat', 'cover', 'expert', 'vpt']
     .every((id) => remaining.includes(id)),

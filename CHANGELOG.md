@@ -1,5 +1,33 @@
 # 更新日志
 
+## v1.7.0 — 2026-12-30
+
+主题：**角色卡 + 创作台导出 EPUB + GIF 增强 + DSH 0.4 侧栏插槽**。
+
+### 新增
+
+- **角色卡**：新增「角色卡」页（更多 → 角色卡），一张卡 = 名字 + 人物提示词 + 最多 6 张参考图 + 标签；上传的参考图自动压到长边 768px JPEG。生图 / 生视频页的「角色卡」下拉选一张即套用：提示词追加进输入框（已在的不重复）、参考图并入参考图列表（去重），不自动提交生成。数据存 `dataRoot/characters.json`；提示词 ≤ 4000 字，参考图只收上传图或素材库图。宿主接口：`GET/POST /agnes-studio/api/characters`、`DELETE /agnes-studio/api/characters/<id>`。
+- **创作台导出 EPUB**：长篇按 `正文/第NNN章.md` 自然排序成章，短篇按 `## 小节` 切章；作者从总纲 / 设定的「作者：」行找，封面取项目根目录的 `封面.png|jpg` / `cover.png|jpg`；纯本地打包 EPUB 3（mimetype 首个且不压缩、OPF、nav、NCX 兼容、章节 XHTML、样式），写到 `项目/导出/<书名>.epub` 并下载。宿主接口：`GET /agnes-studio/api/ohstory/export-epub?root=&dir=`；非法目录 / 无正文 / 越界返回可读错误。
+- **素材库 GIF 增强**：工具条新增「最长边」（240–960px）与「帧率」（1–12 fps）两个下拉；视频弹层可直接「截 GIF」（起始秒 + 时长 ≤ 30 秒）。宿主 `POST /agnes-studio/api/media/gif` 现在也接受 `video`（+ `start`/`duration`）：ffmpeg `-ss/-t` + `fps` 降帧 + 两遍调色板输出循环 GIF 到 `agent/images/`。
+- **DSH 0.4 官方侧栏插槽**：接入 `sidebar.session.action`（新建会话行右侧快捷打开按钮）、`sidebar.workspaces.header.action`（会话区标题栏快捷入口）、`sidebar.panellist.trailing`（停靠模式面板行尾队列任务数）；另在侧栏入口按钮上显示队列计数徽标（运行中 + 排队中）。`sidebar.toggle.badge` 被官方 settings-general 占用（single 槽同优先级会冲突），不占用。
+- 新截图：`29-epub.png`、`30-characters.png`、`31-video-gif.png`、`32-sidebar-quick.png`（真实浏览器 E2E 生成）。
+
+### 改进
+
+- 创作台的操作提示 / 错误提示从页底移到页顶，导出 / 刷新 / 新建后立刻可见。
+
+### 验证
+
+- `scripts/smoke-ui17.mjs`（静态断言全过）、`scripts/smoke-170-host.mjs`（起 host-harness：真实 EPUB 打包 + python zipfile/XML 解包校验、真实 ffmpeg 视频截 GIF + ffprobe、角色卡 CRUD 与校验，全过）、`scripts/e2e-170.mjs`（真实浏览器 mock 后端：侧栏插槽 / 角色卡新建套用删除 / EPUB 按钮 / 图片与视频 GIF，全过 + 无 pageerror）。
+- `npm run bundle`、`style-audit --check`（层 12、跨层重复 87=预算、shadowed 0）通过；已有冒烟与 e2e 在 DSH 0.4.0-rc.2 上复跑通过。
+
+### 限制
+
+- 角色卡只支持本地上传参考图（暂不支持从素材库挑图 / 外链）；套用是追加提示词 + 合并参考图，不做人脸锁定或一致性校验。
+- EPUB 只支持长篇（`正文/` 章文件）与短篇（`正文.md` 按 `##` 切章）；Markdown 转换不含表格 / 脚注，除封面外不内嵌插图；作者只认文件里的「作者：」行。
+- 视频截 GIF 最长 30 秒、最高 24 fps（工具条提供 1–12 fps），GIF 无音轨；最长边按工具条 240–960px。
+- 侧栏插槽需要 DSH 0.4+；旧宿主下 `slots.inject` 静默等待，不上报错。
+
 ## v1.6.0 — 2026-12-30
 
 主题：**GitHub / 社区新功能落地 —— 多模型同屏 PK + 视频链接解析 + 素材库合成 GIF**（基于 DSH 0.4.0-rc.2）。

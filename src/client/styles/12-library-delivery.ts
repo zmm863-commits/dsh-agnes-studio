@@ -591,4 +591,125 @@ export const LIBRARY_DELIVERY_CSS = `
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+[data-dsh-agnes-studio] .agnes-lib-gif-opt { max-width: 86px; }
+[data-dsh-agnes-studio] .agnes-lib-video-wrap { display: flex; flex-direction: column; align-items: stretch; gap: 8px; min-width: 0; }
+[data-dsh-agnes-studio] .agnes-lib-gif-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--ag-text-2, #c3cbe0);
+}
+[data-dsh-agnes-studio] .agnes-lib-gif-label { font-weight: 600; color: var(--ag-text-1, #f1f4ff); }
+[data-dsh-agnes-studio] .agnes-lib-gif-num {
+  width: 64px;
+  padding: 3px 6px;
+  font-size: 11.5px;
+  color: var(--ag-text-2, #c3cbe0);
+  background: var(--ag-surface-2, rgba(255, 255, 255, 0.04));
+  border: 1px solid var(--ag-line, rgba(255, 255, 255, 0.12));
+  border-radius: 7px;
+  outline: none;
+}
+[data-dsh-agnes-studio] .agnes-lib-gif-num:focus { border-color: var(--ag-accent, #6aa3ff); }
+
+[data-dsh-agnes-studio] .agnes-char-apply-select {
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--ag-line, rgba(255, 255, 255, 0.12));
+  background: var(--ag-surface-2, rgba(255, 255, 255, 0.04));
+  color: var(--ag-text-1, #f1f4ff);
+  font-size: 12px;
+  outline: none;
+}
+[data-dsh-agnes-studio] .agnes-char-apply-select:focus { border-color: var(--ag-accent, #6aa3ff); }
+[data-dsh-agnes-studio] .agnes-char-msg {
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  margin-bottom: 8px;
+  color: var(--ag-text-2, #c3cbe0);
+  background: rgba(0, 206, 201, 0.10);
+  border: 1px solid rgba(0, 206, 201, 0.30);
+}
+[data-dsh-agnes-studio] .agnes-char-msg-error {
+  color: #ff8b8b;
+  background: rgba(255, 107, 107, 0.10);
+  border-color: rgba(255, 107, 107, 0.35);
+}
+[data-dsh-agnes-studio] .agnes-char-form { margin-bottom: 12px; }
+[data-dsh-agnes-studio] .agnes-char-upload { cursor: pointer; }
+[data-dsh-agnes-studio] .agnes-char-refs { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+[data-dsh-agnes-studio] .agnes-char-ref {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--ag-line, rgba(255, 255, 255, 0.12));
+}
+[data-dsh-agnes-studio] .agnes-char-ref img { width: 100%; height: 100%; object-fit: cover; display: block; }
+[data-dsh-agnes-studio] .agnes-char-ref-remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.62);
+  color: #fff;
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+}
+[data-dsh-agnes-studio] .agnes-char-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+}
+[data-dsh-agnes-studio] .agnes-char-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--ag-line, rgba(255, 255, 255, 0.12));
+  background: var(--ag-surface-2, rgba(255, 255, 255, 0.04));
+}
+[data-dsh-agnes-studio] .agnes-char-card-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+[data-dsh-agnes-studio] .agnes-char-name { font-size: 13px; font-weight: 600; color: var(--ag-text-1, #f1f4ff); }
+[data-dsh-agnes-studio] .agnes-char-tag {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--ag-line, rgba(255, 255, 255, 0.12));
+  color: var(--ag-text-3, #6e80a3);
+}
+[data-dsh-agnes-studio] .agnes-char-prompt-text {
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--ag-text-2, #c3cbe0);
+  white-space: pre-wrap;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+[data-dsh-agnes-studio] .agnes-char-thumbs { display: flex; gap: 6px; flex-wrap: wrap; }
+[data-dsh-agnes-studio] .agnes-char-thumbs img {
+  width: 52px;
+  height: 52px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid var(--ag-line, rgba(255, 255, 255, 0.12));
+}
+[data-dsh-agnes-studio] .agnes-char-card-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 `

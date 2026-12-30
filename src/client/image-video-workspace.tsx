@@ -21,6 +21,7 @@ import { supportsNativeAudio, validateVideoParams } from '../model-capabilities.
 import { CsvBatchDialog, extractVariables, type CsvBuildContext } from './batch-csv.tsx'
 import { RecipeActions, type RecipeView } from './recipe-ui.tsx'
 import { ImageLightbox, type LightboxItem } from './image-lightbox.tsx'
+import { ensureCharactersLoaded, getCharacters, subscribeCharacters, type CharacterCard } from './character-store.ts'
 
 /** 生成结果。 */
 export interface GenerationResult {
@@ -390,6 +391,13 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
   const [nativeAudioLocal, setNativeAudioLocal] = useState(false)
   const nativeAudio = nativeAudioProp ?? nativeAudioLocal
   const setNativeAudio = onNativeAudioChange ?? setNativeAudioLocal
+  /** 1.7.0：角色卡列表（与角色卡页共用 store）+ 套用后的行内提示。 */
+  const [characters, setCharacters] = useState<CharacterCard[]>(() => getCharacters())
+  const [charNotice, setCharNotice] = useState('')
+  useEffect(() => {
+    ensureCharactersLoaded()
+    return subscribeCharacters(() => { setCharacters(getCharacters()) })
+  }, [])
   /** 1.4.0 B3/B6：记录已消费的种子对象，防 React 严格模式 / 重渲染重复追加参考图。 */
   const consumedSeedRef = useRef(null as PanelSeed | null)
   /**
@@ -606,6 +614,27 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
    * 1.5.0：灯箱里的图片列表 —— 当前结果（若有）+ 批量结果 + 筛选后历史里的图片，
    * 按 src 去重。生视频页结果是视频，不进列表；但历史里的旧图仍可放大看。
    */
+  /**
+   * 1.7.0：套用一张角色卡 —— 提示词追加到输入框（已在的不重复追加），
+   * 参考图并入当前参考图列表（去重）。不自动提交生成。
+   */
+  const applyCharacter = (id: string): void => {
+    const card = characters.find(c => c.id === id)
+    if (card === undefined) return
+    const hadPrompt = card.prompt === '' || prompt.includes(card.prompt)
+    if (!hadPrompt) {
+      onPromptChange(prompt.trim() === '' ? card.prompt : `${prompt.trimEnd()}\n${card.prompt}`)
+    }
+    const missing = card.refImages.filter(u => !refImages.includes(u))
+    if (missing.length > 0) onRefImagesChange([...refImages, ...missing])
+    const parts: string[] = []
+    if (!hadPrompt) parts.push(t('提示词'))
+    if (missing.length > 0) parts.push(t('{0} 张参考图', [missing.length]))
+    setCharNotice(parts.length === 0
+      ? t('「{0}」的提示词与参考图都已在当前设置中', [card.name])
+      : t('已套用「{0}」：{1}', [card.name, parts.join('、')]))
+  }
+
   const lightboxImages: LightboxItem[] = (() => {
     const out: LightboxItem[] = []
     const seen = new Set<string>()
@@ -1393,6 +1422,36 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
         }) : null,
 
         isMedia ? createElement('div', { className: 'agnes-divider' }) : null,
+
+        // 1.7.0：角色卡（人物提示词 + 参考图），选一张即套用
+        isMedia ? createElement('div', { className: 'agnes-section' },
+          createElement('div', { className: 'agnes-section-title' }, t('角色卡')),
+          createElement('select', {
+            className: 'agnes-char-apply-select',
+            value: '',
+            'aria-label': t('套用角色卡'),
+            disabled: characters.length === 0,
+            title: characters.length === 0
+              ? t('还没有角色卡：到「更多 → 角色卡」新建')
+              : t('选择一张角色卡，把它的提示词与参考图套用到当前设置'),
+            onChange: (e: Event) => {
+              const select = e.target as HTMLSelectElement
+              const id = select.value
+              select.value = ''
+              if (id !== '') applyCharacter(id)
+            },
+          },
+            createElement('option', { value: '' },
+              characters.length === 0
+                ? t('还没有角色卡（到「更多 → 角色卡」新建）')
+                : t('选择一个角色并套用…')),
+            ...characters.map(c => createElement('option', { key: c.id, value: c.id },
+              c.refImages.length > 0 ? t('{0}（{1} 张参考图）', [c.name, c.refImages.length]) : c.name)),
+          ),
+          charNotice !== ''
+            ? createElement('div', { style: HINT_STYLE, className: 'agnes-char-apply-note', role: 'status' }, charNotice)
+            : null,
+        ) : null,
 
         isMedia ? createElement('div', { className: 'agnes-section' },
           createElement('div', { className: 'agnes-section-title' }, t('参考图片')),

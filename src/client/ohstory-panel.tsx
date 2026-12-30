@@ -125,6 +125,8 @@ export function OhStoryPanel({ sendTask }: Props): unknown {
   const [newName, setNewName] = useState('')
   const [taskText, setTaskText] = useState('')
   const [busy, setBusy] = useState(false)
+  /** 1.7.0：EPUB 导出进行中。 */
+  const [epubBusy, setEpubBusy] = useState(false)
   /** 正在执行的任务：面板自己盯目标文件来判断进度，用户不用去盯对话框。 */
   const [task, setTask] = useState<{ label: string; probe: string; before: number; startedAt: number; state: 'running' | 'done' | 'stalled' } | null>(null)
   const [error, setError] = useState('')
@@ -214,6 +216,45 @@ export function OhStoryPanel({ sendTask }: Props): unknown {
       setBusy(false)
     }
   }, [project, scanProject, browse, browseDir])
+
+  /**
+   * 1.7.0：把当前项目导出成 EPUB。
+   * 宿主把电子书写进项目 `导出/` 并返回二进制；这里再用 Blob 下载一份到浏览器。
+   */
+  const exportEpub = useCallback(async () => {
+    if (project === null || root === '' || epubBusy) return
+    setEpubBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const resp = await fetch(
+        `/agnes-studio/api/ohstory/export-epub?root=${encodeURIComponent(root)}&dir=${encodeURIComponent(project.dir)}`,
+      )
+      if (!resp.ok) {
+        const data = await resp.json().catch(() => null) as { error?: string } | null
+        throw new Error((data !== null && typeof data.error === 'string' && data.error !== '') ? data.error : t('EPUB 导出失败（HTTP {0}）', [resp.status]))
+      }
+      const chapters = Number(resp.headers.get('X-Agnes-Epub-Chapters')) || 0
+      const rawRel = resp.headers.get('X-Agnes-Epub-Rel') || ''
+      let rel = ''
+      try { rel = rawRel === '' ? '' : decodeURIComponent(rawRel) } catch { rel = rawRel }
+      const blob = await resp.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `${project.name.replace(/[\\/:*?"<>|]/g, '_')}.epub`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      setTimeout(() => { try { URL.revokeObjectURL(url) } catch { /* ignore */ } }, 10_000)
+      setNotice(t('已导出 EPUB：{0}（{1} 章）', [rel !== '' ? rel : a.download, chapters]))
+      void scanProject(project)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t('EPUB 导出失败'))
+    } finally {
+      setEpubBusy(false)
+    }
+  }, [project, root, epubBusy, scanProject])
 
   /** 把一个创作动作发给当前会话。 */
   const runStep = useCallback((step: Step) => {
@@ -323,6 +364,9 @@ export function OhStoryPanel({ sendTask }: Props): unknown {
     createElement('div', { style: { fontSize: '16px', fontWeight: 700, marginBottom: '4px' } }, t('创作台')),
     createElement('div', { style: { ...HINT, marginBottom: '14px' } },
       t('建项目 → 照流程一步步生成 → 内容都落在项目目录里。生成由模型完成，所以中间会在对话框里看到它执行。')),
+    // 1.7.0：操作结果放在顶部（导出 EPUB / 刷新 / 新建等动作的按钮都在上半屏，提示不该埋在页底）
+    notice ? createElement('div', { className: 'agnes-ohstory-notice', role: 'status', style: { ...HINT, marginBottom: '10px', color: 'var(--ag-text-2, #c3cbe0)' } }, '' + notice) : null,
+    error ? createElement('div', { className: 'agnes-ohstory-error', role: 'alert', style: { marginBottom: '10px', fontSize: '12px', color: '#ff6b6b' } }, '' + error) : null,
 
     // ── 工作区 ──
     createElement('div', { className: 'agnes-setting-group' },
@@ -388,6 +432,13 @@ export function OhStoryPanel({ sendTask }: Props): unknown {
               title: t('Agent 写完后点这里重新检查文件'),
               onClick: () => { void refresh() },
             }, busy ? t('刷新中…') : t('刷新进度')),
+            // 1.7.0：把正文按章打成 EPUB（写到 导出/ 并下载）
+            createElement('button', {
+              className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
+              disabled: epubBusy,
+              title: t('把正文按章打成 EPUB（写入项目 导出/ 目录并下载）'),
+              onClick: () => { void exportEpub() },
+            }, epubBusy ? t('导出中…') : t('导出 EPUB')),
           ),
           nextIdx < 0
             ? createElement('div', { style: { fontSize: '12px', marginBottom: '8px' } },
@@ -538,7 +589,5 @@ export function OhStoryPanel({ sendTask }: Props): unknown {
         : createElement('div', { style: HINT }, t('当前会话拿不到任务通道（宿主未注入 conversation）。')),
     ),
 
-    notice ? createElement('div', { style: { ...HINT, marginTop: '10px' } }, '' + notice) : null,
-    error ? createElement('div', { style: { marginTop: '10px', fontSize: '12px', color: '#ff6b6b' } }, '' + error) : null,
   )
 }

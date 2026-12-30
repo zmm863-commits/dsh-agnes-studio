@@ -20,7 +20,9 @@ import { handleMvRoute, rehydrateMvTasks, type MvHost } from './mv-engine.js'
 import { handleNovelSplitRoute, handleDeaiRoute, rehydrateNovelSplit, type NovelSplitHost } from './novel-split-engine.js'
 import { handleToolboxRoute, rehydrateToolbox, type ToolboxHost } from './toolbox-engine.js'
 import { handleVideoparseRoute, handleVptRoute, rehydrateVideoparse, renderAnalysisReport, type VideoparseHost } from './videoparse-engine.js'
-import { buildGifFromRels } from './gif-engine.js'
+import { buildGifFromRels, buildGifFromVideo } from './gif-engine.js'
+import { exportProjectEpub } from './epub-engine.js'
+import { deleteCharacter, listCharacters, saveCharacter } from './character-store.js'
 import { burnSubtitles, concatClips, composeReady, kenBurnsClip } from './video-compose.js'
 import {
   brollIndexPath, downloadPexels, loadBrollIndex, matchBroll, removeBrollAsset, scanBroll, searchPexels,
@@ -1839,13 +1841,26 @@ export function apply(ctx: Context, config?: Config): void {
         // ── 1.6.0：素材库勾选多张图片 → 本地 ffmpeg 合成循环 GIF ──
         if (path === '/agnes-studio/api/media/gif' && method === 'POST') {
           try {
-            const body = JSON.parse(await readBody(req)) as { rels?: unknown; fps?: unknown; maxSide?: unknown }
-            const rels = Array.isArray(body.rels) ? body.rels : []
-            const out = await buildGifFromRels(rels as string[], {
-              fps: Number(body.fps) || undefined,
-              maxSide: Number(body.maxSide) || undefined,
-            })
-            jsonResponse(res, 200, { ok: true, ...out })
+            const body = JSON.parse(await readBody(req)) as {
+              rels?: unknown; video?: unknown; start?: unknown; duration?: unknown; fps?: unknown; maxSide?: unknown
+            }
+            // 1.7.0：带 `video` = 视频截取一段 → GIF；否则是多张图片合成
+            if (typeof body.video === 'string' && body.video.trim() !== '') {
+              const out = await buildGifFromVideo(body.video, {
+                fps: Number(body.fps) || undefined,
+                maxSide: Number(body.maxSide) || undefined,
+                startSec: Number(body.start) || undefined,
+                durationSec: Number(body.duration) || undefined,
+              })
+              jsonResponse(res, 200, { ok: true, ...out })
+            } else {
+              const rels = Array.isArray(body.rels) ? body.rels : []
+              const out = await buildGifFromRels(rels as string[], {
+                fps: Number(body.fps) || undefined,
+                maxSide: Number(body.maxSide) || undefined,
+              })
+              jsonResponse(res, 200, { ok: true, ...out })
+            }
           } catch (e) {
             jsonResponse(res, 400, { ok: false, error: e instanceof Error ? e.message : String(e) })
           }
@@ -2793,6 +2808,44 @@ export function apply(ctx: Context, config?: Config): void {
           return
         }
 
+        // ── 1.7.0：角色卡（本地 JSON，套用到生图 / 生视频）───────────────
+        if (path === '/agnes-studio/api/characters' || path.startsWith('/agnes-studio/api/characters/')) {
+          try {
+            if (path === '/agnes-studio/api/characters' && method === 'GET') {
+              jsonResponse(res, 200, { ok: true, characters: listCharacters() })
+              return
+            }
+            if (path === '/agnes-studio/api/characters' && method === 'POST') {
+              const body = JSON.parse(await readBody(req)) as Record<string, unknown>
+              const card = saveCharacter({
+                id: typeof body.id === 'string' ? body.id : undefined,
+                name: String(body.name ?? ''),
+                prompt: typeof body.prompt === 'string' ? body.prompt : '',
+                refImages: Array.isArray(body.refImages) ? body.refImages as string[] : [],
+                tags: Array.isArray(body.tags) ? body.tags as string[] : [],
+              })
+              jsonResponse(res, 200, { ok: true, character: card })
+              return
+            }
+            if (path.startsWith('/agnes-studio/api/characters/') && method === 'DELETE') {
+              let id = ''
+              try { id = decodeURIComponent(path.slice('/agnes-studio/api/characters/'.length)) } catch { id = '' }
+              if (id === '' || /\.|\/|\\/.test(id)) {
+                jsonResponse(res, 400, { ok: false, error: '角色 id 不合法' })
+                return
+              }
+              const deleted = deleteCharacter(id)
+              if (!deleted) { jsonResponse(res, 404, { ok: false, error: '角色不存在' }); return }
+              jsonResponse(res, 200, { ok: true, deleted: id })
+              return
+            }
+            jsonResponse(res, 405, { ok: false, error: 'method not allowed' })
+          } catch (e) {
+            jsonResponse(res, 400, { ok: false, error: e instanceof Error ? e.message : '角色卡操作失败' })
+          }
+          return
+        }
+
         // ── 创作台（Oh Story 图形化）文件层 API ─────────────────────────
         // 不走 /oh-story/*（那套要 DSH sessionId，我们的槽位能否拿到未验证），
         // 改为：工作区清单读 DSH 注册表 + 其余操作显式传 root。
@@ -2822,6 +2875,29 @@ export function apply(ctx: Context, config?: Config): void {
               if (root === '') { jsonResponse(res, 400, { error: '缺少 root' }); return }
               if (!guardRoot(root)) { rejected(root); return }
               jsonResponse(res, 200, { projects: detectCreativeProjects(root) })
+              return
+            }
+            // 1.7.0：创作台项目 → EPUB（写到 项目/导出/<书名>.epub，并把二进制回给前端下载）
+            if (method === 'GET' && sub === 'export-epub') {
+              if (root === '') { jsonResponse(res, 400, { error: '缺少 root' }); return }
+              if (!guardRoot(root)) { rejected(root); return }
+              const dir = q.searchParams.get('dir') ?? ''
+              try {
+                const out = exportProjectEpub(root, dir)
+                const asciiName = 'book-' + Date.now().toString(36) + '.epub'
+                res.writeHead(200, {
+                  'Content-Type': 'application/epub+zip',
+                  'Content-Length': String(out.data.length),
+                  'Content-Disposition': `attachment; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(out.fileName)}`,
+                  'Cache-Control': 'no-store',
+                  'X-Agnes-Epub-Rel': encodeURIComponent(out.rel),
+                  'X-Agnes-Epub-Chapters': String(out.chapters),
+                  'X-Agnes-Epub-Bytes': String(out.bytes),
+                })
+                res.end(out.data)
+              } catch (e) {
+                jsonResponse(res, 400, { error: e instanceof Error ? e.message : 'EPUB 导出失败' })
+              }
               return
             }
             if (method === 'GET' && sub === 'list') {

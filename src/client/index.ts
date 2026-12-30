@@ -20,6 +20,8 @@
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import { injectStyles } from './styles.ts'
 import { registerUpdateBadgeSlot } from './update-badge.tsx'
+import { AgnesNewSessionAction, AgnesPanelTrailing, AgnesWorkspaceHeaderAction, setStudioOpener } from './shell-slots.tsx'
+import { queue } from './queue.ts'
 import { AgnesDockPage, AgnesPanelIcon, AgnesSeat, SessionBridge, setDockCloser } from './seat.tsx'
 import { hidePanel, isPanelVisible, subscribePanel, showPanel, togglePanel } from './panel-state.ts'
 import {
@@ -379,6 +381,62 @@ export function apply(ctx: ClientContext): void {
     'dsh-agnes-studio: session bridge',
   )
 
+  // ── 1.7.0 · DSH 0.4 官方侧栏插槽（可选）──────────────────────────────
+  // 新建会话行的快捷入口、侧栏折叠按钮徽标、我方面板行尾队列数。旧宿主没有
+  // 这些槽时 slots.inject 只是等待，不报错、不影响面板本身。
+  function openStudioFromSlot(): void {
+    try {
+      if (isPanelVisible()) return
+      const active = readActivePanelId()
+      if (getMountMode() === 'dock' && active !== PANEL_KEY) {
+        // 停靠态但当前不是我们：切回浮层会顺带 showPanel()（见 leaveDockMode）
+        setMountMode('overlay')
+        return
+      }
+      if (active !== null && active !== undefined && active !== PANEL_KEY) selectPanelSafely(null)
+      showPanel()
+    } catch (error) {
+      console.warn('[dsh-agnes-studio] open from sidebar slot failed:', error)
+    }
+  }
+  setStudioOpener(openStudioFromSlot)
+  try {
+    ctx.effect(
+      () => slots.inject('sidebar.session.action', () => slots.register({
+        name: 'sidebar.session.action',
+        id: 'agnes-studio-quick-open',
+        order: 20,
+      }, AgnesNewSessionAction)) as () => void,
+      'dsh-agnes-studio: sidebar session action',
+    )
+  } catch (error) {
+    console.warn('[dsh-agnes-studio] sidebar.session.action registration failed:', error)
+  }
+  try {
+    ctx.effect(
+      () => slots.inject('sidebar.workspaces.header.action', () => slots.register({
+        name: 'sidebar.workspaces.header.action',
+        id: 'agnes-studio-open',
+        order: 30,
+      }, AgnesWorkspaceHeaderAction)) as () => void,
+      'dsh-agnes-studio: workspace header action',
+    )
+  } catch (error) {
+    console.warn('[dsh-agnes-studio] sidebar.workspaces.header.action registration failed:', error)
+  }
+  try {
+    ctx.effect(
+      () => slots.inject('sidebar.panellist.trailing', () => slots.register({
+        name: 'sidebar.panellist.trailing',
+        id: PANEL_KEY,
+        order: PANELLIST_ORDER,
+      }, AgnesPanelTrailing)) as () => void,
+      'dsh-agnes-studio: sidebar panel trailing',
+    )
+  } catch (error) {
+    console.warn('[dsh-agnes-studio] sidebar.panellist.trailing registration failed:', error)
+  }
+
   // ── 停靠模式（T1）：main 页面 + 官方侧栏图标行 ─────────────────────────
   //
   // 只有停靠态才注册这两个槽；浮层态（默认）一个字节都不多注册。
@@ -645,6 +703,46 @@ export function apply(ctx: ClientContext): void {
   } catch (error) {
     console.warn('[dsh-agnes-studio] update dot unavailable:', error)
   }
+
+  // 1.7.0 · 入口上的队列计数徽标（运行中 + 排队中）：关着面板也能看到还有任务在跑。
+  // 折叠态下官方 `sidebar.toggle.badge` 已被 settings-general 占用（single 槽同优先级
+  // 会冲突），所以挂在我们自己的入口上：展开、折叠都可见。
+  const queueBadge = document.createElement('span')
+  queueBadge.className = 'agnes-entry-queue'
+  queueBadge.dataset.agnesQueueCount = ''
+  queueBadge.setAttribute('aria-hidden', 'true')
+  queueBadge.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;border-radius:999px;background:var(--dsw-alias-brand-primary,#f59e0b);color:#1b1b1b;font-size:9px;font-weight:700;line-height:16px;flex:0 0 auto;'
+  let unsubscribeQueue: (() => void) | null = null
+  const syncQueueBadge = (): void => {
+    let n = 0
+    try {
+      const c = queue.counts()
+      n = (Number(c.running) || 0) + (Number(c.queued) || 0)
+    } catch { n = 0 }
+    if (n > 0) {
+      queueBadge.textContent = n > 99 ? '99+' : String(n)
+      queueBadge.title = t('{0} 个生成任务进行中 / 排队中', [n])
+      if (queueBadge.parentElement !== entry) {
+        // 放在更新圆点之前；圆点原来用 margin-left:auto 推到最右，这里改成与徽标相邻
+        if (updateDot.parentElement === entry) entry.insertBefore(queueBadge, updateDot)
+        else entry.appendChild(queueBadge)
+        queueBadge.style.marginLeft = updateDot.parentElement === entry ? '0' : 'auto'
+        if (updateDot.parentElement === entry) updateDot.style.marginLeft = '6px'
+      }
+    } else {
+      if (queueBadge.parentElement === entry) queueBadge.remove()
+      if (updateDot.parentElement === entry) updateDot.style.marginLeft = 'auto'
+    }
+  }
+  try {
+    unsubscribeQueue = queue.subscribe(syncQueueBadge)
+    syncQueueBadge()
+  } catch (error) {
+    console.warn('[dsh-agnes-studio] queue badge unavailable:', error)
+  }
+  ctx.effect(() => () => {
+    try { unsubscribeQueue?.() } catch { /* ignore */ }
+  }, 'dsh-agnes-studio: entry queue badge')
 
   // 语言切换后这个命令式 DOM 不会自己重建：订阅一次，就地改文案。
   ctx.effect(() => subscribeI18n(() => {

@@ -31,6 +31,7 @@ import { MvPanel } from './mv-panel.tsx'
 import { NovelSplitPanel } from './novel-split-panel.tsx'
 import { ToolboxPanel } from './toolbox-panel.tsx'
 import { VideoparsePanel } from './videoparse-panel.tsx'
+import { CharactersPanel } from './characters-panel.tsx'
 import { WechatPanel } from './wechat-panel.tsx'
 import { VptPanel } from './vpt-panel.tsx'
 import { MediaLibraryPanel } from './media-library-panel.tsx'
@@ -79,6 +80,8 @@ type TabType =
   | 'expert' | 'models' | 'settings'
   | 'ohstory' | 'bgvideo' | 'mv' | 'novel-split' | 'toolbox' | 'videoparse' | 'wechat'
   | 'vpt'
+  // 1.7.0：角色卡
+  | 'characters'
   // 1.2.0 · T1：跨页产物总览（产物库）
   | 'library'
 
@@ -1942,6 +1945,8 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
         return createElement(VptPanel, { textModels: TEXT_MODEL_OPTIONS })
       case 'cover':
         return createElement(CoverPanel, { imageModels })
+      case 'characters':
+        return createElement(CharactersPanel)
       case 'library':
         /*
          * 1.2.0 · T1：跨页产物总览。

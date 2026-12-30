@@ -381,6 +381,13 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
   const [cleanupBusy, setCleanupBusy] = useState(false)
   /** 1.6.0：素材库多选图片合成 GIF 进行中。 */
   const [gifBusy, setGifBusy] = useState(false)
+  /** 1.7.0：GIF 输出参数（图片合成与视频截取共用）。 */
+  const [gifFps, setGifFps] = useState(2)
+  const [gifSide, setGifSide] = useState(480)
+  /** 1.7.0：视频截 GIF（弹层里的开始秒/时长与进行中状态）。 */
+  const [videoGifBusy, setVideoGifBusy] = useState(false)
+  const [videoGifStart, setVideoGifStart] = useState('0')
+  const [videoGifDuration, setVideoGifDuration] = useState('5')
   /** ── 1.4.0 D7 资产元数据编辑（标签 / 备注 / 来源 URL）── */
   const [editingRel, setEditingRel] = useState(null as string | null)
   const [editTags, setEditTags] = useState('')
@@ -592,7 +599,7 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ rels: targets.map((it: MediaLibraryItem) => it.rel), fps: 2 }),
+        body: JSON.stringify({ rels: targets.map((it: MediaLibraryItem) => it.rel), fps: gifFps, maxSide: gifSide }),
       })
       const data = await resp.json().catch(() => null) as {
         ok?: boolean; error?: string; name?: string; frames?: number; fps?: number
@@ -607,6 +614,43 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
       flash(t('GIF 合成失败：{0}', [e instanceof Error ? e.message : String(e)]))
     } finally {
       setGifBusy(false)
+    }
+  }
+
+  /**
+   * 1.7.0：视频截取一段 → 循环 GIF（宿主 ffmpeg，按弹层里的开始秒/时长）。
+   * 帧率 / 最长边沿用工具条上的 GIF 设置。
+   */
+  const gifFromVideo = async (item: MediaLibraryItem): Promise<void> => {
+    if (videoGifBusy) return
+    const start = Number(videoGifStart)
+    const duration = Number(videoGifDuration)
+    if (!Number.isFinite(start) || start < 0) { flash(t('起始秒不合法')); return }
+    if (!Number.isFinite(duration) || duration <= 0) { flash(t('时长不合法')); return }
+    setVideoGifBusy(true)
+    try {
+      const resp = await fetch('/agnes-studio/api/media/gif', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ video: item.rel, start, duration, fps: gifFps, maxSide: gifSide }),
+      })
+      const data = await resp.json().catch(() => null) as {
+        ok?: boolean; error?: string; name?: string; fps?: number; startSec?: number; durationSec?: number
+      } | null
+      if (!resp.ok || data === null || data.ok !== true) {
+        flash(t('GIF 合成失败：{0}', [data?.error || `HTTP ${resp.status}`]))
+        return
+      }
+      setZoom(null)
+      flash(t('已合成视频 GIF：{0}（{1}s 起 {2}s，{3} fps）', [
+        data.name || '', data.startSec ?? start, data.durationSec ?? duration, data.fps || gifFps,
+      ]))
+      reload()
+    } catch (e) {
+      flash(t('GIF 合成失败：{0}', [e instanceof Error ? e.message : String(e)]))
+    } finally {
+      setVideoGifBusy(false)
     }
   }
 
@@ -1170,13 +1214,28 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
         t('{0} 张加载失败已隐藏', [hiddenCount])) : null,
       notice ? createElement('span', { className: 'agnes-lib-notice' }, notice) : null,
       createElement('div', { className: 'agnes-lib-head-spacer' }),
-      // 1.6.0：勾选图片合成循环 GIF
+      // 1.7.0：GIF 输出参数（最长边 / 帧率），图片合成与视频截取共用
+      createElement('select', {
+        className: 'agnes-lib-select agnes-lib-gif-opt',
+        value: String(gifSide),
+        title: t('GIF 最长边'),
+        'aria-label': t('GIF 最长边'),
+        onChange: (e: Event) => { setGifSide(Number((e.target as HTMLSelectElement).value) || 480) },
+      }, ...[240, 360, 480, 640, 960].map(sz => createElement('option', { key: sz, value: String(sz) }, `${sz}px`))),
+      createElement('select', {
+        className: 'agnes-lib-select agnes-lib-gif-opt',
+        value: String(gifFps),
+        title: t('GIF 帧率'),
+        'aria-label': t('GIF 帧率'),
+        onChange: (e: Event) => { setGifFps(Number((e.target as HTMLSelectElement).value) || 2) },
+      }, ...[1, 2, 4, 8, 12].map(fps => createElement('option', { key: fps, value: String(fps) }, `${fps} fps`))),
+      // 1.6.0：勾选图片合成循环 GIF（1.7.0：按上面选的最长边 / 帧率）
       createElement('button', {
         className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
         disabled: gifBusy || gifTargets.length < 2,
         title: gifTargets.length < 2
           ? t('先在卡片上勾选至少 2 张图片（按列表顺序合成 GIF）')
-          : t('把勾选的 {0} 张图片合成循环 GIF（按列表顺序，最长边 480px，2 帧/秒）', [gifTargets.length]),
+          : t('把勾选的 {0} 张图片合成循环 GIF（按列表顺序，最长边 {1}px，{2} 帧/秒）', [gifTargets.length, gifSide, gifFps]),
         onClick: () => { void gifSelected() },
       }, gifBusy ? t('合成中…') : t('合成 GIF（{0}）', [gifTargets.length])),
       // 1.4.0 D7：清理所选（移到回收站，二次确认）
@@ -1330,7 +1389,37 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
           ? createElement('div', { className: 'agnes-lib-zoom-broken' },
               t('这张图加载失败'), createElement('div', { className: 'agnes-lib-state-detail' }, zoom.rel))
           : zoom.kind === 'video'
-            ? createElement('video', { src: zoom.url, controls: true, className: 'agnes-lib-zoom-media' })
+            ? createElement('div', { className: 'agnes-lib-video-wrap' },
+                createElement('video', { src: zoom.url, controls: true, className: 'agnes-lib-zoom-media' }),
+                // 1.7.0：视频截取一段 → 循环 GIF
+                createElement('div', { className: 'agnes-lib-gif-row' },
+                  createElement('span', { className: 'agnes-lib-gif-label' }, t('截 GIF')),
+                  createElement('input', {
+                    className: 'agnes-lib-gif-num',
+                    type: 'number', min: 0, step: 0.5,
+                    value: videoGifStart,
+                    title: t('起始秒'),
+                    'aria-label': t('起始秒'),
+                    onChange: (e: Event) => { setVideoGifStart((e.target as HTMLInputElement).value) },
+                  }),
+                  createElement('span', null, t('秒起')),
+                  createElement('input', {
+                    className: 'agnes-lib-gif-num',
+                    type: 'number', min: 0.5, max: 30, step: 0.5,
+                    value: videoGifDuration,
+                    title: t('时长（秒）'),
+                    'aria-label': t('时长（秒）'),
+                    onChange: (e: Event) => { setVideoGifDuration((e.target as HTMLInputElement).value) },
+                  }),
+                  createElement('span', null, t('秒')),
+                  createElement('button', {
+                    className: 'agnes-btn agnes-btn-sm agnes-btn-secondary',
+                    disabled: videoGifBusy,
+                    title: t('用当前帧率/最长边把这一段截成循环 GIF'),
+                    onClick: () => { void gifFromVideo(zoom) },
+                  }, videoGifBusy ? t('截取中…') : t('截取 GIF')),
+                ),
+              )
             : createElement('div', { className: 'agnes-lib-zoom-broken' },
                 t('这个文件类型无法直接预览'), createElement('div', { className: 'agnes-lib-state-detail' }, zoom.rel)),
         createElement('div', { className: 'agnes-lib-zoom-bar' },

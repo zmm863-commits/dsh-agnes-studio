@@ -19,6 +19,16 @@ export interface ReleaseEntry {
 
 export const RELEASE_HISTORY: ReleaseEntry[] = [
   {
+    version: '1.7.0',
+    date: '2026-12-30',
+    highlights: [
+      '角色卡：人物提示词 + 参考图（上传自动压缩）存成卡片，生图 / 生视频页一键套用',
+      '创作台导出 EPUB：长篇按章 / 短篇按小节打包电子书，写入项目 导出/ 并下载（含封面、目录与作者）',
+      '素材库 GIF 增强：可选最长边与帧率；视频弹层可截取一段直接做成循环 GIF',
+      '接入 DSH 0.4 侧栏插槽：新建会话行与会话区标题栏快捷打开影视工具；侧栏入口显示生成队列计数',
+    ],
+  },
+  {
     version: '1.6.0',
     date: '2026-12-30',
     highlights: [

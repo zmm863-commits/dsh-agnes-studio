@@ -75,8 +75,8 @@ check('GIF 英文词典', enD.includes('"合成 GIF（{0}）": "Make GIF ({0})"'
 // ── 构建产物与版本 ──────────────────────────────────────────────────────────
 check('client 构建产物含 PK / 链接 / GIF 标记', built.includes('agnes-pk-chip') && built.includes('resolveVideoFile') && built.includes('合成 GIF') && built.includes('agnes-batch-thumb-model'))
 check('host 构建产物含 yt-dlp 下载与 GIF 路由', hostBuilt.includes('yt-dlp') && hostBuilt.includes('/agnes-studio/api/media/gif'))
-check('package 版本 1.6.0', pkg.version === '1.6.0', pkg.version)
-check('asset-meta / release-history 同步 1.6.0', read('src/asset-meta.ts').includes("PLUGIN_VERSION = '1.6.0'") && read('src/client/release-history.ts').includes("version: '1.6.0'"))
+check('package 版本不低于 1.6.0', Number(pkg.version.split('.')[0]) === 1 && Number(pkg.version.split('.')[1]) >= 6, pkg.version)
+check('asset-meta / release-history 同步当前版本', read('src/asset-meta.ts').includes(`PLUGIN_VERSION = '${pkg.version}'`) && read('src/client/release-history.ts').includes(`version: '${pkg.version}'`))
 check('宿主集成测试与浏览器 E2E 存在且可跳过',
   existsSync(join(root, 'scripts/smoke-160-host.mjs')) && read('scripts/smoke-160-host.mjs').includes('SKIP')
   && existsSync(join(root, 'scripts/e2e-160.mjs')) && read('scripts/e2e-160.mjs').includes('SKIP'))

@@ -233,4 +233,36 @@ export const SHELL_HOST_CSS = `
   padding: 2px 6px;
   font-size: 10px;
 }
+
+[data-dsh-agnes-studio].agnes-dsh-quick-wrap { display: contents; }
+[data-dsh-agnes-studio] .agnes-dsh-quick {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.12));
+  border-radius: 8px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, #c3cbe0);
+  cursor: pointer;
+}
+[data-dsh-agnes-studio] .agnes-dsh-quick:hover {
+  background: var(--dsw-alias-bg-hover, rgba(255, 255, 255, 0.08));
+  color: var(--dsw-alias-label-primary, #f1f4ff);
+}
+[data-dsh-agnes-studio] .agnes-dsh-quick:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary, #f59e0b);
+  outline-offset: 1px;
+}
+[data-dsh-agnes-studio] .agnes-dsh-quick-icon { display: inline-flex; width: 15px; height: 15px; }[data-dsh-agnes-studio] .agnes-dsh-trailing {
+  margin-left: auto;
+  padding: 0 4px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary, #8a94a6);
+  font-variant-numeric: tabular-nums;
+}
 `

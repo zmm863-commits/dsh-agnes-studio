@@ -93,6 +93,8 @@ export const MODULE_GROUPS: Array<{ id: string; label: string; items: NavModule[
     items: [
       { id: 'image', icon: 'image', name: '生图' },
       { id: 'video', icon: 'video', name: '生视频' },
+      // 1.7.0：角色卡（人物提示词 + 参考图资产），生图 / 生视频页可一键套用
+      { id: 'characters', icon: 'character', name: '角色卡' },
     ],
   },
   {
