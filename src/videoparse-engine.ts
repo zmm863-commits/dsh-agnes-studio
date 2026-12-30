@@ -4,10 +4,109 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync, readdirSync, existsSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { mkdirSync, readFileSync, writeFileSync, readdirSync, existsSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { dataRoot } from './ffmpeg.js'
 import { analyzeVideo, analysisToHtml, type VideoAnalysis } from './video-analyzer.js'
+
+/** 视频链接判断（视频解析 / VPT 输入框共用）：http(s) 开头的才走下载。 */
+export function isVideoDownloadUrl(input: string): boolean {
+  return /^https?:\/\//i.test(String(input ?? '').trim())
+}
+
+/**
+ * 用 yt-dlp 把在线视频下载到本机，供后续解析（视频解析 / VPT / 复刻）使用。
+ *
+ * 为什么要下载到本机而不是直接流式喂 ffmpeg：后续切点检测、抽帧、ASR 都要
+ * 反复读同一个文件，本地路径也方便用户在历史任务里回看/复刻。
+ *
+ * 约定：
+ *  - 只接受 http(s) 链接；`AGNES_YTDLP` 可指定可执行文件路径，默认 PATH 里的 yt-dlp；
+ *  - 文件落在 `dataRoot()/videoparse/downloads/`，单文件上限 800M，下载超时 10 分钟；
+ *  - 失败给可读错误（没装 yt-dlp / 链接无效 / 下载失败尾行），不抛裸异常给路由。
+ * @param rawUrl - 用户输入的视频链接。
+ * @param opts - `timeoutMs` 可覆盖下载超时（测试用）。
+ * @returns 本机视频绝对路径。
+ */
+export async function downloadVideoFromUrl(rawUrl: string, opts: { timeoutMs?: number } = {}): Promise<{ video_file: string }> {
+  const url = String(rawUrl ?? '').trim()
+  if (!isVideoDownloadUrl(url)) throw new Error('只支持 http(s) 视频链接')
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('protocol')
+  } catch {
+    throw new Error('视频链接格式不正确')
+  }
+  const dir = join(dataRoot(), 'videoparse', 'downloads')
+  mkdirSync(dir, { recursive: true })
+  const envBin = typeof process.env.AGNES_YTDLP === 'string' ? process.env.AGNES_YTDLP.trim() : ''
+  const bin = envBin !== '' ? envBin : 'yt-dlp'
+  const args = [
+    '--no-playlist', '--no-warnings', '--no-progress',
+    '--max-filesize', '800M',
+    '--restrict-filenames',
+    '-f', 'bv*[height<=1080]+ba/b[height<=1080]/b',
+    '-o', join(dir, '%(id)s.%(ext)s'),
+    '--print', 'after_move:filepath',
+    url,
+  ]
+  const timeoutMs = opts.timeoutMs ?? 10 * 60_000
+  return await new Promise((resolve, reject) => {
+    let child: ReturnType<typeof spawn>
+    try {
+      child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+    } catch (e) {
+      reject(new Error('启动 yt-dlp 失败：' + (e instanceof Error ? e.message : String(e))))
+      return
+    }
+    let out = ''
+    let err = ''
+    let settled = false
+    const finish = (fn: () => void): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      fn()
+    }
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL') } catch { /* ignore */ }
+      finish(() => reject(new Error('下载视频超时（超过 ' + Math.round(timeoutMs / 60000) + ' 分钟）')))
+    }, timeoutMs)
+    child.stdout?.on('data', (d: unknown) => { out += String(d) })
+    child.stderr?.on('data', (d: unknown) => { err += String(d); if (err.length > 4000) err = err.slice(-4000) })
+    child.on('error', (e: NodeJS.ErrnoException) => {
+      finish(() => reject(new Error(e?.code === 'ENOENT'
+        ? '找不到 yt-dlp：请先安装 yt-dlp，或设置环境变量 AGNES_YTDLP 指向可执行文件'
+        : '启动 yt-dlp 失败：' + (e?.message ?? String(e)))))
+    })
+    child.on('close', (code: number | null) => {
+      if (code !== 0) {
+        const tail = err.trim().split(/\r?\n/).filter(Boolean).slice(-2).join(' ')
+        finish(() => reject(new Error('视频下载失败：' + (tail || `yt-dlp 退出码 ${code}`))))
+        return
+      }
+      const lines = out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+      let file = lines.length > 0 ? lines[lines.length - 1] : ''
+      if (file !== '' && !existsSync(file)) file = ''
+      if (file === '') {
+        // `--print` 没给出路径时退回「下载目录里最新的视频文件」
+        try {
+          const cands = readdirSync(dir)
+            .filter((n) => /\.(mp4|mkv|webm|mov|flv|m4v|ts)$/i.test(n))
+            .map((n) => ({ n, m: statSync(join(dir, n)).mtimeMs }))
+            .sort((a, b) => b.m - a.m)
+          if (cands.length > 0) file = join(dir, cands[0].n)
+        } catch { /* ignore */ }
+      }
+      if (file === '' || !existsSync(file)) {
+        finish(() => reject(new Error('下载完成但没有找到视频文件')))
+        return
+      }
+      finish(() => resolve({ video_file: file }))
+    })
+  })
+}
 
 // ─── Host 能力注入 ──────────────────────────────────────────────────────────
 
@@ -117,6 +216,18 @@ export async function handleVideoparseRoute(
     saveToDisk(task, 'parse')
     runVideoparse(id, host).catch(() => {})
     return { status: 200, data: { success: true, id } }
+  }
+
+  // POST /url - 在线视频链接下载（yt-dlp），返回本机路径供 /parse 复用
+  if (method === 'POST' && sub === 'url') {
+    const url = typeof body.url === 'string' ? body.url.trim() : ''
+    if (url === '') return { status: 400, data: { error: '缺少 url' } }
+    try {
+      const { video_file } = await downloadVideoFromUrl(url)
+      return { status: 200, data: { ok: true, video_file } }
+    } catch (e) {
+      return { status: 400, data: { error: e instanceof Error ? e.message : String(e) } }
+    }
   }
 
   // GET /parse/status/:id - 查询状态

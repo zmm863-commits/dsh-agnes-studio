@@ -61,13 +61,14 @@ jobs:
           node scripts/smoke-update.mjs
           node scripts/smoke-file-actions.mjs
           node scripts/smoke-resume.mjs
+          node scripts/smoke-ui16.mjs
 
       - name: Style layer audit gate
         run: node scripts/style-audit.mjs --check
 
       - name: Install ffmpeg + CJK font (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-noto-cjk
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-noto-cjk && (sudo apt-get install -y -qq yt-dlp || true)
 
       - name: Full suite including real ffmpeg (Linux only)
         if: runner.os == 'Linux'
@@ -77,6 +78,7 @@ jobs:
           node scripts/smoke-quality.mjs
           node scripts/smoke-post.mjs
           node scripts/smoke-ui13.mjs
+          node scripts/smoke-160-host.mjs
 
   dsh-compat:
     name: DSH ${{ matrix.dsh }} compatibility · Node 22

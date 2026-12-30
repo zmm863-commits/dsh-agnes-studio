@@ -60,6 +60,8 @@ export interface BatchResultItem {
   url: string
   /** 这张用的种子（random 模式下由前端生成后记下）。 */
   seed: number | null
+  /** 1.6.0：多模型 PK 时这张对应的模型 id（普通批量不带）。 */
+  model?: string
 }
 
 /** 工作区的数据与回调。 */
@@ -116,6 +118,9 @@ export interface ImageVideoWorkspaceProps {
   selectedVideoModel: string
   onSelectImageModel: (id: string) => void
   onSelectVideoModel: (id: string) => void
+  /** 1.6.0：多模型同屏 PK 选中的图片模型（>=2 时生成走 PK 模式）。 */
+  compareModels?: string[]
+  onCompareModelsChange?: (models: string[]) => void
 
   // ── 图片尺寸 ──────────────────────────────────────────────────────────
   availableImageSizes: string[]
@@ -316,6 +321,7 @@ function presetSummary(p: StudioPreset): string {
 export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
   const {
     tab, imageModels, videoModels,
+    compareModels, onCompareModelsChange,
     prompt, onPromptChange, loading, loadingText, progress, result, onClearResult, error,
     onGenerateImage, onGenerateVideo, onBatchGenerate, onDownload,
     project, selectedScene, onSelectScene, onUpdateScenePrompt, onSaveScenePrompt, onGenerateSceneImage,
@@ -396,6 +402,9 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
   if (tab === 'storyboard' && !dramaMounted) setDramaMounted(true)
 
   const isMedia = tab === 'image' || tab === 'video'
+  /** 1.6.0：多模型同屏 PK —— 选中的模型（最多 4 个，>=2 才生效）。 */
+  const pkModels: string[] = Array.isArray(compareModels) ? compareModels.filter((m: unknown): m is string => typeof m === 'string' && m !== '') : []
+  const isPk = tab === 'image' && pkModels.length >= 2
   /** 模型 id → 显示名（原 panel 内的 getModelDisplayName，逻辑仅此一行）。 */
   const modelName = (id: string, models: Record<string, string>): string => models[id] || id
   const currentScene = project?.scenes[selectedScene]
@@ -606,7 +615,7 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
       out.push({ src, fallbackSrc, alt })
     }
     if (Array.isArray(batchResults)) {
-      for (const it of batchResults) push(it.url, undefined, t('批量结果'))
+      for (const it of batchResults) push(it.url, undefined, it.model ? (imageModels[it.model] || it.model) : t('批量结果'))
     }
     if (result !== null && result !== undefined && result.type === 'image') {
       push(result.url, result.fallbackUrl, t('生成结果'))
@@ -770,8 +779,8 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
                 medianMs !== null ? t(' · 同类中位 {0}', [formatMs(medianMs)]) : '',
               ),
             )
-            // ── 批量出图：大图定稿 + 下方待选小样 ──
-            : batch > 1 && batchResults.length > 0
+            // ── 批量出图 / 多模型 PK：大图定稿 + 下方待选小样（PK 时标模型名）──
+            : (batch > 1 || isPk) && batchResults.length > 0
               ? createElement('div', { className: 'agnes-batch-view' },
                   createElement('div', { className: 'agnes-batch-main' },
                     result
@@ -794,16 +803,22 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
                         // 不能用 url 当 key：固定种子 + 同提示词会得到完全相同的 URL，
                         // 两个同 key 的元素 React 只渲染一个（真机实测：2 张只显示 1 张）
                         key: `${i}:${item.url}`,
-                        className: `agnes-batch-thumb ${i === selectedBatchIndex ? 'active' : ''}`,
-                        title: item.seed !== null ? t('种子 {0}', [item.seed]) : t('第 {0} 张', [i + 1]),
+                        className: `agnes-batch-thumb${item.model ? ' agnes-batch-thumb-with-model' : ''} ${i === selectedBatchIndex ? 'active' : ''}`,
+                        title: (item.model ? (imageModels[item.model] || item.model) + ' · ' : '')
+                          + (item.seed !== null ? t('种子 {0}', [item.seed]) : t('第 {0} 张', [i + 1])),
                         onClick: () => onSelectBatchResult(i),
                       },
-                        createElement('img', { src: item.url, alt: t('第 {0} 张', [i + 1]) }),
-                        createElement('span', { className: 'agnes-batch-thumb-index' }, `#${i + 1}`),
+                        createElement('img', { src: item.url, alt: item.model ? (imageModels[item.model] || item.model) : t('第 {0} 张', [i + 1]) }),
+                        item.model
+                          ? createElement('span', { className: 'agnes-batch-thumb-index agnes-batch-thumb-model' }, imageModels[item.model] || item.model)
+                          : createElement('span', { className: 'agnes-batch-thumb-index' }, `#${i + 1}`),
                       ),
                     ),
                     loading
-                      ? createElement('div', { className: 'agnes-batch-pending' }, t('正在出第 {0} 张… {1}', [batchResults.length + 1, formatMs(elapsedMs)]))
+                      ? createElement('div', { className: 'agnes-batch-pending' },
+                          isPk
+                            ? t('正在出下一个模型… {0}', [formatMs(elapsedMs)])
+                            : t('正在出第 {0} 张… {1}', [batchResults.length + 1, formatMs(elapsedMs)]))
                       : null,
                   ),
                 )
@@ -1288,6 +1303,32 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
           onSizesChange: onAvailableSizesChange,
           onImageSizeChange: onImageSizeChange,
         }) : null,
+        // 1.6.0：多模型同屏 PK —— 同一个提示词串行跑多个图片模型，结果并排对比
+        tab === 'image' && typeof onCompareModelsChange === 'function'
+          ? createElement('div', { className: 'agnes-section agnes-pk-section' },
+              createElement('div', { className: 'agnes-section-title' }, t('多模型同屏 PK（最多 4 个）')),
+              createElement('div', { className: 'agnes-pk-chips' },
+                ...Object.entries(imageModels).map(([id, name]) =>
+                  createElement('button', {
+                    key: id,
+                    type: 'button',
+                    className: `agnes-pk-chip${pkModels.includes(id) ? ' active' : ''}`,
+                    title: t('同一个提示词并行对比多个模型的出图'),
+                    onClick: () => {
+                      const next = pkModels.includes(id)
+                        ? pkModels.filter((m: string) => m !== id)
+                        : pkModels.length >= 4 ? pkModels : [...pkModels, id]
+                      onCompareModelsChange(next)
+                    },
+                  }, t(name)),
+                ),
+              ),
+              createElement('div', { className: 'agnes-hint', style: { marginTop: '4px' } },
+                isPk
+                  ? t('已选 {0} 个模型：每个模型出 1 张（同一提示词与种子），结果在预览区同屏对比', [pkModels.length])
+                  : t('选 2–4 个模型后点「生成」，一次跑完同屏对比')),
+            )
+          : null,
         tab === 'image' ? createElement(SizeSelector, {
           sizes: availableImageSizes,
           size: imageSize,

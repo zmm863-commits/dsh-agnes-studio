@@ -59,6 +59,12 @@ export interface ImageJobParams {
   projectId?: string
   /** 场景回写目标（提交时锁定，避免跑的时候用户换了项目还写错地方）。 */
   scene?: { projectId: string; index: number }
+  /**
+   * 1.6.0：多模型同屏 PK。>=2 个模型时每个模型按**同一提示词 / 尺寸 / 参考图 /
+   * 首个种子**各出 1 张（`batch` 忽略），结果按 `batchResults[].model` 标注并共用
+   * 一个 batchId 入历史。缺省或 1 个 = 普通单模型（或批量）行为不变。
+   */
+  models?: string[]
 }
 
 /** 视频任务参数。 */

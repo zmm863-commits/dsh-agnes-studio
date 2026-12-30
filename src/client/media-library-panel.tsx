@@ -379,6 +379,8 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
   const [stats, setStats] = useState(null as StorageStatsView | null)
   const [selected, setSelected] = useState({} as Record<string, boolean>)
   const [cleanupBusy, setCleanupBusy] = useState(false)
+  /** 1.6.0：素材库多选图片合成 GIF 进行中。 */
+  const [gifBusy, setGifBusy] = useState(false)
   /** ── 1.4.0 D7 资产元数据编辑（标签 / 备注 / 来源 URL）── */
   const [editingRel, setEditingRel] = useState(null as string | null)
   const [editTags, setEditTags] = useState('')
@@ -575,6 +577,36 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
       flash(t('保存失败：{0}', [e instanceof Error ? e.message : String(e)]))
     } finally {
       setEditBusy(false)
+    }
+  }
+
+  /** 1.6.0：把勾选的图片（按当前列表顺序）合成循环 GIF，落盘后刷新素材库。 */
+  const gifSelected = async (): Promise<void> => {
+    if (gifBusy) return
+    const targets = visibleItems.filter((it: MediaLibraryItem) =>
+      selected[it.rel] === true && isImageKind(it.kind) && !/\.gif$/i.test(it.rel))
+    if (targets.length < 2) { flash(t('请先勾选至少 2 张图片（不含 GIF）')); return }
+    setGifBusy(true)
+    try {
+      const resp = await fetch('/agnes-studio/api/media/gif', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rels: targets.map((it: MediaLibraryItem) => it.rel), fps: 2 }),
+      })
+      const data = await resp.json().catch(() => null) as {
+        ok?: boolean; error?: string; name?: string; frames?: number; fps?: number
+      } | null
+      if (!resp.ok || data === null || data.ok !== true) {
+        flash(t('GIF 合成失败：{0}', [data?.error || `HTTP ${resp.status}`]))
+        return
+      }
+      flash(t('已合成 GIF：{0}（{1} 张 → {2} fps 循环）', [data.name || '', data.frames || targets.length, data.fps || 2]))
+      reload()
+    } catch (e) {
+      flash(t('GIF 合成失败：{0}', [e instanceof Error ? e.message : String(e)]))
+    } finally {
+      setGifBusy(false)
     }
   }
 
@@ -1091,6 +1123,9 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
 
   const hiddenCount = items.length - visibleItems.length
   const selectedCount = visibleItems.filter((it: MediaLibraryItem) => selected[it.rel] === true).length
+  /** 1.6.0：可合成 GIF 的勾选图片（非 GIF 的图片类条目）。 */
+  const gifTargets = visibleItems.filter((it: MediaLibraryItem) =>
+    selected[it.rel] === true && isImageKind(it.kind) && !/\.gif$/i.test(it.rel))
   const refLabel = referenceUrl !== ''
     ? (items.find((it: MediaLibraryItem) => it.url === referenceUrl)?.rel ?? baseName(referenceUrl))
     : ''
@@ -1135,6 +1170,15 @@ export function MediaLibraryPanel(props: MediaLibraryProps): unknown {
         t('{0} 张加载失败已隐藏', [hiddenCount])) : null,
       notice ? createElement('span', { className: 'agnes-lib-notice' }, notice) : null,
       createElement('div', { className: 'agnes-lib-head-spacer' }),
+      // 1.6.0：勾选图片合成循环 GIF
+      createElement('button', {
+        className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',
+        disabled: gifBusy || gifTargets.length < 2,
+        title: gifTargets.length < 2
+          ? t('先在卡片上勾选至少 2 张图片（按列表顺序合成 GIF）')
+          : t('把勾选的 {0} 张图片合成循环 GIF（按列表顺序，最长边 480px，2 帧/秒）', [gifTargets.length]),
+        onClick: () => { void gifSelected() },
+      }, gifBusy ? t('合成中…') : t('合成 GIF（{0}）', [gifTargets.length])),
       // 1.4.0 D7：清理所选（移到回收站，二次确认）
       createElement('button', {
         className: 'agnes-btn agnes-btn-sm agnes-btn-ghost',

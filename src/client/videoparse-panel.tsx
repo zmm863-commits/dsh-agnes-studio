@@ -76,6 +76,29 @@ async function apiCall<T>(baseUrl: string, method: string, path: string, body?: 
   return data as T
 }
 
+/** 判断输入是不是在线视频链接（视频解析 / VPT 共用）。 */
+function isVideoUrlInput(input: string): boolean {
+  return /^https?:\/\//i.test(input.trim())
+}
+
+/**
+ * 把输入解析成本机视频路径：本地路径原样返回；http(s) 链接先调宿主
+ * `/video/url`（yt-dlp 下载到本机）再返回下载后的路径。
+ * @param input - 用户输入的路径或链接。
+ * @param onStage - 可选：进入下载阶段时回调，供按钮显示「下载视频中…」。
+ * @returns 本机视频文件路径。
+ */
+async function resolveVideoFile(input: string, onStage?: (stage: 'download') => void): Promise<string> {
+  const value = input.trim()
+  if (!isVideoUrlInput(value)) return value
+  onStage?.('download')
+  const data = await apiCall<{ ok?: boolean; video_file?: string; error?: string }>(API_VIDEO, 'POST', '/url', { url: value })
+  if (typeof data.video_file !== 'string' || data.video_file === '') {
+    throw new Error(t('视频链接下载失败：宿主没有返回文件路径'))
+  }
+  return data.video_file
+}
+
 // ─── 组件 ──────────────────────────────────────────────────────────────────
 
 export function VideoparsePanel() {
@@ -114,6 +137,8 @@ function ParsePanel() {
   const [currentTask, setCurrentTask] = useState<VideoparseTask | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  /** 1.6.0：当前阶段（download = 链接下载中）—— 按钮文案用。 */
+  const [phase, setPhase] = useState('')
 
   // 轮询生命周期：卸载 / 重新解析时清掉上一轮 setTimeout（模式同 bgvideo-panel）。
   const alive = useRef(true)
@@ -136,15 +161,21 @@ function ParsePanel() {
 
   const handleParse = useCallback(async () => {
     if (!videoFile.trim()) {
-      setError(t('请输入视频文件路径'))
+      setError(t('请输入视频文件路径或视频链接'))
       return
     }
 
     setLoading(true)
     setError('')
+    setPhase('')
 
     try {
-      const data = await apiCall<{ id: string }>(API_VIDEO, 'POST', '/parse', { video_file: videoFile })
+      // 1.6.0：链接先走 yt-dlp 下载到本机，再把下载后的路径交给 /parse
+      const file = await resolveVideoFile(videoFile, () => { if (alive.current) setPhase('download') })
+      if (!alive.current) return
+      if (file !== videoFile) setVideoFile(file)
+      setPhase('parse')
+      const data = await apiCall<{ id: string }>(API_VIDEO, 'POST', '/parse', { video_file: file })
 
       // 轮询状态
       if (!alive.current) return
@@ -177,6 +208,7 @@ function ParsePanel() {
     } catch (e) {
       setError(e instanceof Error ? e.message : t('解析失败'))
       setLoading(false)
+      setPhase('')
     }
   }, [videoFile, stopPolling])
 
@@ -191,15 +223,17 @@ function ParsePanel() {
       createElement('h4', null, t('输入视频')),
       createElement('div', { className: 'parse-form' },
         createElement('label', { className: 'parse-label' },
-          t('视频文件路径'),
-          createElement('input', { type: 'text', value: videoFile, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setVideoFile(e.target.value), placeholder: '/path/to/video.mp4' }),
+          t('视频文件路径或视频链接'),
+          createElement('input', { type: 'text', value: videoFile, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setVideoFile(e.target.value), placeholder: '/path/to/video.mp4 或 https://...' }),
         ),
         createElement('button', {
           className: 'parse-btn parse-btn-primary',
           onClick: handleParse,
           disabled: loading || !videoFile.trim(),
-        }, loading ? t('解析中...') : t('开始解析')),
+        }, loading ? (phase === 'download' ? t('下载视频中...') : t('解析中...')) : t('开始解析')),
       ),
+      createElement('p', { className: 'parse-label', style: { fontSize: '11px', opacity: 0.75, marginTop: '4px' } },
+        t('粘贴 B 站 / YouTube 等视频链接会自动下载到本机再解析（需要 yt-dlp）')),
     ),
     ],
     children: [
@@ -302,28 +336,34 @@ function VptPanel() {
   const [currentTask, setCurrentTask] = useState<VptTask | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [phase, setPhase] = useState('')
 
   const handleGenerate = useCallback(async () => {
     if (!videoFile.trim()) {
-      setError(t('请输入视频文件路径'))
+      setError(t('请输入视频文件路径或视频链接'))
       return
     }
 
     setLoading(true)
     setError('')
+    setPhase('')
 
     try {
+      // 1.6.0：链接先下载到本机（yt-dlp），再用本地路径抽帧
+      const file = await resolveVideoFile(videoFile, () => { setPhase('download') })
+      if (file !== videoFile) setVideoFile(file)
+      setPhase('generate')
       // 真实接口：抽帧 + 视觉模型，同步返回提示词（旧 /generate 已下线）
       const data = await apiCall<{ prompt?: string; frames?: number; duration?: number; error?: string }>(
         API_VPT, 'POST', '/video',
-        { video: videoFile.trim(), frames: 6, target: 'general', lang: 'zh' },
+        { video: file, frames: 6, target: 'general', lang: 'zh' },
       )
       if (data.prompt === undefined || data.prompt === '') throw new Error(t('后端没有返回提示词'))
       setCurrentTask({
         id: 'live',
         status: 'completed',
         message: t('已完成：{0} 帧 / {1}s', [data.frames ?? 0, Math.round(data.duration ?? 0)]),
-        video_file: videoFile,
+        video_file: file,
         prompt: data.prompt,
         created_at: Date.now(),
         updated_at: Date.now(),
@@ -332,6 +372,7 @@ function VptPanel() {
       setError(e instanceof Error ? e.message : t('生成失败'))
     } finally {
       setLoading(false)
+      setPhase('')
     }
   }, [videoFile])
 
@@ -346,14 +387,14 @@ function VptPanel() {
       createElement('h4', null, t('输入视频')),
       createElement('div', { className: 'vpt-form' },
         createElement('label', { className: 'vpt-label' },
-          t('视频文件路径'),
-          createElement('input', { type: 'text', value: videoFile, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setVideoFile(e.target.value), placeholder: '/path/to/video.mp4' }),
+          t('视频文件路径或视频链接'),
+          createElement('input', { type: 'text', value: videoFile, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setVideoFile(e.target.value), placeholder: '/path/to/video.mp4 或 https://...' }),
         ),
         createElement('button', {
           className: 'vpt-btn vpt-btn-primary',
           onClick: handleGenerate,
           disabled: loading || !videoFile.trim(),
-        }, loading ? t('生成中...') : t('生成提示词')),
+        }, loading ? (phase === 'download' ? t('下载视频中...') : t('生成中...')) : t('生成提示词')),
       ),
     ),
     ],

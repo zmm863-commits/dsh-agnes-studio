@@ -554,4 +554,41 @@ export const LIBRARY_DELIVERY_CSS = `
   [data-dsh-agnes-studio] .agnes-lightbox-close { min-width: 40px; height: 40px; }
   [data-dsh-agnes-studio] .agnes-lightbox-nav { width: 36px; height: 56px; font-size: 26px; }
 }
+
+/* ═══════════════════════════════════════════════════════════════════════
+   1.6.0 · 多模型同屏 PK（参数栏 chip + 小样条模型名）
+   ═══════════════════════════════════════════════════════════════════════ */
+[data-dsh-agnes-studio] .agnes-pk-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+[data-dsh-agnes-studio] .agnes-pk-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--ag-line-strong, rgba(255, 255, 255, 0.16));
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--ag-text-2, #c3cbe0);
+  font-size: 12px;
+  line-height: 1.5;
+  cursor: pointer;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-dsh-agnes-studio] .agnes-pk-chip:hover { border-color: var(--ag-accent, #7c5cff); }
+[data-dsh-agnes-studio] .agnes-pk-chip.active {
+  border-color: var(--ag-accent, #7c5cff);
+  background: rgba(124, 92, 255, 0.22);
+  color: var(--ag-text-1, #f1f4ff);
+  font-weight: 600;
+}
+[data-dsh-agnes-studio] .agnes-batch-thumb-with-model { width: 96px; }
+[data-dsh-agnes-studio] .agnes-batch-thumb-model {
+  max-width: 88px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 `

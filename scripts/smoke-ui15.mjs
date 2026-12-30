@@ -85,7 +85,7 @@ check('英文词典补齐 1.5.0 新文案',
   enD.includes('"图片查看器": "Image viewer"') && enD.includes('"缩小": "Zoom out"')
   && enD.includes('"适应": "Fit"') && enD.includes('"上一张": "Previous"') && enD.includes('"下一张": "Next"'))
 check('构建产物含灯箱与手机适配', built.includes('agnes-lightbox') && built.includes('100dvh') && built.includes('agnes-preview-zoomable'))
-check('package.json 版本为 1.5.0', pkg.version === '1.5.0', pkg.version)
+check('package.json 版本不低于 1.5.0', Number(pkg.version.split('.')[0]) === 1 && Number(pkg.version.split('.')[1]) >= 5, pkg.version)
 check('版本历史含 1.5.0 条目', read('src/client/release-history.ts').includes("version: '1.5.0'"))
 check('真实浏览器 E2E 脚本存在且可跳过',
   existsSync(join(root, 'scripts/e2e-150.mjs')) && read('scripts/e2e-150.mjs').includes('SKIP'))

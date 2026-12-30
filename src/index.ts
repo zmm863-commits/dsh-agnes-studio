@@ -20,6 +20,7 @@ import { handleMvRoute, rehydrateMvTasks, type MvHost } from './mv-engine.js'
 import { handleNovelSplitRoute, handleDeaiRoute, rehydrateNovelSplit, type NovelSplitHost } from './novel-split-engine.js'
 import { handleToolboxRoute, rehydrateToolbox, type ToolboxHost } from './toolbox-engine.js'
 import { handleVideoparseRoute, handleVptRoute, rehydrateVideoparse, renderAnalysisReport, type VideoparseHost } from './videoparse-engine.js'
+import { buildGifFromRels } from './gif-engine.js'
 import { burnSubtitles, concatClips, composeReady, kenBurnsClip } from './video-compose.js'
 import {
   brollIndexPath, downloadPexels, loadBrollIndex, matchBroll, removeBrollAsset, scanBroll, searchPexels,
@@ -1835,6 +1836,22 @@ export function apply(ctx: Context, config?: Config): void {
         //
         // 与下面的媒体文件路由同前缀，所以必须**精确匹配**且排在通配之前：
         // 否则 `media/index` 会被当成 `dramaId=index` 落进 404 分支。
+        // ── 1.6.0：素材库勾选多张图片 → 本地 ffmpeg 合成循环 GIF ──
+        if (path === '/agnes-studio/api/media/gif' && method === 'POST') {
+          try {
+            const body = JSON.parse(await readBody(req)) as { rels?: unknown; fps?: unknown; maxSide?: unknown }
+            const rels = Array.isArray(body.rels) ? body.rels : []
+            const out = await buildGifFromRels(rels as string[], {
+              fps: Number(body.fps) || undefined,
+              maxSide: Number(body.maxSide) || undefined,
+            })
+            jsonResponse(res, 200, { ok: true, ...out })
+          } catch (e) {
+            jsonResponse(res, 400, { ok: false, error: e instanceof Error ? e.message : String(e) })
+          }
+          return
+        }
+
         // 契约（前端已按此实现，字段勿改）：{ ok:true, items:[{rel,url,kind,
         // source,bytes,mtime}] }。扫描失败与超时一律回 `{ ok:true, items:[] }`：
         // 这是只读展示，空列表顶多显示「暂无产物」，500 反而会弹错误条。

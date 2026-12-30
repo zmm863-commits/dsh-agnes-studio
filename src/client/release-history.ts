@@ -19,6 +19,15 @@ export interface ReleaseEntry {
 
 export const RELEASE_HISTORY: ReleaseEntry[] = [
   {
+    version: '1.6.0',
+    date: '2026-12-30',
+    highlights: [
+      '多模型同屏 PK：生图页勾选 2–4 个图片模型，同一提示词与种子串行各出 1 张，结果按模型并排对比，单个模型失败不拖累其余',
+      '视频解析 / VPT 输入框支持在线视频链接（B 站 / YouTube 等，yt-dlp 下载到本机后再解析）',
+      '素材库勾选多张图片可一键合成循环 GIF（本地 ffmpeg，不产生费用）',
+    ],
+  },
+  {
     version: '1.5.0',
     date: '2026-12-21',
     highlights: [

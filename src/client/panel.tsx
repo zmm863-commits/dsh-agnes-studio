@@ -456,8 +456,10 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
   const [seed, setSeed] = useState<number | null>(() => readLastSeed())
   const [lastSeed, setLastSeed] = useState<number | null>(() => readLastSeed())
   const [batch, setBatch] = useState(1)
+  /** 1.6.0：多模型同屏 PK 选中的图片模型（>=2 时生成走 PK 模式；空 = 普通）。 */
+  const [compareModels, setCompareModels] = useState<string[]>([])
   /** 本批已出的图；批量时预览区显示「大图定稿 + 小样条」。 */
-  const [batchResults, setBatchResults] = useState<Array<{ url: string; seed: number | null }>>([])
+  const [batchResults, setBatchResults] = useState<Array<{ url: string; seed: number | null; model?: string }>>([])
   const [selectedBatchIndex, setSelectedBatchIndex] = useState(0)
   const [promptHistory, setPromptHistory] = useState<PromptHistoryItem[]>(() => listPromptHistory())
   /** 本次已用毫秒（生成中由定时器刷新）。 */
@@ -748,13 +750,19 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
    * @returns 图片任务参数。
    */
   const buildImageParams = useCallback((): ImageJobParams => {
-    const total = Math.max(1, batch)
+    // 1.6.0：生图页选 2–4 个可用模型 → PK（每模型 1 张，同提示词/尺寸/参考图/种子）
+    const pkModels = tab === 'image' && compareModels.length >= 2
+      ? compareModels.filter((m: string) => Object.prototype.hasOwnProperty.call(imageModels, m)).slice(0, 4)
+      : []
+    const isPk = pkModels.length >= 2
+    const total = isPk ? 1 : Math.max(1, batch)
     const seeds: Array<number | undefined> = []
     for (let i = 0; i < total; i++) seeds.push(seedFor(i))
     return {
       kind: 'image',
       prompt: prompt.trim(),
-      model: selectedImageModel,
+      model: isPk ? pkModels[0] : selectedImageModel,
+      models: isPk ? pkModels : undefined,
       size: imageSize,
       ratio: imageRatio,
       seeds,
@@ -764,7 +772,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
       projectId: currentUnifiedProjectId(),
       scene: projectRef.current ? { projectId: projectRef.current.id, index: selectedScene } : undefined,
     }
-  }, [prompt, selectedImageModel, imageSize, imageRatio, refImages, batch, seedFor, selectedScene])
+  }, [prompt, selectedImageModel, imageSize, imageRatio, refImages, batch, seedFor, selectedScene, tab, compareModels, imageModels])
 
   /** 同上，视频任务参数。 */
   const buildVideoParams = useCallback((): VideoJobParams => {
@@ -853,8 +861,14 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
    * @returns done / canceled（失败则抛出，由队列落成 failed 并保留原参数）。
    */
   const runImageJob = useCallback(async (params: ImageJobParams, ctl: JobControl): Promise<JobOutcome> => {
-    const total = Math.max(1, params.batch)
-    setLoadingText(total > 1 ? t('生成图片中（1/{0}）...', [total]) : t('生成图片中...'))
+    const pkModels = Array.isArray(params.models)
+      ? params.models.filter((m: unknown): m is string => typeof m === 'string' && m !== '')
+      : []
+    const isPk = pkModels.length >= 2
+    const total = isPk ? pkModels.length : Math.max(1, params.batch)
+    setLoadingText(isPk
+      ? t('多模型 PK 中（1/{0}）...', [total])
+      : total > 1 ? t('生成图片中（1/{0}）...', [total]) : t('生成图片中...'))
     // 单张没有真实进度：保持 0，界面显示不确定进度条 + 秒表（不再用定时器假装）
     setProgress(0)
     setError('')
@@ -865,7 +879,14 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
     setMedianMs(medianDuration('image', params.model))
     const startedAt = Date.now()
     /** 本任务已出的图：中途取消时已出的那几张要留着，不能一起丢。 */
-    const produced: Array<{ url: string; seed: number | null }> = []
+    const produced: Array<{ url: string; seed: number | null; model?: string }> = []
+    /**
+     * 1.6.0：批次 id 提到循环外只生成一次。原先在循环里每次调 newBatchId() 都
+     * 返回新随机串，批量出的几张图各自成组，历史里的「×N」分组对刚生成的批次失效。
+     */
+    const batchId = newBatchId(total)
+    const failedModels: string[] = []
+    let pkError = ''
 
     try {
       let lastUrl = ''
@@ -876,23 +897,39 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
             : t('已取消本次请求（宿主若已转发给厂商，仍可能计一次调用）'))
           return 'canceled'
         }
-        if (total > 1) setLoadingText(t('生成图片中（{0}/{1}）...', [i + 1, total]))
+        const usedModel = isPk ? pkModels[i] : params.model
+        // PK 用同一个种子喂所有模型，横向对比才公平；普通批量仍每张不同种子
+        const usedSeed = isPk ? params.seeds[0] : params.seeds[i]
+        if (isPk) setLoadingText(t('多模型 PK 中（{0}/{1}）...', [i + 1, total]))
+        else if (total > 1) setLoadingText(t('生成图片中（{0}/{1}）...', [i + 1, total]))
         // JSON 会把数组里的 undefined 写成 null，读回来要还原成「不传种子」
-        const usedSeed = params.seeds[i] ?? undefined
-        const resp = await generateImage({
-          prompt: params.prompt,
-          model: params.model,
-          size: params.size,
-          ratio: params.ratio,
-          images: params.images,
-          seed: usedSeed,
-        }, ctl.signal)
+        let resp: { url: string }
+        try {
+          resp = await generateImage({
+            prompt: params.prompt,
+            model: usedModel,
+            size: params.size,
+            ratio: params.ratio,
+            images: params.images,
+            seed: usedSeed,
+          }, ctl.signal)
+        } catch (e) {
+          // PK：单个模型失败不拖累其余模型（已成功的照常保留）；全部失败才抛给队列
+          if (isPk && !ctl.signal.aborted) {
+            failedModels.push(usedModel)
+            pkError = e instanceof Error ? e.message : String(e)
+            continue
+          }
+          throw e
+        }
         // 单张耗时按张数摊平：比「整批耗时」更接近单张的真实成本
-        const durationMs = Math.round((Date.now() - startedAt) / (i + 1))
-        produced.push({ url: resp.url, seed: usedSeed ?? null })
+        const durationMs = Math.round((Date.now() - startedAt) / (produced.length + 1))
+        produced.push(isPk
+          ? { url: resp.url, seed: usedSeed ?? null, model: usedModel }
+          : { url: resp.url, seed: usedSeed ?? null })
         lastUrl = resp.url
         setBatchResults([...produced])
-        setSelectedBatchIndex(i)
+        setSelectedBatchIndex(produced.length - 1)
         setResult({ type: 'image', url: resp.url })
         setLastDurationMs(durationMs)
         if (usedSeed !== undefined) {
@@ -903,19 +940,25 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
           type: 'image',
           url: resp.url,
           prompt: params.prompt,
-          model: params.model,
+          model: usedModel,
           size: params.size,
           ratio: params.ratio,
           seed: usedSeed,
           durationMs,
-          // 批次 id 只在批量时给：单张没有「一串结果」可串
-          batchId: newBatchId(params.batch),
+          // 批次 id 只在批量 / PK 时给：单张没有「一串结果」可串
+          batchId,
         })
         setHistory(pushed)
         // T1：异步落盘，不阻塞本次生成（失败静默，历史回落厂商 URL）
         persistHistoryMedia(pushed, resp.url)
-        // 批量时进度表示「第几张」；单张保持 0，交给不确定进度条
-        if (total > 1) setProgress(Math.round(((i + 1) / total) * 100))
+        // 批量 / PK 时进度表示「第几个」；单张保持 0，交给不确定进度条
+        if (total > 1) setProgress(Math.round((produced.length / total) * 100))
+      }
+      if (isPk && produced.length === 0) {
+        throw new Error(pkError || t('图片生成失败'))
+      }
+      if (isPk && failedModels.length > 0) {
+        setNotice(t('多模型 PK 完成：{0} 个成功，{1} 个失败（{2}）', [produced.length, failedModels.length, failedModels.join('、')]))
       }
       setProgress(100)
       setPromptHistory(pushPromptHistory(params.prompt, {
@@ -1000,6 +1043,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
 
       let attempts = 0
       const maxAttempts = 180
+      let pollFailures = 0
       while (attempts < maxAttempts) {
         await new Promise(r => setTimeout(r, 3000))
         if (ctl.stopRequested()) {
@@ -1009,7 +1053,24 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
         }
         attempts++
 
-        const status = await pollVideoStatus(resp.videoId, params.model)
+        // 1.6.0：轮询是「读取状态」，偶发网络错误（尤其是刷新页面时 fetch 被浏览器取消，
+        // 报 Failed to fetch）不能直接把任务判成 failed —— 那会把一次刷新变成看起来
+        // 失败的记录。连续 3 次失败才抛错；页面卸载时循环随页面销毁，落盘里的任务仍
+        // 是 running，刷新后由 loadJobs() 标成「已中断（可继续查询）」。
+        let status: Awaited<ReturnType<typeof pollVideoStatus>>
+        try {
+          status = await pollVideoStatus(resp.videoId, params.model)
+          pollFailures = 0
+        } catch (pollError) {
+          pollFailures += 1
+          if (ctl.stopRequested()) {
+            setNotice(t('已停止等待。任务可能仍在平台侧生成，稍后可从平台查看。'))
+            return 'canceled'
+          }
+          if (pollFailures >= 3) throw pollError
+          setLoadingText(t('视频状态查询失败，重试中（{0}/3）...', [pollFailures]))
+          continue
+        }
         setProgress(Math.min(status.progress || 0, 99))
 
         if (status.status === 'completed' && status.url) {
@@ -1116,10 +1177,15 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
     if (!prompt.trim()) return
     if (loadingState) { setNotice(t('场景生成进行中，稍后再排队')); return }
     const params = buildImageParams()
-    queue.enqueue('image', jobLabel(params.prompt, params.batch), params)
-    setNotice(params.batch > 1
-      ? t('已排队：本批 {0} 张，队列会一张接一张出', [params.batch])
-      : t('已排队，队列会按顺序执行'))
+    const isPk = Array.isArray(params.models) && params.models.length >= 2
+    queue.enqueue('image', isPk
+      ? t('PK {0} 模型：{1}', [params.models!.length, jobLabel(params.prompt, 1)])
+      : jobLabel(params.prompt, params.batch), params)
+    setNotice(isPk
+      ? t('已排队：{0} 个模型同屏 PK，每个模型出 1 张（同提示词、同种子），结果按模型并排对比', [params.models!.length])
+      : params.batch > 1
+        ? t('已排队：本批 {0} 张，队列会一张接一张出', [params.batch])
+        : t('已排队，队列会按顺序执行'))
   }, [prompt, loadingState, buildImageParams])
 
   /** 入队一个视频任务（同上）。 */
@@ -1984,6 +2050,8 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
         selectedVideoModel,
         onSelectImageModel: setSelectedImageModel,
         onSelectVideoModel: setSelectedVideoModel,
+        compareModels,
+        onCompareModelsChange: setCompareModels,
         availableImageSizes,
         onAvailableSizesChange: setAvailableImageSizes,
         imageSize,
