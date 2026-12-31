@@ -56,8 +56,8 @@ check('历史 / 批量 / PK 通过 generateImage 共用（未新增旁路）', /
 // ── C. 版本 / 构建产物 / 测试 ───────────────────────────────────────────────
 check('client 构建产物含本地生图标记', built.includes('/api/comfy/generate') && built.includes('本地 ComfyUI 生成失败') && built.includes('测试并读取模型') && built.includes('agnes-comfy-checkpoint') && built.includes('comfyui:'))
 check('host 构建产物含 workflow / 模型列表 / 上传', hostBuilt.includes('CheckpointLoaderSimple') && hostBuilt.includes('upload/image') && hostBuilt.includes('comfyModelsForPicker'))
-check('package 版本 1.8.0', pkg.version === '1.8.0', pkg.version)
-check('asset-meta / release-history 同步 1.8.0', read('src/asset-meta.ts').includes("PLUGIN_VERSION = '1.8.0'") && read('src/client/release-history.ts').includes("version: '1.8.0'"))
+check('package 版本不低于 1.8.0', Number(pkg.version.split('.')[0]) === 1 && Number(pkg.version.split('.')[1]) >= 8, pkg.version)
+check('asset-meta / release-history 同步当前版本', read('src/asset-meta.ts').includes(`PLUGIN_VERSION = '${pkg.version}'`) && read('src/client/release-history.ts').includes(`version: '${pkg.version}'`))
 check('宿主集成测试与浏览器 E2E 存在', existsSync(join(root, 'scripts/smoke-180-host.mjs')) && existsSync(join(root, 'scripts/e2e-180.mjs')))
 
 console.log('')

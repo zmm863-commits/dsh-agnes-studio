@@ -10,7 +10,7 @@
  * 所有密钥都只存在宿主进程里，本页只显示打码形态；输入框是**只写**的：
  * 不填就表示"不改"，填了就覆盖。
  */
-import { createElement, useCallback, useEffect, useState } from './react-shim.ts'
+import { createElement, useCallback, useEffect, useRef, useState } from './react-shim.ts'
 import { t, getLocaleTag } from './i18n.ts'
 import { iconSvg } from './icons.ts'
 import { clearModelCatalog, loadModelCatalog, type ModelCatalog, type ModelOption } from './models-catalog.ts'
@@ -256,6 +256,427 @@ function DefaultsSection(props: {
   )
 }
 
+// ─── ComfyUI 本地生图 · 一键准备（1.9.0）────────────────────────────────────
+
+/** 与宿主 getLocalGenState() 对齐的前端视图。 */
+interface LocalGenPlatformView {
+  id: 'nvidia' | 'intel'
+  label: string
+  packageLabel: string
+  downloadSizeMB: number
+  downloadUrl: string
+  requirements: string
+  rootHint: string
+  launcher: string
+  releasePage: string
+}
+
+interface LocalGenPresetView {
+  id: string
+  modelId: string
+  title: string
+  modelLabel: string
+  workflow: string
+  recommendedFor: string[]
+  steps: number
+  cfg: number
+  baseSize: string
+  vramHint: string
+  downloadSizeMB: number
+  license: string
+  licenseUrl: string
+  notes: string
+  links: Array<{ label: string; url: string }>
+  files: Array<{ folder: string; name: string; sizeMB: number }>
+  installed: boolean
+}
+
+interface LocalGenJobView {
+  id: string
+  kind: 'bootstrap' | 'model' | 'install'
+  status: 'running' | 'done' | 'error' | 'canceled'
+  phase: string
+  message: string
+  platform?: string
+  presetId?: string
+  file?: string
+  fileIndex?: number
+  fileTotal?: number
+  bytes?: number
+  totalBytes?: number
+  percent?: number
+  error?: string
+}
+
+interface LocalGenStateView {
+  windows: boolean
+  platform: 'nvidia' | 'intel'
+  installDir: string
+  defaultInstallDir: string
+  port: number
+  portable: { root: string; platform: string | null; hasPython: boolean } | null
+  runtime: { pid: number; port: number; running: boolean; reachable: boolean } | null
+  comfy: { baseUrl: string; checkpoint: string }
+  recommended: Record<string, string>
+  platforms: LocalGenPlatformView[]
+  presets: LocalGenPresetView[]
+  job: LocalGenJobView | null
+  logPath: string
+}
+
+const LG_LINK_STYLE: Record<string, string> = {
+  color: 'var(--ag-accent, #5aa7ff)',
+  textDecoration: 'underline',
+  fontSize: '12px',
+  marginRight: '10px',
+}
+
+function formatDownloadBytes(n: unknown): string {
+  const v = Number(n)
+  if (!Number.isFinite(v) || v <= 0) return ''
+  if (v >= 1024 ** 3) return `${(v / 1024 ** 3).toFixed(2)} GB`
+  if (v >= 1024 ** 2) return `${(v / 1024 ** 2).toFixed(1)} MB`
+  return `${Math.max(1, Math.round(v / 1024))} KB`
+}
+
+/**
+ * 「本地生图 · 一键准备」：选平台 → 点一键准备（主持人下载 ComfyUI 便携版、
+ * 解压、启动、从国内源下载推荐模型并写配置）。也支持单独下载某个模型、
+ * 启动/停止已装的 ComfyUI、定位已有目录、解压手动下载的 7z、查看启动日志。
+ *
+ * 宿主没有 /api/localgen/* 时（旧版本宿主或尚未重启）整块不显示，不影响
+ * 下方「手动配置」的原有流程。
+ */
+function LocalGenSection(props: { onReady: (opts?: { preferredModel?: string; baseUrl?: string }) => void }) {
+  const { onReady } = props
+  const [lg, setLg] = useState<LocalGenStateView | null>(null)
+  const [supported, setSupported] = useState(true)
+  const [platform, setPlatform] = useState<'nvidia' | 'intel'>('nvidia')
+  const initRef = useRef(false)
+  const handledJobRef = useRef('')
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  const [note, setNote] = useState('')
+  const [installDir, setInstallDir] = useState('')
+  const [archiveFile, setArchiveFile] = useState('')
+  const [showLogs, setShowLogs] = useState(false)
+  const [logs, setLogs] = useState('')
+
+  const loadState = useCallback(async (): Promise<LocalGenStateView | null> => {
+    try {
+      const resp = await fetch('/agnes-studio/api/localgen/state')
+      if (!resp.ok) { setSupported(false); return null }
+      const data = await resp.json() as LocalGenStateView & { ok?: boolean }
+      if (data === null || data.ok !== true) { setSupported(false); return null }
+      setSupported(true)
+      setLg(data)
+      if (!initRef.current) {
+        initRef.current = true
+        setPlatform(data.platform === 'intel' ? 'intel' : 'nvidia')
+        const job = data.job
+        if (job !== null && job !== undefined && job.status !== 'running') handledJobRef.current = job.id
+      }
+      return data
+    } catch {
+      setSupported(false)
+      return null
+    }
+  }, [])
+
+  useEffect(() => { void loadState() }, [loadState])
+
+  // 任务运行中：每 0.9 秒刷新一次状态（进度由宿主任务里带回来）
+  useEffect(() => {
+    const job = lg?.job
+    if (job === null || job === undefined || job.status !== 'running') return undefined
+    const timer = setInterval(() => { void loadState() }, 900)
+    return () => clearInterval(timer)
+  }, [lg?.job?.status, loadState])
+
+  // 任务结束：成功则自动刷新模型并把生图页切到刚装好的本地模型；失败展示原因
+  useEffect(() => {
+    const job = lg?.job
+    if (job === null || job === undefined || job.status === 'running') return
+    if (handledJobRef.current === job.id) return
+    handledJobRef.current = job.id
+    if (job.status === 'done') {
+      setError('')
+      setNote(job.message || t('完成'))
+      const preset = lg?.presets.find(p => p.id === job.presetId)
+      onReady({ preferredModel: preset?.modelId, baseUrl: lg?.comfy?.baseUrl })
+      void loadState()
+    } else if (job.status === 'error') {
+      setError(job.error || job.message || t('任务失败'))
+    } else {
+      setNote(job.message || t('任务已取消'))
+    }
+  }, [lg, loadState, onReady])
+
+  const post = useCallback(async (path: string, body: Record<string, unknown>, label: string): Promise<Record<string, unknown> | null> => {
+    setBusy(label)
+    setError('')
+    setNote('')
+    try {
+      const resp = await fetch(`/agnes-studio/api/localgen/${path}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      })
+      const data = await resp.json().catch(() => ({})) as Record<string, unknown>
+      if (!resp.ok || data.ok !== true) throw new Error(typeof data.error === 'string' ? data.error : `HTTP ${resp.status}`)
+      return data
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t('操作失败'))
+      return null
+    } finally {
+      setBusy('')
+    }
+  }, [])
+
+  const startJob = useCallback(async (path: string, body: Record<string, unknown>): Promise<void> => {
+    setError(''); setNote('')
+    const data = await post(path, body, '')
+    if (data === null) return
+    const job = data.job as LocalGenJobView | undefined
+    if (job !== undefined) setLg(prev => (prev === null ? prev : { ...prev, job }))
+    else void loadState()
+  }, [post, loadState])
+
+  const pickPlatform = useCallback(async (id: 'nvidia' | 'intel'): Promise<void> => {
+    setPlatform(id); setError(''); setNote('')
+    await post('config', { platform: id }, '')
+  }, [post])
+
+  const startRuntime = useCallback(async (): Promise<void> => {
+    const data = await post('start', { platform, waitMs: 120000 }, t('启动中…'))
+    if (data === null) return
+    if (data.ok !== true) { setError(String(data.detail ?? t('启动失败'))); await loadState(); return }
+    const port = Number(data.port)
+    setNote(String(data.detail || t('已启动')))
+    await loadState()
+    onReady({ baseUrl: Number.isFinite(port) ? `http://127.0.0.1:${port}` : undefined })
+  }, [post, platform, loadState, onReady])
+
+  const stopRuntime = useCallback(async (): Promise<void> => {
+    const data = await post('stop', {}, t('停止中…'))
+    if (data === null) return
+    setNote(String(data.detail || t('已停止')))
+    await loadState()
+    onReady({})
+  }, [post, loadState, onReady])
+
+  const locateDir = useCallback(async (): Promise<void> => {
+    const data = await post('locate', { dir: installDir, platform }, t('查找中…'))
+    if (data === null) return
+    setNote(t('已找到 ComfyUI 便携版'))
+    await loadState()
+  }, [post, installDir, platform, loadState])
+
+  const toggleLogs = useCallback(async (): Promise<void> => {
+    const next = !showLogs
+    setShowLogs(next)
+    if (!next) return
+    try {
+      const resp = await fetch('/agnes-studio/api/localgen/logs')
+      const data = await resp.json() as { ok?: boolean; text?: string }
+      setLogs(data.text !== undefined && data.text !== '' ? data.text : t('没有日志（可能还没启动过 ComfyUI）'))
+    } catch {
+      setLogs(t('读取日志失败'))
+    }
+  }, [showLogs])
+
+  if (!supported || lg === null) return null
+
+  const job = lg.job
+  const running = job !== null && job.status === 'running'
+  const portable = lg.portable
+  const rt = lg.runtime
+  const def = lg.platforms.find(p => p.id === platform)
+  const recId = lg.recommended[platform] ?? ''
+  const presets = [...lg.presets].sort((a, b) => (a.id === recId ? -1 : 0) - (b.id === recId ? -1 : 0))
+  const runtimeText = rt !== null && rt.running
+    ? (rt.reachable ? t('运行中 · 端口 {0} · 已就绪', [String(rt.port)]) : t('运行中 · 端口 {0} · 启动中', [String(rt.port)]))
+    : (portable !== null ? t('未运行') : '')
+  const percent = running && job !== null ? Math.max(0, Math.min(100, Number(job.percent ?? 0))) : 0
+  const progressText = running && job !== null
+    ? (job.totalBytes !== undefined && job.totalBytes > 0 && job.bytes !== undefined
+        ? `${formatDownloadBytes(job.bytes)} / ${formatDownloadBytes(job.totalBytes)}`
+        : (job.fileIndex !== undefined && job.fileTotal !== undefined ? `${job.fileIndex}/${job.fileTotal}` : ''))
+    : ''
+
+  return createElement('div', { 'data-agnes-localgen-section': '', style: { marginBottom: '12px' } },
+    createElement('div', { className: 'agnes-section-title' }, t('本地生图 · 一键准备')),
+    createElement('div', { style: HINT },
+      t('不会装 ComfyUI 也能用：选平台 → 点一键准备，插件自动下载官方 ComfyUI 便携版和国内源模型，解压、启动、填好地址和模型；完成后生图页直接出现「本地 · 模型名」。')),
+
+    !lg.windows
+      ? createElement('div', { className: 'agnes-mcfg-note', 'data-agnes-not-windows': '' },
+          t('一键下载安装仅支持 Windows 版 DSH（ComfyUI 官方只提供 Windows 便携包）。当前宿主不是 Windows：仍可用下方「手动配置」连接已有 ComfyUI，或点击链接自行下载。'))
+      : null,
+
+    createElement('div', { className: 'agnes-mcfg-row' },
+      ...lg.platforms.map(p => createElement('button', {
+        key: p.id,
+        'data-agnes-platform': p.id,
+        className: `agnes-btn ${platform === p.id ? 'agnes-btn-primary' : 'agnes-btn-secondary'}`,
+        disabled: busy !== '' || running,
+        onClick: () => { void pickPlatform(p.id) },
+      }, p.label)),
+    ),
+
+    def !== undefined
+      ? createElement('div', { className: 'agnes-mcfg-note' },
+          createElement('div', {}, t('{0}：{1}', [def.label, def.requirements])),
+          createElement('div', { style: { marginTop: '4px' } },
+            createElement('a', {
+              href: def.downloadUrl, target: '_blank', rel: 'noreferrer',
+              style: LG_LINK_STYLE, 'data-agnes-comfy-download': def.id,
+            }, t('点击下载 {0}（GitHub 官方直链，约 {1}GB）', [def.packageLabel, (def.downloadSizeMB / 1024).toFixed(1)])),
+            createElement('a', { href: def.releasePage, target: '_blank', rel: 'noreferrer', style: LG_LINK_STYLE },
+              t('其他版本（AMD / CUDA 12.6 等）')),
+          ),
+          createElement('div', { style: { marginTop: '4px' } },
+            portable !== null
+              ? createElement('span', { 'data-agnes-portable-root': portable.root, title: portable.root },
+                  t('ComfyUI 已安装：{0}', [portable.root]))
+              : createElement('span', {}, t('还没有安装 ComfyUI 便携版')),
+            runtimeText !== ''
+              ? createElement('span', { 'data-agnes-runtime': rt !== null && rt.running ? (rt.reachable ? 'ready' : 'starting') : 'stopped' }, ` · ${runtimeText}`)
+              : null,
+          ),
+        )
+      : null,
+
+    createElement('div', { className: 'agnes-mcfg-row' },
+      lg.windows
+        ? createElement('button', {
+            className: 'agnes-btn agnes-btn-primary', 'data-agnes-prepare': '',
+            disabled: busy !== '' || running,
+            title: t('下载并启动 ComfyUI，再下载推荐模型（{0}）', [presets.find(p => p.id === recId)?.title ?? '']),
+            onClick: () => { void startJob('prepare', { platform, presetId: recId }) },
+          }, t('一键准备（ComfyUI + 推荐模型）'))
+        : null,
+      portable !== null && !(rt !== null && rt.running)
+        ? createElement('button', {
+            className: 'agnes-btn agnes-btn-secondary', 'data-agnes-start': '',
+            disabled: busy !== '' || !lg.windows,
+            onClick: () => { void startRuntime() },
+          }, t('启动 ComfyUI'))
+        : null,
+      rt !== null && rt.running
+        ? createElement('button', {
+            className: 'agnes-btn agnes-btn-secondary', 'data-agnes-stop': '',
+            disabled: busy !== '' || running,
+            onClick: () => { void stopRuntime() },
+          }, t('停止 ComfyUI'))
+        : null,
+      portable !== null
+        ? createElement('button', {
+            className: 'agnes-btn agnes-btn-ghost', 'data-agnes-logs-toggle': '',
+            onClick: () => { void toggleLogs() },
+          }, showLogs ? t('收起日志') : t('查看启动日志'))
+        : null,
+    ),
+
+    running && job !== null
+      ? createElement('div', { className: 'agnes-mcfg-note', 'data-agnes-job-phase': job.phase },
+          createElement('div', {}, job.message || t('处理中…')),
+          createElement('div', { className: 'agnes-progress-bar', 'data-agnes-job-bar': '', style: { marginTop: '6px' } },
+            createElement('div', { className: 'agnes-progress-fill', style: { width: `${Math.max(percent, 2)}%` } }),
+          ),
+          createElement('div', { style: { fontSize: '11px', marginTop: '4px', color: '#8fa1c0' } },
+            `${percent}%${progressText !== '' ? ` · ${progressText}` : ''}`),
+          createElement('button', {
+            className: 'agnes-btn agnes-btn-ghost', 'data-agnes-cancel': '',
+            onClick: () => { void (async () => { await post('job/cancel', {}, '') })() },
+          }, t('取消任务')),
+        )
+      : null,
+
+    note !== '' ? createElement('div', { className: 'agnes-mcfg-note', 'data-agnes-localgen-note': '' }, note) : null,
+    error !== '' ? createElement('div', { className: 'agnes-mcfg-note', 'data-agnes-localgen-error': '' }, `⚠ ${error}`) : null,
+    showLogs
+      ? createElement('pre', {
+          'data-agnes-logs': '',
+          style: {
+            maxHeight: '180px', overflow: 'auto', fontSize: '11px', lineHeight: '1.5',
+            background: 'rgba(0,0,0,0.25)', padding: '8px', borderRadius: '8px', whiteSpace: 'pre-wrap', margin: '6px 0 0',
+          },
+        }, logs)
+      : null,
+
+    createElement('div', { className: 'agnes-section-title', style: { marginTop: '10px', fontSize: '13px' } }, t('模型（国内源下载）')),
+    ...presets.map((preset) => {
+      const isRec = preset.id === recId
+      const recLabels = preset.recommendedFor.map(p => (p === 'nvidia' ? t('N 卡推荐') : t('核显推荐'))).join(' / ')
+      return createElement('div', {
+        key: preset.id, className: 'agnes-mcfg-note', 'data-agnes-model-preset': preset.id, style: { marginTop: '6px' },
+      },
+        createElement('div', {},
+          createElement('strong', {}, preset.title),
+          isRec ? createElement('span', { className: 'agnes-model-tag agnes-model-tag-free', style: { marginLeft: '6px' } }, t('推荐')) : null,
+          !isRec && recLabels !== '' ? createElement('span', { style: { marginLeft: '6px', fontSize: '11px', color: '#8fa1c0' } }, recLabels) : null,
+          preset.installed
+            ? createElement('span', { 'data-agnes-installed': preset.id, style: { marginLeft: '6px', fontSize: '11px', color: '#6ee7b7' } }, t('已安装'))
+            : null,
+        ),
+        createElement('div', { style: { fontSize: '12px', marginTop: '2px' } },
+          t('{0} 步 · 约 {1}GB · {2}', [String(preset.steps), (preset.downloadSizeMB / 1024).toFixed(1), preset.license])),
+        createElement('div', { style: { fontSize: '11px', marginTop: '2px', color: '#8fa1c0' } }, preset.vramHint),
+        createElement('div', { style: { fontSize: '11px', marginTop: '2px', color: '#8fa1c0' } }, preset.notes),
+        createElement('div', { style: { marginTop: '4px' } },
+          ...preset.links.map(link => createElement('a', {
+            key: link.url, href: link.url, target: '_blank', rel: 'noreferrer',
+            style: LG_LINK_STYLE, 'data-agnes-model-link': preset.id,
+          }, link.label)),
+        ),
+        createElement('div', { className: 'agnes-mcfg-row', style: { marginTop: '4px' } },
+          !preset.installed
+            ? createElement('button', {
+                className: 'agnes-btn agnes-btn-secondary', 'data-agnes-download-model': preset.id,
+                disabled: busy !== '' || running || portable === null || !lg.windows,
+                title: portable === null
+                  ? t('先安装 ComfyUI 便携版（点上面的「一键准备」）')
+                  : (!lg.windows ? t('一键下载仅支持 Windows；可点上面的国内源链接手动下载') : ''),
+                onClick: () => { void startJob('model', { presetId: preset.id }) },
+              }, t('下载模型（国内源）'))
+            : null,
+        ),
+      )
+    }),
+
+    createElement('details', { style: { marginTop: '8px' } },
+      createElement('summary', { style: { cursor: 'pointer', fontSize: '12px' } }, t('已有 ComfyUI / 手动选择')),
+      createElement('div', { style: { fontSize: '11px', color: '#8fa1c0', margin: '6px 0' } },
+        t('已经自己下载/解压了 ComfyUI 便携版？填目录或 7z 路径，不用重新下载。也可以点上面的链接在浏览器里手动下载。')),
+      createElement('div', { className: 'agnes-mcfg-row' },
+        createElement('input', {
+          className: 'agnes-input', 'data-agnes-install-dir': '',
+          placeholder: t('ComfyUI 便携版目录（含 python_embeded 与 ComfyUI/main.py）'),
+          value: installDir,
+          onChange: (e: React.ChangeEvent<HTMLInputElement>) => setInstallDir(e.target.value),
+        }),
+        createElement('button', {
+          className: 'agnes-btn agnes-btn-secondary', 'data-agnes-locate': '',
+          disabled: busy !== '' || running,
+          onClick: () => { void locateDir() },
+        }, t('使用此目录')),
+      ),
+      createElement('div', { className: 'agnes-mcfg-row' },
+        createElement('input', {
+          className: 'agnes-input', 'data-agnes-archive-file': '',
+          placeholder: t('已下载的 7z 安装包路径（ComfyUI_windows_portable_*.7z）'),
+          value: archiveFile,
+          onChange: (e: React.ChangeEvent<HTMLInputElement>) => setArchiveFile(e.target.value),
+        }),
+        createElement('button', {
+          className: 'agnes-btn agnes-btn-secondary', 'data-agnes-install-archive': '',
+          disabled: busy !== '' || running || !lg.windows,
+          onClick: () => { void startJob('install-archive', { file: archiveFile, platform }) },
+        }, t('解压并安装')),
+      ),
+    ),
+  )
+}
+
 // ─── ComfyUI（本地生图）────────────────────────────────────────────────────
 
 interface ComfyDeviceView { name?: string; vram_total?: number; vram_free?: number }
@@ -274,6 +695,15 @@ function ComfySection() {
   /** 通知生图页重新拉模型列表（本地 · <checkpoint> 会立即出现）。 */
   const refreshModels = (): void => {
     try { window.dispatchEvent(new CustomEvent('agnes-refresh-models')) } catch { /* ignore */ }
+  }
+
+  /** 一键准备 / 下载模型完成后：刷新模型并自动切到刚装好的本地模型。 */
+  const refreshModelsTo = (preferredModel: string): void => {
+    try {
+      window.dispatchEvent(new CustomEvent('agnes-refresh-models', {
+        detail: { autoLocal: true, preferredModel },
+      }))
+    } catch { /* ignore */ }
   }
 
   /** 探活 + 读显卡 + 读 checkpoint 列表（读的是已保存的配置）。 */
@@ -357,8 +787,17 @@ function ComfySection() {
   const useLocal = (): void => { setBaseUrl('http://127.0.0.1:8188') }
   const options = checkpoint === '' || checkpoints.includes(checkpoint) ? checkpoints : [checkpoint, ...checkpoints]
 
+  /** 本地生图一键准备就绪后：刷新手动区的状态/地址，并更新生图页模型下拉。 */
+  const onLocalGenReady = useCallback((opts: { preferredModel?: string; baseUrl?: string } = {}): void => {
+    if (typeof opts.baseUrl === 'string' && opts.baseUrl !== '') setBaseUrl(opts.baseUrl)
+    void probeSaved()
+    if (typeof opts.preferredModel === 'string' && opts.preferredModel !== '') refreshModelsTo(opts.preferredModel)
+    else refreshModels()
+  }, [probeSaved])
+
   return createElement('div', { className: 'agnes-section', 'data-agnes-comfy-section': '' },
     createElement('div', { className: 'agnes-section-title' }, t('ComfyUI（本地生图）')),
+    createElement(LocalGenSection, { onReady: onLocalGenReady }),
     createElement('div', { style: HINT },
       t('本机或远程的 ComfyUI 实例。填好地址并测试连接后，它的模型会出现在「生图」页的模型下拉里（本地 · 模型名），出图只在本机 / 你的实例上跑。令牌只存本机，不发给浏览器。')),
     error !== '' && createElement('div', { className: 'agnes-mcfg-note' }, error),
@@ -381,7 +820,7 @@ function ComfySection() {
       : null,
     createElement('div', { className: 'agnes-mcfg-row' },
       createElement('input', {
-        className: 'agnes-input', placeholder: 'http://127.0.0.1:8188',
+        className: 'agnes-input', 'data-agnes-comfy-baseurl': '', placeholder: 'http://127.0.0.1:8188',
         value: baseUrl, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setBaseUrl(e.target.value),
       }),
       createElement('button', { className: 'agnes-btn agnes-btn-ghost', disabled: busy, onClick: useLocal }, t('用本机 8188')),

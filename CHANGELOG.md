@@ -1,5 +1,34 @@
 # 更新日志
 
+## v1.9.0 — 2026-12-31
+
+主题：**本地生图一键准备（NVIDIA + Intel 核显，模型走国内源）**。
+
+### 新增
+
+- **设置 → ComfyUI（本地生图）新增「本地生图 · 一键准备」**：选平台（NVIDIA 显卡 / Intel 核显）→ 点「一键准备（ComfyUI + 推荐模型）」，宿主自动完成：下载 ComfyUI 官方便携版（NVIDIA 约 1.88GB / Intel 约 1.34GB，GitHub Release latest 直链）→ 用随包 `7zr.exe` 解压 → 启动便携版自带的 Python → 轮询 `/system_stats` 就绪 → 从国内源下载模型到 `ComfyUI/models` → 写入地址与默认模型 → 生图页自动出现并选中「本地 · 模型名」。任务有阶段 / 进度百分比 / 字节 / 取消；状态落盘，页面刷新可续看，宿主重启后中断的任务会标注失败并提示重试。
+- **模型预设（ModelScope / hf-mirror，失败自动回退）**：
+  - NVIDIA 推荐 **FLUX.2 Klein 4B**：4 步、1024×1024、Apache-2.0；ComfyUI 核心节点 `UNETLoader` + `CLIPLoader(flux2)` + `VAELoader` + `Flux2Scheduler` + `CFGGuider` + `SamplerCustomAdvanced`；下载约 15.4GB、约 13GB 显存（RTX 3090 / 4070 及以上）；当前仅文生图（带参考图会返回可读提示）。
+  - Intel 核显推荐 **SD1.5 + LCM LoRA**：4 步、512×512、CFG 1.5、`sampler=lcm`、`scheduler=sgm_uniform`；下载约 2.2GB；`CheckpointLoaderSimple` + `LoraLoader` + `KSampler`，支持图生图（参考图上传）。这是核显 / 低显存的保底组合，不是最新模型。
+- **运行管理**：启动 / 停止 ComfyUI（端口占用自动顺延，Windows taskkill 杀进程树）、查看启动日志、选择已有便携版目录（「使用此目录」）、解压手动下载的 7z（「解压并安装」）；非 Windows 宿主不显示一键按钮并给出说明。
+- **可点击链接**：设置页直接给 ComfyUI 官方 GitHub 下载直链（新标签页）与模型的 ModelScope / hf-mirror 页面、直链；随包附带 `7zr.exe`（7-Zip 25.01，LGPL-2.1，`vendor/7zip/` 含许可与 NOTICE 归属）。
+- **自动选中**：一键准备 / 下载模型完成后，事件带 `preferredModel`；生图页自动切到本地模型并按模型给默认尺寸（SD1.5 → 512×512，FLUX.2 → 1024×1024）。
+- 新截图：`35-localgen-nvidia.png`、`36-localgen-intel.png`。
+
+### 验证
+
+- `scripts/smoke-190-host.mjs`：协议级假 ComfyUI + 假便携版模板 + 假 7z + 本地夹具（真实 HTTP）——一键准备（NVIDIA + FLUX.2 Klein 4B）、workflow 字段、FLUX.2 拒绝参考图、SD1.5 + LCM 下载与生成、图生图上传、停止 / 再启动 / 端口顺延 / 定位目录 / 错误分支。
+- `scripts/e2e-190.mjs`：真实浏览器 + 宿主接口 mock——平台切换、可点击链接、一键准备进度、自动选本地模型、单独下载 SD1.5 + LCM（512×512）、停止 / 启动 / 日志、失败提示；全程无 pageerror。
+- `scripts/smoke-ui19.mjs`；`npm run bundle`、`style-audit --check`、完整 `npm test` 复跑通过。
+
+### 限制
+
+- 一键下载 / 解压 / 启动只在 Windows 版 DSH 生效（ComfyUI 官方便携包只有 Windows 版）。**尚未在真实 Windows + NVIDIA / Intel 核显上实机验证**；本轮按官方便携版结构、官方 ComfyUI 模板与协议级测试验证。
+- Intel 核显需 Arc 系 / Core Ultra 的 Arc 核显（官方 XPU 支持）；老款 Iris Xe 可能只能回退 CPU 或跑不动；核显出图速度取决于内存带宽 / 核显规格，通常明显慢于独显。
+- FLUX.2 Klein 4B 约 13GB 显存，8GB N 卡不适用；未接 fp4 文本编码器 / GGUF 量化；不支持它的图生图 / 多参考编辑。
+- 模型从 ModelScope / hf-mirror 下载（15.4GB / 2.2GB），受网络与磁盘余量影响；ComfyUI 官方包不在本仓库 Release 重传，界面提供官方 GitHub 直链。
+- 取消会在下载 / 解压阶段生效，但已下载 / 已解压的部分不会自动清理；应用内下载支持 `.part` + Range 续传。
+
 ## v1.8.0 — 2026-12-31
 
 主题：**本地生图（ComfyUI）接入生图页**。

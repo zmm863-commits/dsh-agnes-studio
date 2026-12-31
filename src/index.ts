@@ -30,6 +30,12 @@ import {
 import { alignLyrics, cuesToLrc, cuesToSrt } from './lyric-align.js'
 import { acquireKey, describePool, poolSize, reportKeyResult } from './key-pool.js'
 import { comfyCheckpoints, comfyGenerate, comfyModelsForPicker, comfyStatus, loadComfyConfig, saveComfyConfig } from './comfyui-engine.js'
+import { findLocalPresetByModelId } from './localgen-presets.js'
+import {
+  cancelLocalGenJob, getLocalGenJob, getLocalGenState, installedLocalModelEntries, isLocalPresetInstalled,
+  locateLocalComfyDir, parseLocalPlatform, readLocalGenLogs, startBootstrapJob, startInstallJob,
+  startLocalComfy, startModelJob, stopLocalComfy, updateLocalGenConfig,
+} from './localgen-engine.js'
 import { runAnimate } from './animate-engine.js'
 import { CAPABILITY_FALLBACK, CAPABILITY_LABEL, modelFor } from './model-defaults.js'
 import { handleWechatRoute, handleLocalfilesRoute, rehydrateWechat, rehydrateLocalfiles, type WechatHost } from './wechat-engine.js'
@@ -1256,6 +1262,9 @@ export function apply(ctx: Context, config?: Config): void {
           const comfyConfiguredNow = comfyCfg.baseUrl.trim() !== ''
           let comfyReachable = false
           let comfyCheckpoints: string[] = []
+          // 1.9.0 · 已安装的本地预设模型（sd15-lcm / flux2-klein-4b）：哪怕 ComfyUI 没开，
+          // 只要模型文件齐全也列出来（方便用户直接选，启动后门就能用）。
+          for (const entry of installedLocalModelEntries()) imageModels[entry.id] = entry.label
           if (comfyConfiguredNow) {
             const picked = await comfyModelsForPicker(comfyCfg)
             comfyReachable = picked.reachable
@@ -2587,6 +2596,98 @@ export function apply(ctx: Context, config?: Config): void {
           return
         }
 
+        // ── 1.9.0 · 本地生图「一键准备」（ComfyUI 便携版下载/解压/启动 + 模型国内源下载）────
+        if (path.startsWith('/agnes-studio/api/localgen')) {
+          try {
+            const sub = path.slice('/agnes-studio/api/localgen'.length).replace(/^\//, '')
+            const body = method === 'POST' ? JSON.parse((await readBody(req)) || '{}') as Record<string, unknown> : {}
+
+            if (method === 'GET' && sub === 'state') {
+              jsonResponse(res, 200, { ok: true, ...(await getLocalGenState()) })
+              return
+            }
+            if (method === 'GET' && sub === 'job') {
+              jsonResponse(res, 200, { ok: true, job: getLocalGenJob() })
+              return
+            }
+            if (method === 'GET' && sub === 'logs') {
+              jsonResponse(res, 200, readLocalGenLogs())
+              return
+            }
+            if (method === 'POST' && sub === 'config') {
+              const r = updateLocalGenConfig({ platform: body.platform, port: body.port })
+              jsonResponse(res, r.ok ? 200 : 400, r)
+              return
+            }
+            if (method === 'POST' && sub === 'prepare') {
+              let platform: 'nvidia' | 'intel' | undefined
+              if (body.platform !== undefined) {
+                const parsed = parseLocalPlatform(body.platform)
+                if (parsed === null) { jsonResponse(res, 400, { ok: false, error: '平台只能是 nvidia 或 intel' }); return }
+                platform = parsed
+              }
+              const r = startBootstrapJob({
+                platform,
+                presetId: typeof body.presetId === 'string' && body.presetId.trim() !== '' ? body.presetId.trim() : undefined,
+              })
+              jsonResponse(res, r.ok ? 200 : 400, r)
+              return
+            }
+            if (method === 'POST' && sub === 'model') {
+              const r = startModelJob({ presetId: typeof body.presetId === 'string' ? body.presetId : '' })
+              jsonResponse(res, r.ok ? 200 : 400, r)
+              return
+            }
+            if (method === 'POST' && sub === 'install-archive') {
+              let platform: 'nvidia' | 'intel' | undefined
+              if (body.platform !== undefined) {
+                const parsed = parseLocalPlatform(body.platform)
+                if (parsed === null) { jsonResponse(res, 400, { ok: false, error: '平台只能是 nvidia 或 intel' }); return }
+                platform = parsed
+              }
+              const r = startInstallJob({ file: typeof body.file === 'string' ? body.file : '', platform })
+              jsonResponse(res, r.ok ? 200 : 400, r)
+              return
+            }
+            if (method === 'POST' && sub === 'locate') {
+              let platform: 'nvidia' | 'intel' | undefined
+              if (body.platform !== undefined) {
+                const parsed = parseLocalPlatform(body.platform)
+                if (parsed === null) { jsonResponse(res, 400, { ok: false, error: '平台只能是 nvidia 或 intel' }); return }
+                platform = parsed
+              }
+              const r = locateLocalComfyDir({ dir: typeof body.dir === 'string' ? body.dir : '', platform })
+              jsonResponse(res, r.ok ? 200 : 400, r)
+              return
+            }
+            if (method === 'POST' && sub === 'start') {
+              let platform: 'nvidia' | 'intel' | undefined
+              if (body.platform !== undefined) {
+                const parsed = parseLocalPlatform(body.platform)
+                if (parsed === null) { jsonResponse(res, 400, { ok: false, error: '平台只能是 nvidia 或 intel' }); return }
+                platform = parsed
+              }
+              const waitMs = body.waitMs !== undefined && Number.isFinite(Number(body.waitMs)) ? Number(body.waitMs) : undefined
+              const r = await startLocalComfy({ platform, waitMs })
+              jsonResponse(res, 200, r)
+              return
+            }
+            if (method === 'POST' && sub === 'stop') {
+              jsonResponse(res, 200, await stopLocalComfy())
+              return
+            }
+            if (method === 'POST' && sub === 'job/cancel') {
+              const r = cancelLocalGenJob()
+              jsonResponse(res, r.ok ? 200 : 400, r)
+              return
+            }
+            jsonResponse(res, 404, { ok: false, error: 'not found' })
+          } catch (e) {
+            jsonResponse(res, 500, { ok: false, error: e instanceof Error ? e.message : String(e) })
+          }
+          return
+        }
+
         if (path.startsWith('/agnes-studio/api/comfy')) {
           try {
             const sub = path.slice('/agnes-studio/api/comfy'.length).replace(/^\//, '')
@@ -2643,8 +2744,17 @@ export function apply(ctx: Context, config?: Config): void {
               }
               // 模型 id 形如 comfyui:<checkpoint>；兼容直接传 checkpoint 或留空用配置默认值
               const rawModel = String(body.model ?? '').trim()
+              // 1.9.0 · 本地预设模型（comfyui:local-<id>）：按预设 workflow 生成（SD1.5+LCM / FLUX.2 Klein 4B）
+              const localPreset = findLocalPresetByModelId(rawModel)
+              if (localPreset !== undefined && !isLocalPresetInstalled(localPreset.id)) {
+                jsonResponse(res, 400, {
+                  ok: false,
+                  error: `模型文件不完整：${localPreset.title} 还没有下载完。请到「设置 → ComfyUI（本地生图）→ 一键准备」把模型下载完整`,
+                })
+                return
+              }
               const checkpoint = rawModel.replace(/^comfyui:/i, '').trim() || config.checkpoint.trim()
-              if (checkpoint === '') {
+              if (localPreset === undefined && checkpoint === '') {
                 jsonResponse(res, 400, {
                   ok: false,
                   error: '还没有选择模型：到「设置 → ComfyUI」读取模型并选默认 checkpoint，或在生图页模型下拉里选「本地 · ...」',
@@ -2664,6 +2774,13 @@ export function apply(ctx: Context, config?: Config): void {
               const refs = Array.isArray(body.images)
                 ? (body.images as unknown[]).filter((r): r is string => typeof r === 'string' && r.trim() !== '')
                 : []
+              if (localPreset?.workflow === 'flux2-klein-4b' && refs.length > 0) {
+                jsonResponse(res, 400, {
+                  ok: false,
+                  error: 'FLUX.2 Klein 4B 目前只支持文生图：要带参考图请改选本地模型「SD1.5 + LCM」或云端模型',
+                })
+                return
+              }
               if (refs.length > 0) {
                 try {
                   inputImage = await readImageBytesForLocal(refs[0]!)
@@ -2673,7 +2790,8 @@ export function apply(ctx: Context, config?: Config): void {
                 }
               }
               const result = await comfyGenerate(config, prompt, {
-                checkpoint,
+                checkpoint: localPreset === undefined ? checkpoint : undefined,
+                preset: localPreset?.id,
                 negative: typeof body.negative === 'string' ? body.negative : undefined,
                 seed: body.seed !== undefined && body.seed !== null ? Number(body.seed) : undefined,
                 steps: body.steps !== undefined ? Number(body.steps) : undefined,

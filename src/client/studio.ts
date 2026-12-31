@@ -78,6 +78,11 @@ export function vendorOf(modelId: string): string {
 export function getImageSizeOptions(model: string): string[] {
   if (!model) return DEFAULT_IMAGE_SIZES
   const m = model.toLowerCase()
+  // 1.9.0 · 本地 SD1.5 + LCM 预设：核显上 512 级最稳，把它排在前面并作为默认
+  if (m === 'comfyui:local-sd15-lcm') {
+    const small = ['512x512', '512x768', '768x512']
+    return [...small, ...DEFAULT_IMAGE_SIZES.filter(s => !small.includes(s))]
+  }
   for (const [prefix, sizes] of Object.entries(IMAGE_MODEL_SIZE_SUPPORTED)) {
     if (m.startsWith(prefix)) return [...sizes, ...DEFAULT_IMAGE_SIZES.filter(s => !sizes.includes(s))]
   }

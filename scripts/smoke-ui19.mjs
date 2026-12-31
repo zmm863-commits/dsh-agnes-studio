@@ -1,0 +1,119 @@
+#!/usr/bin/env node
+/**
+ * 1.9.0 · 本地生图「一键准备」静态冒烟（不触网、不起浏览器）。
+ * 真实运行链路由 smoke-190-host.mjs（假 ComfyUI + 假便携版 + 真实 HTTP）与
+ * e2e-190.mjs（真实浏览器，宿主接口 mock）覆盖：
+ *   A. 平台与模型预设：NVIDIA / Intel 官方 GitHub 链接、国内源、许可
+ *   B. 宿主：下载 / 解压 / 启动 / 任务状态 / 定位目录 / 路由
+ *   C. 客户端：一键准备 UI、可点击链接、进度、自动切本地模型、i18n
+ *   D. 打包：7zr.exe + 许可、构建产物、测试脚本、版本
+ */
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+const read = (rel) => readFileSync(join(root, rel), 'utf8')
+const failures = []
+const check = (label, ok, detail) => {
+  if (ok) console.log(`  ✅ ${label}`)
+  else { console.log(`  ❌ ${label}${detail ? ' — ' + detail : ''}`); failures.push(label) }
+}
+
+console.log('dsh-agnes-studio 1.9.0 smoke test（本地生图 · 一键准备）\n')
+const pkg = JSON.parse(read('package.json'))
+const presets = read('src/localgen-presets.ts')
+const lg = read('src/localgen-engine.ts')
+const index = read('src/index.ts')
+const engine = read('src/comfyui-engine.ts')
+const mcfg = read('src/client/model-config-panel.tsx')
+const panel = read('src/client/panel.tsx')
+const studio = read('src/client/studio.ts')
+const en = read('src/client/i18n-en-d.ts')
+const built = existsSync(join(root, 'lib', 'client.js')) ? read('lib/client.js') : ''
+const hostBuilt = existsSync(join(root, 'lib', 'index.js')) ? read('lib/index.js') : ''
+
+// ── A. 平台 / 模型预设 ───────────────────────────────────────────────────────
+check('两个平台：NVIDIA / Intel 都指向官方 GitHub latest 直链（7z 便携版）',
+  presets.includes('ComfyUI_windows_portable_nvidia.7z') && presets.includes('ComfyUI_windows_portable_intel.7z')
+  && presets.includes('https://github.com/Comfy-Org/ComfyUI/releases/latest/download/ComfyUI_windows_portable_nvidia.7z')
+  && presets.includes('https://github.com/Comfy-Org/ComfyUI/releases/latest/download/ComfyUI_windows_portable_intel.7z'))
+check('NVIDIA 推荐：FLUX.2 Klein 4B（4 步、Apache-2.0、约 13GB 显存）',
+  presets.includes("id: 'flux2-klein-4b'") && presets.includes('FLUX.2 Klein 4B') && presets.includes('Apache-2.0')
+  && presets.includes('flux-2-klein-4b.safetensors') && presets.includes('qwen_3_4b.safetensors') && presets.includes('flux2-vae.safetensors'))
+check('Intel 核显推荐：SD1.5 + LCM（4 步、CFG 1.5、512×512、约 2.2GB）',
+  presets.includes("id: 'sd15-lcm'") && presets.includes('SD1.5 + LCM') && presets.includes('lcm-lora-sdv1-5.safetensors')
+  && presets.includes('v1-5-pruned-emaonly-fp16.safetensors') && presets.includes('cfg: 1.5') && presets.includes("baseSize: '512x512'"))
+check('模型走国内源：ModelScope + hf-mirror（含回退 URL），不使用 HuggingFace 直连',
+  presets.includes('https://modelscope.cn/models/Comfy-Org/flux2-klein-4B/resolve/master/split_files/diffusion_models/flux-2-klein-4b.safetensors')
+  && presets.includes('https://hf-mirror.com/Comfy-Org/Flux-2-Klein-4B/resolve/main/split_files/diffusion_models/flux-2-klein-4b.safetensors')
+  && presets.includes('https://hf-mirror.com/latent-consistency/lcm-lora-sdv1-5/resolve/main/pytorch_lora_weights.safetensors')
+  && !/https:\/\/huggingface\.co\/[^'\s]+\/resolve\//.test(presets))
+check('许可写清楚：Apache-2.0 / CreativeML OpenRAIL-M / MIT（含许可链接）',
+  presets.includes('Apache-2.0（可商用）') && presets.includes('CreativeML OpenRAIL-M（SD1.5）+ MIT（LCM LoRA）') && presets.includes('licenseUrl'))
+
+// ── B. 宿主引擎 ──────────────────────────────────────────────────────────────
+check('宿主引擎导出：状态 / 一键准备 / 下载模型 / 安装包 / 启动 / 停止 / 定位',
+  /export async function getLocalGenState/.test(lg) && /export function startBootstrapJob/.test(lg) && /export function startModelJob/.test(lg)
+  && /export function startInstallJob/.test(lg) && /export async function startLocalComfy/.test(lg) && /export async function stopLocalComfy/.test(lg)
+  && /export function locateLocalComfyDir/.test(lg) && /export function installedLocalModelEntries/.test(lg) && /export function detectPortableInDir/.test(lg))
+check('下载：流式落盘 + .part 续传（Range）+ 国内源逐个回退 + 进度节流',
+  /headers\.Range = `bytes=\$\{partSize\}-`/.test(lg) && /downloadWithFallback/.test(lg) && /renameSync\(part, dest\)/.test(lg) && /\.part/.test(lg))
+check('解压：优先随包 7zr.exe，按 -o<目录> 解压，失败带输出尾，可取消',
+  /vendor', '7zip', '7zr\.exe'/.test(lg) && /spawn\(sevenZip, \['x', '-y', '-bd', `-o\$\{destDir\}`/.test(lg) && /解压失败（退出码/.test(lg) && /signal\.addEventListener\('abort'/.test(lg))
+check('启动：便携版 python + ComfyUI/main.py --windows-standalone-build --listen 127.0.0.1 --port；占用端口自动换',
+  /spawn\(info\.pythonPath, \['-s', info\.mainPy, '--windows-standalone-build', '--listen', '127\.0\.0\.1', '--port', String\(port\)\]/.test(lg)
+  && /async function pickPort/.test(lg) && /comfyStatus\(\{ baseUrl, token: '', checkpoint: '' \}, 1500\)/.test(lg))
+check('任务状态落盘：一次一个任务、阶段/进度/失败原因/取消、宿主重启中断可识别',
+  /writeJobFile/.test(lg) && /已有本地生图任务在进行中/.test(lg) && /任务被宿主重启中断/.test(lg) && /cancelLocalGenJob/.test(lg) && /phase: 'download-model'/.test(lg))
+check('便携版识别：python_embeded + ComfyUI/main.py；NVIDIA / Intel 目录名与启动脚本；仅匹配平台',
+  /join\(root, 'ComfyUI', 'main\.py'\)/.test(lg) && /lower\.includes\('intel'\)/.test(lg) && /lower\.includes\('nvidia'\)/.test(lg) && /run_intel_gpu\.bat/.test(lg) && /onlyPlatform/.test(lg))
+check('磁盘空间检查、启动日志尾部、停止（Windows taskkill / POSIX 进程组）',
+  /ensureDiskSpace/.test(lg) && /statfsSync/.test(lg) && /readLocalGenLogs/.test(lg) && /taskkill/.test(lg) && /process\.kill\(-pid/.test(lg))
+
+// ── C. 路由与生成 ────────────────────────────────────────────────────────────
+check('宿主路由 /agnes-studio/api/localgen/*：state / prepare / model / install-archive / start / stop / locate / logs / job',
+  /path\.startsWith\('\/agnes-studio\/api\/localgen'\)/.test(index) && /sub === 'prepare'/.test(index) && /sub === 'install-archive'/.test(index)
+  && /sub === 'locate'/.test(index) && /sub === 'start'/.test(index) && /sub === 'stop'/.test(index) && /sub === 'logs'/.test(index) && /sub === 'job\/cancel'/.test(index))
+check('/api/models 注入已安装的本地预设（comfyui:local-*），未安装不出现（由宿主状态决定）',
+  /installedLocalModelEntries\(\)/.test(index) && /imageModels\[entry\.id\] = entry\.label/.test(index))
+check('生成路由：识别 comfyui:local-* 预设，缺文件 400、FLUX.2 带参考图 400、传 preset 给引擎',
+  /findLocalPresetByModelId\(rawModel\)/.test(index) && /模型文件不完整/.test(index) && /只支持文生图/.test(index)
+  && /preset: localPreset\?\.id/.test(index))
+check('引擎：SD1.5 + LCM workflow（LoraLoader + lcm/sgm_uniform）与 FLUX.2 Klein workflow（UNETLoader/CLIPLoader flux2/Flux2Scheduler/CFGGuider/SamplerCustomAdvanced）',
+  /export function buildLcmWorkflow/.test(engine) && /class_type: 'LoraLoader'/.test(engine) && /\|\| 'lcm'/.test(engine) && /\|\| 'sgm_uniform'/.test(engine)
+  && /export function buildFlux2Workflow/.test(engine) && /class_type: 'UNETLoader'/.test(engine) && /type: 'flux2'/.test(engine)
+  && /class_type: 'Flux2Scheduler'/.test(engine) && /class_type: 'CFGGuider'/.test(engine) && /class_type: 'SamplerCustomAdvanced'/.test(engine)
+  && /class_type: 'EmptyFlux2LatentImage'/.test(engine) && /class_type: 'ConditioningZeroOut'/.test(engine))
+check('引擎：comfyGenerate 支持 preset；FLUX.2 仅文生图、SD1.5 支持图生图；默认超时更长',
+  /options\.preset/.test(engine) && /FLUX\.2 Klein 4B 目前只支持文生图/.test(engine) && /preset\?\.workflow === 'flux2-klein-4b' \? 20 \* 60 \* 1000/.test(engine))
+check('既有 1.8 单 checkpoint workflow 未被破坏（文生图 / 图生图 / 上传 / 落盘）',
+  /class_type: 'CheckpointLoaderSimple', inputs: \{ ckpt_name: checkpoint \}/.test(engine) && /latent_image: isImg2Img \? \['12', 0\] : \['5', 0\]/.test(engine) && /upload\/image/.test(engine))
+
+// ── D. 客户端 ────────────────────────────────────────────────────────────────
+check('设置页：一键准备区块、平台按钮、可点击的 GitHub 下载链接（target=_blank）',
+  /data-agnes-localgen-section/.test(mcfg) && /data-agnes-platform/.test(mcfg) && /data-agnes-comfy-download/.test(mcfg) && /target: '_blank'/.test(mcfg) && /rel: 'noreferrer'/.test(mcfg))
+check('设置页：模型卡片带国内源链接、推荐/已安装徽标、单模型下载；进度条与取消/启动/停止/日志',
+  /data-agnes-model-preset/.test(mcfg) && /data-agnes-model-link/.test(mcfg) && /data-agnes-installed/.test(mcfg) && /data-agnes-download-model/.test(mcfg)
+  && /data-agnes-job-bar/.test(mcfg) && /data-agnes-cancel/.test(mcfg) && /data-agnes-start/.test(mcfg) && /data-agnes-stop/.test(mcfg) && /data-agnes-logs-toggle/.test(mcfg))
+check('设置页：手动选择已有目录 / 解压已下载 7z；非 Windows 不显示一键按钮并给出说明',
+  /data-agnes-locate/.test(mcfg) && /data-agnes-install-dir/.test(mcfg) && /data-agnes-install-archive/.test(mcfg) && /data-agnes-not-windows/.test(mcfg))
+check('完成后广播带 detail.preferredModel 的事件；生图页自动切到本地模型并按模型给尺寸（SD1.5 → 512×512）',
+  /autoLocal: true, preferredModel/.test(mcfg) && /ev instanceof CustomEvent/.test(panel) && /wantLocal/.test(panel) && /getImageSizeOptions\(target\)/.test(panel)
+  && /comfyui:local-sd15-lcm/.test(studio) && /'512x512'/.test(studio))
+check('新界面文案英文词条齐备（一键准备 / 平台 / 模型 / 日志 / 进度等）',
+  en.includes('"本地生图 · 一键准备"') && en.includes('"一键准备（ComfyUI + 推荐模型）"') && en.includes('"模型（国内源下载）"')
+  && en.includes('"启动 ComfyUI"') && en.includes('"停止 ComfyUI"') && en.includes('"查看启动日志"') && en.includes('"下载模型（国内源）"'))
+
+// ── E. 打包 / 版本 / 测试 ────────────────────────────────────────────────────
+check('随包 7zr.exe（存在且是 PE 可执行）+ 许可文件 + NOTICE 归属', existsSync(join(root, 'vendor', '7zip', '7zr.exe')) && statSync(join(root, 'vendor', '7zip', '7zr.exe')).size > 100000
+  && existsSync(join(root, 'vendor', '7zip', 'License.txt')) && read('NOTICE.md').includes('7-Zip') && read('NOTICE.md').includes('vendor/7zip/7zr.exe'))
+check('package files 含 vendor（7zr 随 npm 包发布）', Array.isArray(pkg.files) && pkg.files.includes('vendor'))
+check('client 构建产物含本地生图一键准备 UI 标记', built.includes('data-agnes-localgen-section') && built.includes('一键准备（ComfyUI + 推荐模型）') && built.includes('data-agnes-comfy-download') && built.includes('comfyui:local-'))
+check('host 构建产物含 localgen 路由 / 预设 / workflow', hostBuilt.includes('/agnes-studio/api/localgen') && hostBuilt.includes('localgen') && hostBuilt.includes('Flux2Scheduler') && hostBuilt.includes('LoraLoader'))
+check('版本 1.9.0：package / asset-meta / release-history 同步', pkg.version === '1.9.0' && read('src/asset-meta.ts').includes("PLUGIN_VERSION = '1.9.0'") && read('src/client/release-history.ts').includes("version: '1.9.0'"))
+check('测试脚本与 CI 纳入 1.9.0：smoke-ui19 / smoke-190-host / e2e-190', existsSync(join(root, 'scripts', 'smoke-ui19.mjs')) && existsSync(join(root, 'scripts', 'smoke-190-host.mjs')) && existsSync(join(root, 'scripts', 'e2e-190.mjs')))
+
+console.log('')
+if (failures.length > 0) { console.log(`❌ ${failures.length} 项未通过：${failures.join('；')}`); process.exit(1) }
+console.log('All checks passed.')

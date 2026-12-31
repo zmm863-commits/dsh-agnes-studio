@@ -566,7 +566,14 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
     // Fetch available models from Host
     // 1.8.0：设置页保存 / 测试 ComfyUI 后广播 agnes-refresh-models，让本地模型立即
     // 出现在生图页下拉里（不必刷新整个页面）。
-    const refreshModels = (): void => {
+    // 1.9.0：一键准备 / 下载本地模型完成时事件带 detail.preferredModel，顺手把生图页
+    // 切到刚装好的本地模型（并按模型调整尺寸候选，核显默认 512×512）。
+    const refreshModels = (ev?: Event): void => {
+      const detail = ev instanceof CustomEvent
+        ? (ev.detail as { autoLocal?: boolean; preferredModel?: string } | null)
+        : null
+      const wantLocal = detail?.autoLocal === true
+      const preferred = typeof detail?.preferredModel === 'string' ? detail.preferredModel : ''
       fetchModels().then(models => {
         const custom = getCustomModels()
         const imgModels = { ...models.image }
@@ -577,6 +584,18 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
         })
         setImageModels(imgModels)
         setVideoModels(vidModels)
+        if (wantLocal) {
+          const localIds = Object.keys(imgModels).filter(id => id.startsWith('comfyui:'))
+          const target = preferred !== '' && imgModels[preferred] !== undefined ? preferred : localIds[0]
+          if (target !== undefined) {
+            setSelectedImageModel(target)
+            const sizes = getImageSizeOptions(target)
+            if (sizes.length > 0) {
+              setAvailableImageSizes(sizes)
+              setImageSize(sizes[0]!)
+            }
+          }
+        }
       }).catch(() => {})
     }
     refreshModels()

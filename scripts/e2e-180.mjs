@@ -269,7 +269,7 @@ check('设置页出现「ComfyUI（本地生图）」分区与未配置提示', 
 await clickByText(page, '[data-agnes-comfy-section] button', '用本机 8188')
 await sleep(200)
 check('「用本机 8188」填入 http://127.0.0.1:8188', await page.evaluate(() => {
-  const input = document.querySelector('[data-agnes-comfy-section] input.agnes-input')
+  const input = document.querySelector('[data-agnes-comfy-section] input[data-agnes-comfy-baseurl]')
   return input !== null && input.value === 'http://127.0.0.1:8188'
 }))
 await clickByText(page, '[data-agnes-comfy-section] button', '测试并读取模型')

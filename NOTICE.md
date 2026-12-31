@@ -16,6 +16,10 @@
 
 各子树的原始许可全文随文件一同保留（`LICENSE`、`LICENSE.upstream`）。
 
+| `7-Zip`（7zr.exe） | 25.01 | LGPL-2.1，Copyright (c) Igor Pavlov | `vendor/7zip/7zr.exe`、`vendor/7zip/License.txt` |
+
+说明：`7zr.exe` 仅用于在 Windows 上解压用户下载的 ComfyUI 官方 7z 便携包（本地生图一键准备），不修改、不重打包 7-Zip 本身，许可全文随文件保留。
+
 ## 相对上游的全部改动
 
 全部改动都由 `build.mjs` 在构建期施加，`vendor/oh-story/` 目录本身与上游逐字节一致：
