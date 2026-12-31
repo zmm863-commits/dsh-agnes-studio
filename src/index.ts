@@ -29,7 +29,7 @@ import {
 } from './broll-engine.js'
 import { alignLyrics, cuesToLrc, cuesToSrt } from './lyric-align.js'
 import { acquireKey, describePool, poolSize, reportKeyResult } from './key-pool.js'
-import { comfyCheckpoints, comfyGenerate, comfyStatus, loadComfyConfig, saveComfyConfig } from './comfyui-engine.js'
+import { comfyCheckpoints, comfyGenerate, comfyModelsForPicker, comfyStatus, loadComfyConfig, saveComfyConfig } from './comfyui-engine.js'
 import { runAnimate } from './animate-engine.js'
 import { CAPABILITY_FALLBACK, CAPABILITY_LABEL, modelFor } from './model-defaults.js'
 import { handleWechatRoute, handleLocalfilesRoute, rehydrateWechat, rehydrateLocalfiles, type WechatHost } from './wechat-engine.js'
@@ -48,7 +48,7 @@ import { handleStorageRoute } from './routes-storage.js'
 import { handleAudioRoute } from './routes-audio.js'
 import { handleMarketRoute } from './routes-market.js'
 import { registerDramaAgentTools } from './drama-tools.js'
-import { statSync, createReadStream, mkdirSync } from 'node:fs'
+import { statSync, createReadStream, mkdirSync, readFileSync } from 'node:fs'
 import { basename, dirname, extname, join, relative, resolve as resolvePath, sep } from 'node:path'
 import { VENDOR_BASE_URLS, getVendorFromModel } from './vendors.js'
 import {
@@ -849,6 +849,53 @@ function resolveMediaRef(raw: unknown): MediaRefOutcome {
   return { ok: true, ref: { abs, kind, id, name, url } }
 }
 
+/**
+ * 把客户端给的参考图读成字节，供「本地 ComfyUI」上传（图生图底图）。
+ * 支持 data:image/...;base64、本插件媒体 URL / 相对 dataRoot 路径、外网 http(s)。
+ * 超过 25MB 拒绝，避免把超大图片塞给 ComfyUI 与宿主内存。
+ */
+async function readImageBytesForLocal(raw: string): Promise<{ data: Buffer; filename: string }> {
+  const value = String(raw ?? '').trim()
+  if (value === '') throw new Error('参考图为空')
+  const dataUrl = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=\s]+)$/i.exec(value)
+  if (dataUrl !== null) {
+    const ext = dataUrl[1]!.toLowerCase() === 'jpeg' ? 'jpg' : dataUrl[1]!.toLowerCase()
+    const data = Buffer.from(dataUrl[2]!.replace(/\s+/g, ''), 'base64')
+    if (data.length === 0) throw new Error('参考图是空的')
+    if (data.length > 25 * 1024 * 1024) throw new Error('参考图超过 25MB，无法上传到 ComfyUI')
+    return { data, filename: `agnes-ref-${Date.now().toString(36)}.${ext}` }
+  }
+  // 本插件媒体 URL 或 dataRoot 相对路径
+  const local = resolveMediaRef(value)
+  if (local.ok) {
+    const data = readFileSync(local.ref.abs)
+    if (data.length === 0) throw new Error('参考图文件是空的')
+    if (data.length > 25 * 1024 * 1024) throw new Error('参考图超过 25MB，无法上传到 ComfyUI')
+    const ext = extname(local.ref.name).toLowerCase()
+    return { data, filename: `agnes-ref-${Date.now().toString(36)}${['.png', '.jpg', '.jpeg', '.webp'].includes(ext) ? ext : '.png'}` }
+  }
+  if (/^https?:\/\//i.test(value)) {
+    const checked = checkOutboundUrl(value)
+    if (!checked.ok) throw new Error(`参考图地址不可用：${checked.reason}`)
+    const resp = await fetch(checked.url.toString(), { signal: AbortSignal.timeout(20_000) })
+    if (!resp.ok) throw new Error(`下载参考图失败：HTTP ${resp.status}`)
+    const data = Buffer.from(await resp.arrayBuffer())
+    if (data.length === 0) throw new Error('参考图是空的')
+    if (data.length > 25 * 1024 * 1024) throw new Error('参考图超过 25MB，无法上传到 ComfyUI')
+    const ct = (resp.headers.get('content-type') ?? '').toLowerCase()
+    const ext = ct.includes('jpeg') || ct.includes('jpg') ? '.jpg' : ct.includes('webp') ? '.webp' : '.png'
+    return { data, filename: `agnes-ref-${Date.now().toString(36)}${ext}` }
+  }
+  throw new Error(local.error !== '' ? local.error : '无法读取参考图')
+}
+
+/** 解析「1024x1024」尺寸（兼容 × 号）；解析不了返回 null。 */
+function parseComfySize(raw: unknown): { width: number; height: number } | null {
+  const m = /^(\d{2,4})\s*[x×]\s*(\d{2,4})$/i.exec(String(raw ?? '').trim())
+  if (m === null) return null
+  return { width: Number(m[1]), height: Number(m[2]) }
+}
+
 /** 从请求体里取 ref 列表（refs / urls / rels 任一，兼容客户端旧写法）。 */
 function extractRefList(body: Record<string, unknown>): { ok: true; list: unknown[] } | { ok: false; error: string } {
   const raw = Array.isArray(body.refs) ? body.refs
@@ -1202,6 +1249,22 @@ export function apply(ctx: Context, config?: Config): void {
           markUnavailable(IMAGE_MODEL_OPTIONS)
           markUnavailable(VIDEO_MODEL_OPTIONS)
 
+          // 1.8.0 · 本地 ComfyUI：checkpoint 作为生图页的模型来源（comfyui:<checkpoint>）。
+          // 未配置/连不上时最多等 1.5s（内部有 15s 短缓存），不影响模型列表接口整体可用性。
+          const imageModels = merge(IMAGE_MODEL_OPTIONS, 'image')
+          const comfyCfg = loadComfyConfig()
+          const comfyConfiguredNow = comfyCfg.baseUrl.trim() !== ''
+          let comfyReachable = false
+          let comfyCheckpoints: string[] = []
+          if (comfyConfiguredNow) {
+            const picked = await comfyModelsForPicker(comfyCfg)
+            comfyReachable = picked.reachable
+            const names = new Set(picked.checkpoints)
+            if (comfyCfg.checkpoint.trim() !== '') names.add(comfyCfg.checkpoint.trim())
+            comfyCheckpoints = [...names]
+            for (const ck of comfyCheckpoints) imageModels[`comfyui:${ck}`] = `本地 · ${ck}`
+          }
+
           jsonResponse(res, 200, {
             unavailableModels,
             configuredVendors: Object.keys(keyStatus).filter(v => vendorReady(v)),
@@ -1212,9 +1275,10 @@ export function apply(ctx: Context, config?: Config): void {
               labels: CAPABILITY_LABEL,
             },
             textModels: merge(TEXT_MODEL_OPTIONS, 'text'),
-            imageModels: merge(IMAGE_MODEL_OPTIONS, 'image'),
+            imageModels,
             videoModels: merge(VIDEO_MODEL_OPTIONS, 'video'),
             imageSizes: DEFAULT_IMAGE_SIZES,
+            comfyui: { configured: comfyConfiguredNow, reachable: comfyReachable, checkpoints: comfyCheckpoints },
           })
           return
         }
@@ -2568,13 +2632,78 @@ export function apply(ctx: Context, config?: Config): void {
 
             if (method === 'POST' && sub === 'generate') {
               const prompt = String(body.prompt ?? '').trim()
-              if (prompt === '') { jsonResponse(res, 400, { error: '缺少 prompt' }); return }
-              const result = await comfyGenerate(loadComfyConfig(), prompt, {
-                negative: body.negative === undefined ? undefined : String(body.negative),
-                seed: body.seed === undefined ? undefined : Number(body.seed),
-                steps: body.steps === undefined ? undefined : Number(body.steps),
+              if (prompt === '') { jsonResponse(res, 400, { ok: false, error: '缺少 prompt' }); return }
+              const config = loadComfyConfig()
+              if (config.baseUrl.trim() === '') {
+                jsonResponse(res, 400, {
+                  ok: false,
+                  error: '还没有配置 ComfyUI：到「设置 → ComfyUI」填实例地址（本机默认 http://127.0.0.1:8188）并测试连接',
+                })
+                return
+              }
+              // 模型 id 形如 comfyui:<checkpoint>；兼容直接传 checkpoint 或留空用配置默认值
+              const rawModel = String(body.model ?? '').trim()
+              const checkpoint = rawModel.replace(/^comfyui:/i, '').trim() || config.checkpoint.trim()
+              if (checkpoint === '') {
+                jsonResponse(res, 400, {
+                  ok: false,
+                  error: '还没有选择模型：到「设置 → ComfyUI」读取模型并选默认 checkpoint，或在生图页模型下拉里选「本地 · ...」',
+                })
+                return
+              }
+              const size = parseComfySize(body.size)
+              const widthRaw = size !== null ? size.width : Number(body.width)
+              const heightRaw = size !== null ? size.height : Number(body.height)
+              if (body.size !== undefined && body.size !== '' && size === null
+                && !(Number.isFinite(widthRaw) && Number.isFinite(heightRaw))) {
+                jsonResponse(res, 400, { ok: false, error: `尺寸格式不合法：${String(body.size).slice(0, 40)}（应为 1024x1024 这样的 宽x高）` })
+                return
+              }
+              // 参考图（图生图）：取第一张作为底图（ComfyUI 内置节点不支持多图拼接）
+              let inputImage: { data: Buffer; filename: string } | undefined
+              const refs = Array.isArray(body.images)
+                ? (body.images as unknown[]).filter((r): r is string => typeof r === 'string' && r.trim() !== '')
+                : []
+              if (refs.length > 0) {
+                try {
+                  inputImage = await readImageBytesForLocal(refs[0]!)
+                } catch (e) {
+                  jsonResponse(res, 400, { ok: false, error: e instanceof Error ? e.message : '参考图不可用' })
+                  return
+                }
+              }
+              const result = await comfyGenerate(config, prompt, {
+                checkpoint,
+                negative: typeof body.negative === 'string' ? body.negative : undefined,
+                seed: body.seed !== undefined && body.seed !== null ? Number(body.seed) : undefined,
+                steps: body.steps !== undefined ? Number(body.steps) : undefined,
+                cfg: body.cfg !== undefined ? Number(body.cfg) : undefined,
+                sampler: typeof body.sampler === 'string' ? body.sampler : undefined,
+                scheduler: typeof body.scheduler === 'string' ? body.scheduler : undefined,
+                width: Number.isFinite(widthRaw) ? widthRaw : undefined,
+                height: Number.isFinite(heightRaw) ? heightRaw : undefined,
+                denoise: body.denoise !== undefined ? Number(body.denoise) : undefined,
+                timeoutMs: body.timeoutMs !== undefined ? Number(body.timeoutMs) : undefined,
+                inputImage,
               })
-              jsonResponse(res, result.ok ? 200 : 502, result)
+              if (!result.ok) {
+                jsonResponse(res, 502, { ok: false, error: result.detail, detail: result.detail })
+                return
+              }
+              const urls = result.files.map(file => mediaUrlOfPath(file)).filter(url => url !== '')
+              if (urls.length === 0) {
+                jsonResponse(res, 502, { ok: false, error: '图片已生成但无法映射到媒体地址', detail: result.detail })
+                return
+              }
+              jsonResponse(res, 200, {
+                ok: true,
+                url: urls[0],
+                urls,
+                files: result.files,
+                detail: result.detail,
+                seed: result.seed,
+                checkpoint: result.checkpoint,
+              })
               return
             }
 

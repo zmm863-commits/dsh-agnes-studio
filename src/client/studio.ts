@@ -196,6 +196,35 @@ export function removeCustomModel(modelId: string): void {
 export async function generateImage(req: ImageGenRequest, signal?: AbortSignal): Promise<{ url: string }> {
   const model = req.model || 'agnes-image-2.5-flash'
 
+  // 1.8.0 · 本地 ComfyUI：模型 id 形如 `comfyui:<checkpoint>`，走宿主 /api/comfy/generate
+  // （不经过 /api/proxy，也不涉及任何厂商 Key；参考图第一张作为图生图底图）。
+  if (model.startsWith('comfyui:')) {
+    const resp = await fetch('/agnes-studio/api/comfy/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      signal: signal ?? req.signal,
+      body: JSON.stringify({
+        model: model.slice('comfyui:'.length),
+        prompt: req.prompt,
+        size: req.size || '1024x1024',
+        ratio: req.ratio,
+        images: req.images !== undefined && req.images.length > 0 ? req.images : undefined,
+        seed: req.seed,
+        negative: req.negative_prompt,
+      }),
+    })
+    const data = await resp.json().catch(() => null) as { ok?: boolean; url?: string; error?: string; detail?: string } | null
+    const url = data !== null && typeof data.url === 'string' ? data.url : ''
+    if (!resp.ok || data === null || data.ok !== true || url === '') {
+      const message = data !== null && typeof data.error === 'string' && data.error !== ''
+        ? data.error
+        : t('本地 ComfyUI 生成失败（HTTP {0}）', [resp.status])
+      throw new Error(message)
+    }
+    return { url }
+  }
+
   const params: Record<string, unknown> = {
     model,
     prompt: req.prompt,

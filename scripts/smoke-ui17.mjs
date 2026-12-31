@@ -92,8 +92,8 @@ check('client 构建产物含角色卡 / EPUB / GIF 参数 / 侧栏插槽标记'
   && built.includes('sidebar.session.action') && built.includes('sidebar.workspaces.header.action') && built.includes('agnes-entry-queue'))
 check('host 构建产物含 export-epub / characters / buildGifFromVideo',
   hostBuilt.includes('export-epub') && hostBuilt.includes('characters.json') && hostBuilt.includes('buildGifFromVideo'))
-check('package 版本 1.7.0', pkg.version === '1.7.0', pkg.version)
-check('asset-meta / release-history 同步 1.7.0', read('src/asset-meta.ts').includes("PLUGIN_VERSION = '1.7.0'") && read('src/client/release-history.ts').includes("version: '1.7.0'"))
+check('package 版本不低于 1.7.0', Number(pkg.version.split('.')[0]) === 1 && Number(pkg.version.split('.')[1]) >= 7, pkg.version)
+check('asset-meta / release-history 同步当前版本', read('src/asset-meta.ts').includes(`PLUGIN_VERSION = '${pkg.version}'`) && read('src/client/release-history.ts').includes(`version: '${pkg.version}'`))
 check('宿主集成测试与浏览器 E2E 存在', existsSync(join(root, 'scripts/smoke-170-host.mjs')) && existsSync(join(root, 'scripts/e2e-170.mjs')))
 
 console.log('')

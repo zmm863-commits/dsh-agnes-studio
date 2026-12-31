@@ -63,6 +63,7 @@ jobs:
           node scripts/smoke-resume.mjs
           node scripts/smoke-ui16.mjs
           node scripts/smoke-ui17.mjs
+          node scripts/smoke-ui18.mjs
 
       - name: Style layer audit gate
         run: node scripts/style-audit.mjs --check
@@ -81,6 +82,7 @@ jobs:
           node scripts/smoke-ui13.mjs
           node scripts/smoke-160-host.mjs
           node scripts/smoke-170-host.mjs
+          node scripts/smoke-180-host.mjs
 
   dsh-compat:
     name: DSH ${{ matrix.dsh }} compatibility · Node 22

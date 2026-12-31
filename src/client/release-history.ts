@@ -19,6 +19,15 @@ export interface ReleaseEntry {
 
 export const RELEASE_HISTORY: ReleaseEntry[] = [
   {
+    version: '1.8.0',
+    date: '2026-12-31',
+    highlights: [
+      '本地生图（ComfyUI）：设置里填实例地址（本机 8188 / 远程 / 仙宫云）并测试连接，模型自动出现在生图页（本地 · 模型名）',
+      '本地生图支持文生图 / 图生图（参考图）、尺寸、种子、步数 / CFG / 采样器；结果显示在预览区并自动进入历史与产物库',
+      '本地模型与云端模型共用批量、PK 对比、角色卡、历史回填等流程；不联网、不消耗厂商额度',
+    ],
+  },
+  {
     version: '1.7.0',
     date: '2026-12-30',
     highlights: [

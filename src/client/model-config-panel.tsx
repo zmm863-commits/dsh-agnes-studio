@@ -256,15 +256,52 @@ function DefaultsSection(props: {
   )
 }
 
-// ─── ComfyUI（仙宫云 / 自建）──────────────────────────────────────────────
+// ─── ComfyUI（本地生图）────────────────────────────────────────────────────
+
+interface ComfyDeviceView { name?: string; vram_total?: number; vram_free?: number }
 
 function ComfySection() {
   const [baseUrl, setBaseUrl] = useState('')
   const [token, setToken] = useState('')
   const [checkpoint, setCheckpoint] = useState('')
+  const [checkpoints, setCheckpoints] = useState<string[]>([])
+  const [devices, setDevices] = useState<ComfyDeviceView[]>([])
   const [status, setStatus] = useState('')
+  const [reachable, setReachable] = useState<boolean | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+
+  /** 通知生图页重新拉模型列表（本地 · <checkpoint> 会立即出现）。 */
+  const refreshModels = (): void => {
+    try { window.dispatchEvent(new CustomEvent('agnes-refresh-models')) } catch { /* ignore */ }
+  }
+
+  /** 探活 + 读显卡 + 读 checkpoint 列表（读的是已保存的配置）。 */
+  const probeSaved = useCallback(async (): Promise<void> => {
+    try {
+      const resp = await fetch('/agnes-studio/api/comfy/status', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+      const data = await resp.json() as { ok?: boolean; detail?: string; devices?: unknown }
+      setReachable(data.ok === true)
+      setStatus(data.detail ?? '')
+      const devs = Array.isArray(data.devices)
+        ? (data.devices as unknown[]).filter((d): d is ComfyDeviceView => d !== null && typeof d === 'object')
+        : []
+      setDevices(devs)
+      if (data.ok !== true) return
+      const cResp = await fetch('/agnes-studio/api/comfy/checkpoints', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+      const cData = await cResp.json() as { ok?: boolean; checkpoints?: string[]; error?: string }
+      if (cData.ok === true && Array.isArray(cData.checkpoints)) {
+        setCheckpoints(cData.checkpoints)
+        if (cData.checkpoints.length === 0) {
+          setStatus(t('连接正常，但没有读到模型：请先在 ComfyUI 的 models/checkpoints 放一个 checkpoint'))
+        }
+      } else if (typeof cData.error === 'string' && cData.error !== '') {
+        setError(cData.error)
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t('连接失败'))
+    }
+  }, [])
 
   useEffect(() => {
     void (async () => {
@@ -273,60 +310,103 @@ function ComfySection() {
         const data = await resp.json() as { baseUrl?: string; checkpoint?: string; hasToken?: boolean }
         setBaseUrl(data.baseUrl ?? '')
         setCheckpoint(data.checkpoint ?? '')
-        setStatus(data.hasToken === true ? t('已保存令牌') : '')
+        setToken('')
+        if ((data.baseUrl ?? '') !== '') {
+          // 已配置：进设置页自动探一次，不用再点测试
+          await probeSaved()
+        } else {
+          setStatus(t('还没配置：点「用本机 8188」再点「测试并读取模型」'))
+        }
       } catch { /* 读不到就当未配置 */ }
     })()
-  }, [])
+  }, [probeSaved])
+
+  const persist = useCallback(async (): Promise<void> => {
+    const resp = await fetch('/agnes-studio/api/comfy/config', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ baseUrl: baseUrl.trim(), token, checkpoint }),
+    })
+    const data = await resp.json() as { ok?: boolean; error?: string }
+    if (!resp.ok || data.ok !== true) throw new Error(data.error ?? `HTTP ${resp.status}`)
+    setToken('')
+  }, [baseUrl, token, checkpoint])
 
   const save = useCallback(async () => {
     setBusy(true); setError('')
     try {
-      const resp = await fetch('/agnes-studio/api/comfy/config', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ baseUrl, token, checkpoint }),
-      })
-      const data = await resp.json() as { ok?: boolean; error?: string }
-      if (!resp.ok || data.ok !== true) throw new Error(data.error ?? `HTTP ${resp.status}`)
-      setToken('')
+      await persist()
       setStatus(t('已保存'))
+      refreshModels()
     } catch (e) {
       setError(e instanceof Error ? e.message : t('保存失败'))
     } finally { setBusy(false) }
-  }, [baseUrl, token, checkpoint])
+  }, [persist])
 
-  const probe = useCallback(async () => {
+  const probeAndFetch = useCallback(async () => {
     setBusy(true); setError('')
     try {
-      const resp = await fetch('/agnes-studio/api/comfy/status', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
-      const data = await resp.json() as { ok?: boolean; detail?: string }
-      setStatus(data.detail ?? '')
+      // 测试前先保存当前地址 / 令牌：状态接口读的是宿主已保存的配置
+      await persist()
+      await probeSaved()
+      refreshModels()
     } catch (e) {
       setError(e instanceof Error ? e.message : t('连接失败'))
     } finally { setBusy(false) }
-  }, [])
+  }, [persist, probeSaved])
 
-  return createElement('div', { className: 'agnes-section' },
-    createElement('div', { className: 'agnes-section-title' }, t('ComfyUI（可选）')),
+  const useLocal = (): void => { setBaseUrl('http://127.0.0.1:8188') }
+  const options = checkpoint === '' || checkpoints.includes(checkpoint) ? checkpoints : [checkpoint, ...checkpoints]
+
+  return createElement('div', { className: 'agnes-section', 'data-agnes-comfy-section': '' },
+    createElement('div', { className: 'agnes-section-title' }, t('ComfyUI（本地生图）')),
     createElement('div', { style: HINT },
-      t('填了就能用本机的 ComfyUI / 仙宫云实例出图。密钥只存本机，不发给浏览器。')),
+      t('本机或远程的 ComfyUI 实例。填好地址并测试连接后，它的模型会出现在「生图」页的模型下拉里（本地 · 模型名），出图只在本机 / 你的实例上跑。令牌只存本机，不发给浏览器。')),
     error !== '' && createElement('div', { className: 'agnes-mcfg-note' }, error),
-    status !== '' && createElement('div', { className: 'agnes-mcfg-note' }, status),
+    status !== ''
+      ? createElement('div', {
+          className: 'agnes-mcfg-note',
+          'data-agnes-comfy-status': reachable === true ? 'ok' : reachable === false ? 'fail' : '',
+        }, (reachable === false ? '⚠ ' : '') + status)
+      : null,
+    devices.length > 0
+      ? createElement('div', { className: 'agnes-mcfg-note' }, t('显卡：{0}', [devices.map((d) => {
+          const name = typeof d.name === 'string' && d.name !== '' ? d.name : 'GPU'
+          const bytes = Number(d.vram_total)
+          return Number.isFinite(bytes) && bytes > 0 ? `${name} · ${(bytes / 1024 / 1024 / 1024).toFixed(1)}GB` : name
+        }).join('；')]))
+      : null,
+    reachable === false
+      ? createElement('div', { className: 'agnes-mcfg-note' },
+          t('没连上 ComfyUI：本机装好后运行 python main.py --listen 127.0.0.1（默认端口 8188），或填远程 / 仙宫云地址 + 令牌。'))
+      : null,
     createElement('div', { className: 'agnes-mcfg-row' },
       createElement('input', {
-        className: 'agnes-input', placeholder: t('实例地址，例如 https://xxx.x-gpu.com'),
+        className: 'agnes-input', placeholder: 'http://127.0.0.1:8188',
         value: baseUrl, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setBaseUrl(e.target.value),
       }),
+      createElement('button', { className: 'agnes-btn agnes-btn-ghost', disabled: busy, onClick: useLocal }, t('用本机 8188')),
       createElement('input', {
         className: 'agnes-input', placeholder: t('访问令牌（可空）'), type: 'password',
         value: token, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setToken(e.target.value),
       }),
-      createElement('input', {
-        className: 'agnes-input', placeholder: t('默认 checkpoint 名'),
-        value: checkpoint, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setCheckpoint(e.target.value),
-      }),
-      createElement('button', { className: 'agnes-btn agnes-btn-primary', disabled: busy, onClick: () => { void save() } }, t('保存')),
-      createElement('button', { className: 'agnes-btn agnes-btn-secondary', disabled: busy, onClick: () => { void probe() } }, t('测试')),
     ),
+    createElement('div', { className: 'agnes-mcfg-row' },
+      createElement('select', {
+        className: 'agnes-input agnes-comfy-checkpoint',
+        'aria-label': t('默认 checkpoint（可选）'),
+        value: checkpoint,
+        onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setCheckpoint(e.target.value),
+      },
+        createElement('option', { value: '' }, t('默认 checkpoint（可选，由生图页下拉决定）')),
+        ...options.map(ck => createElement('option', { key: ck, value: ck }, ck)),
+      ),
+      createElement('button', { className: 'agnes-btn agnes-btn-primary', disabled: busy, onClick: () => { void save() } }, t('保存')),
+      createElement('button', { className: 'agnes-btn agnes-btn-secondary', disabled: busy, onClick: () => { void probeAndFetch() } }, busy ? t('连接中…') : t('测试并读取模型')),
+    ),
+    checkpoints.length > 0
+      ? createElement('div', { className: 'agnes-mcfg-note', 'data-agnes-comfy-models': String(checkpoints.length) },
+          t('读到 {0} 个模型，已同步到生图页的模型下拉（本地 · 模型名）。', [checkpoints.length]))
+      : null,
   )
 }
 

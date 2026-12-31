@@ -66,7 +66,7 @@ dsh plugin --profile web add dsh-agnes-studio
 
 ## 界面
 
-18 个入口（17 个功能页 + 设置页）。以下 32 张为真机实拍（1280×735 桌面 29 张 + 390×844 手机 3 张；含 1.7.0 角色卡 / 导出 EPUB / 视频截 GIF / 侧栏快捷入口、1.6.0 多模型 PK / 链接解析 / 素材库合成 GIF，1.5.0 全屏图片查看器与手机界面）。
+18 个入口（17 个功能页 + 设置页）。以下 34 张为真机实拍（1280×735 桌面 31 张 + 390×844 手机 3 张；含 1.8.0 本地生图（ComfyUI）、1.7.0 角色卡 / 导出 EPUB / 视频截 GIF / 侧栏快捷入口、1.6.0 多模型 PK / 链接解析 / 素材库合成 GIF，1.5.0 全屏图片查看器与手机界面）。
 
 | 🎨 生图 | 🎬 生视频 |
 |---|---|
@@ -95,6 +95,17 @@ dsh plugin --profile web add dsh-agnes-studio
 | 📕 封面 | ✨ 提示词 |
 |---|---|
 | ![📕 封面](screenshots/13-cover.png) | ![✨ 提示词](screenshots/14-prompt.png) |
+
+### 1.8 新增：本地生图（ComfyUI）
+
+- **本地生图来源**：设置 → ComfyUI（本地生图）填实例地址（本机默认 `http://127.0.0.1:8188`，远程 / 仙宫云照旧兼容，令牌只存本机）→ 点「测试并读取模型」显示 ComfyUI 版本、显卡 / 显存与 checkpoint 列表 → 保存。它的模型会立刻出现在「生图」页的模型下拉里（`本地 · 模型名`），并带「本地」标签。
+- **文生图 / 图生图**：按生图页的提示词、尺寸 / 比例、种子、步数、CFG、采样器 / 采样调度组 ComfyUI workflow（只用内置节点：KSampler / CheckpointLoaderSimple / CLIPTextEncode / EmptyLatentImage / VAEDecode / SaveImage）；带参考图时第一张作为底图上传 `upload/image`，走 LoadImage → ImageScale → VAEEncode → KSampler（denoise 0.65）。
+- **与现有生图流程共用**：批量、多模型 PK（可与云端模型同屏对比）、角色卡套用、历史回填、灯箱 / 下载、场景写回都能用本地模型；生成结果直接保存到 `dataRoot/agent/images/comfy-*.png`，随媒体路由提供并自动进入产物库；不走 `/api/proxy`、不消耗任何厂商额度。
+- **错误可读**：未配置 / 连不上 / 缺模型 / 尺寸非法 / ComfyUI 执行报错（带节点与异常，如显存不足）/ 超时都有明确提示；实例连不上时模型下拉仍保留已配置的 checkpoint 便于恢复后直接用。
+
+| 本地生图：模型下拉（本地 · local-sd）与生成结果 | 设置 → ComfyUI：状态 / 显卡 / 模型列表 |
+|---|---|
+| ![本地生图](screenshots/33-local-comfy.png) | ![ComfyUI 设置](screenshots/34-comfy-settings.png) |
 
 ### 1.7 新增：角色卡 + 创作台导出 EPUB + GIF 增强 + DSH 0.4 侧栏插槽
 
@@ -193,6 +204,7 @@ dsh plugin --profile web add dsh-agnes-studio
 | ![⚙ 设置](screenshots/15-settings.png) |
 ## 核心特性
 
+- **🖥 本地生图（1.8）** — 接本机 / 局域网 / 仙宫云 ComfyUI：模型自动出现在生图页（本地 · 模型名），文生图 / 图生图，不耗厂商额度
 - **🧑‍🎤 角色卡（1.7）** — 人物提示词 + 参考图存成卡片，生图 / 生视频页一键套用（追加提示词 + 并入参考图）
 - **📚 创作台导出 EPUB（1.7）** — 长篇按章 / 短篇按小节打包电子书，写到 `项目/导出/` 并下载（封面 / 目录 / 作者）
 - **🎞 GIF 增强（1.7）** — 可选最长边与帧率；素材库视频弹层直接截取一段成循环 GIF

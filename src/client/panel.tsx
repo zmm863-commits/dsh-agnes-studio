@@ -564,22 +564,29 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
     setCustomModels(getCustomModels())
 
     // Fetch available models from Host
-    fetchModels().then(models => {
-      const custom = getCustomModels()
-      const imgModels = { ...models.image }
-      const vidModels = { ...models.video }
-      custom.forEach(m => {
-        if (m.type === 'image') imgModels[m.id] = t('{0} (自定义)', [m.name])
-        if (m.type === 'video') vidModels[m.id] = t('{0} (自定义)', [m.name])
-      })
-      setImageModels(imgModels)
-      setVideoModels(vidModels)
-    }).catch(() => {})
+    // 1.8.0：设置页保存 / 测试 ComfyUI 后广播 agnes-refresh-models，让本地模型立即
+    // 出现在生图页下拉里（不必刷新整个页面）。
+    const refreshModels = (): void => {
+      fetchModels().then(models => {
+        const custom = getCustomModels()
+        const imgModels = { ...models.image }
+        const vidModels = { ...models.video }
+        custom.forEach(m => {
+          if (m.type === 'image') imgModels[m.id] = t('{0} (自定义)', [m.name])
+          if (m.type === 'video') vidModels[m.id] = t('{0} (自定义)', [m.name])
+        })
+        setImageModels(imgModels)
+        setVideoModels(vidModels)
+      }).catch(() => {})
+    }
+    refreshModels()
+    window.addEventListener('agnes-refresh-models', refreshModels)
 
     // Fetch vendor key status
     fetchKeyStatus().then(status => {
       if (status.vendors) setVendorStatus(status.vendors)
     }).catch(() => {})
+    return () => { window.removeEventListener('agnes-refresh-models', refreshModels) }
   }, [])
 
   const checkKey = useCallback(async (openWhenMissing: boolean) => {

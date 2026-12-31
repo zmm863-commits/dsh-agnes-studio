@@ -1,5 +1,31 @@
 # 更新日志
 
+## v1.8.0 — 2026-12-31
+
+主题：**本地生图（ComfyUI）接入生图页**。
+
+### 新增
+
+- **本地 ComfyUI 成为生图页的正式模型来源**：设置 → ComfyUI（本地生图）——输入实例地址（本机默认 `http://127.0.0.1:8188`，也支持局域网 / 远程 / 仙宫云，访问令牌只存本机）→ 点「测试并读取模型」显示 ComfyUI 版本、显卡 / 显存与 checkpoint 列表 → 保存 / 选默认 checkpoint。模型会立刻出现在生图页模型下拉里（`comfyui:<checkpoint>`，显示为 `本地 · 模型名`，带「本地」标签），无需刷新页面。
+- **文生图 / 图生图**：按生图页的提示词、尺寸、种子、步数、CFG、采样器 / 采样调度 / 负向词组 ComfyUI workflow（只用内置节点：`KSampler`、`CheckpointLoaderSimple`、`CLIPTextEncode`、`EmptyLatentImage`、`VAEDecode`、`SaveImage`）；带参考图时取第一张作为底图上传到 ComfyUI `/upload/image`，走 `LoadImage → ImageScale → VAEEncode → KSampler`（denoise 0.65）。
+- **与现有流程共用**：批量、多模型 PK（可与云端模型同屏对比）、角色卡套用、历史回填、灯箱 / 下载、场景写回；生成结果保存到 `dataRoot/agent/images/comfy-*.png`，随媒体路由提供并进入产物库。本地生成走 `POST /agnes-studio/api/comfy/generate`，不经过 `/api/proxy`、不消耗任何厂商额度。
+- **宿主模型列表**：`GET /agnes-studio/api/models` 在配置了 ComfyUI 后追加 `comfyui:<checkpoint>` 模型与 `comfyui: { configured, reachable, checkpoints }` 状态（checkpoint 列表 15 秒缓存，探测最多等 1.5 秒）；实例连不上时仍保留已配置的默认 checkpoint，便于恢复后直接用。
+- **图生图参考图解析**：宿主接受 data URL、本插件媒体 URL / dataRoot 相对路径、外网 http(s)（≤ 25MB）；ComfyUI 执行失败会把节点名与异常信息转成可读错误（如显存不足）。
+- 新截图：`33-local-comfy.png`、`34-comfy-settings.png`（真实浏览器 E2E 生成）。
+
+### 验证
+
+- `scripts/smoke-ui18.mjs`（静态断言全过）、`scripts/smoke-180-host.mjs`（起协议级假 ComfyUI + host-harness：模型列表 / 文生图 workflow 字段 / 图生图上传与节点 / 错误分支，全过）、`scripts/e2e-180.mjs`（真实浏览器 mock 后端：设置向导 / 本地模型生成 / 图生图 / 错误展示，全过 + 无 pageerror）。
+- `npm run bundle`、`style-audit --check` 通过；已有冒烟与 e2e 复跑通过。
+
+### 限制
+
+- 需要用户自行安装并启动 ComfyUI、准备 checkpoint 模型；插件不内置推理运行时、不自动下载模型（本机无 GPU / 未装 ComfyUI 时无法验证真实出图，本轮用协议级假 ComfyUI 验证 HTTP 契约与 workflow 结构）。
+- 只用 ComfyUI 内置节点：暂不支持 ControlNet / LoRA / 局部重绘 / 自定义节点；图生图只取第一张参考图，重绘幅度固定 0.65（界面暂不可调）。
+- 批量 / PK 中每个本地模型各提交一次 ComfyUI 任务（串行）；工作流进度无分步上报，界面为不确定进度；客户端取消只停止等待，ComfyUI 侧可能继续跑完当前任务。
+- 生成文件以 ComfyUI 返回的图片保存（PNG 内可能带 ComfyUI 自己的 workflow 元数据），不额外写插件的 `.agnes.png` 元数据侧车。
+- 本地模型的耗时取决于你的显卡 / 模型：CPU 上 SD1.5 级每张约几十秒到一两分钟，SDXL / Flux 建议用独立显卡。
+
 ## v1.7.0 — 2026-12-30
 
 主题：**角色卡 + 创作台导出 EPUB + GIF 增强 + DSH 0.4 侧栏插槽**。
