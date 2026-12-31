@@ -7,11 +7,11 @@
 ### 新增
 
 - **设置 → ComfyUI（本地生图）新增「本地生图 · 一键准备」**：选平台（NVIDIA 显卡 / Intel 核显）→ 点「一键准备（ComfyUI + 推荐模型）」，宿主自动完成：下载 ComfyUI 官方便携版（NVIDIA 约 1.88GB / Intel 约 1.34GB，GitHub Release latest 直链）→ 用随包 `7zr.exe` 解压 → 启动便携版自带的 Python → 轮询 `/system_stats` 就绪 → 从国内源下载模型到 `ComfyUI/models` → 写入地址与默认模型 → 生图页自动出现并选中「本地 · 模型名」。任务有阶段 / 进度百分比 / 字节 / 取消；状态落盘，页面刷新可续看，宿主重启后中断的任务会标注失败并提示重试。
-- **Linux（含容器版 DSH）一键安装流程**：Linux x86_64 宿主上设置页多出 **CPU（无显卡）** 平台，并按本机硬件自动默认选中（NVIDIA：`/dev/nvidia*` 或 `nvidia-smi`；Intel：`/sys/class/drm` 厂商 `0x8086`；否则 CPU）。点「一键准备（Python + ComfyUI + 推荐模型）」后，在 `dataRoot/localgen/install` 自动完成：
+- **Linux（含容器版 DSH）一键安装流程**：Linux x86_64 宿主上设置页多出 **CPU（无显卡）** 平台，并按本机硬件自动默认选中：NVIDIA 需可用的 `/dev/nvidia0`；Intel 需 `/dev/dri/renderD*` 且 `/sys/class/drm` 厂商 `0x8086`；否则 CPU（容器只暴露宿主 sysfs、未映射设备节点时不会误判有显卡）。点「一键准备（Python + ComfyUI + 推荐模型）」后，在 `dataRoot/localgen/install` 自动完成：
   1. 下载并解压 **独立 Python 3.12.16**（python-build-standalone，南京大学镜像；不依赖系统 Python / pip / venv，Debian 12 容器里也能装）；
   2. 下载并解压 **ComfyUI v0.50 源码**（Gitee 镜像优先，ghproxy / gh-proxy / GitHub 回退）；
   3. 用独立 Python 的 pip 从清华源装 **uv**，再用 uv 从 **SJTU 镜像**装 PyTorch（NVIDIA = cu130、Intel = xpu、CPU = cpu；PyTorch 官方回退）；
-  4. 用 uv 安装 ComfyUI requirements（清华主源 + 阿里云 / 腾讯云补充源；约束文件固定 torch / torchvision，防止依赖解析换错变体）；
+  4. 用 uv 安装 ComfyUI requirements（清华主源 + 阿里云 / 腾讯云补充源；约束文件固定 torch / torchvision，防止依赖解析换错变体）；下载遇 **429 限流 / 5xx / 网络抖动**原地退避重试（3s / 12s / 27s，`.part` 续传），不直接失败；
   5. 写入 `localgen-linux.json` + `python_embeded/python` 符号链接 → 启动（CPU 加 `--cpu`，不带 `--windows-standalone-build`）→ 下载模型 → 写 ComfyUI 配置。
   无对应硬件时选 NVIDIA / Intel 会返回可读提示（引导选 CPU 或映射设备），不会误装；Linux 上 7z 手动安装入口隐藏。下载器对 Gitee 用 curl UA 规避反爬、识别 HTML 响应并自动回退下一源。
 - **模型预设（ModelScope / hf-mirror，失败自动回退）**：
@@ -28,12 +28,13 @@
 - `scripts/smoke-191-linux-host.mjs`（31 项）：Linux 分支真实 HTTP + 真实 tar 解包 + 假独立 Python / 假 uv / 假 ComfyUI 源码 / 假 ComfyUI 服务——三平台、CPU 检测、无 N 卡 / Intel 时拒装、拒 7z、一键准备全命令断言（pip 装 uv 走清华、uv 装 PyTorch 走 SJTU CPU、requirements 三源 + 约束、符号链接 / 元数据、启动 `--cpu` 不带 `--windows-standalone-build`）、SD1.5 + LCM 生成、停止 / 启动 / 定位目录。
 - `scripts/e2e-190.mjs`（26 项）：真实浏览器 + 宿主接口 mock——Windows 平台切换、可点击链接、一键准备进度、自动选本地模型、单独下载 SD1.5 + LCM（512×512）、停止 / 启动 / 日志、失败提示；全程无 pageerror。
 - `scripts/e2e-191-linux.mjs`（18 项）：真实浏览器 + mock Linux 状态——三平台按钮、CPU 默认选中与检测行、GitHub / Gitee 链接、无 7z 行、Linux 说明、一键准备阶段（download-python → install-runtime → done）、自动选 SD1.5 + LCM、512×512、截图 37；全程无 pageerror。
-- `scripts/smoke-ui19.mjs`（40 项）；`npm run bundle`、`style-audit --check`、完整 `npm test`（39 个脚本）复跑通过。
-- **真实 Linux CPU 端到端验证**（本机 Debian 12 容器版 DSH，14 核 CPU，无显卡，独立 harness + 临时数据目录）：一键准备（CPU + SD1.5 + LCM）从开始到完成 **546 秒（约 9 分 6 秒）**——独立 Python 3.12.16（约 8 秒）、ComfyUI 源码（约 7 秒）、PyTorch 2.16.0+cpu（SJTU）、ComfyUI 依赖（清华主源 + 阿里云 / 腾讯云补充，约 4–5 分钟）、ComfyUI 启动就绪（约 5 秒）、SD1.5（2.0GB）+ LCM（129MB）从 ModelScope / hf-mirror 下载（约 3 分 20 秒）。**512×512、4 步真实出图**：英文提示词第一张 **61.7 秒**（含首次模型加载；采样 4 步约 43 秒）、热启动后约 **50 秒级**；中文提示词在 SD1.5 上出现乱码 / 跑偏（因此补了英文默认负向词与界面提示）；真实出图样例存于 `docs/localgen-linux-sd15-real.png`。
+- `scripts/smoke-ui19.mjs`（41 项）；`npm run bundle`、`style-audit --check`、完整 `npm test`（39 个脚本）复跑通过。
+- **真实 Linux CPU 端到端验证**（本机 Debian 12 容器版 DSH，14 核 CPU，无显卡，独立 harness + 临时数据目录）：一键准备（CPU + SD1.5 + LCM）从开始到完成 **546 秒（约 9 分 6 秒）**——独立 Python 3.12.16（约 8 秒）、ComfyUI 源码（约 7 秒）、PyTorch 2.16.0+cpu（SJTU）、ComfyUI 依赖（清华主源 + 阿里云 / 腾讯云补充，约 4–5 分钟）、ComfyUI 启动就绪（约 5 秒）、SD1.5（2.0GB）+ LCM（129MB）从 ModelScope / hf-mirror 下载（约 3 分 20 秒）。**512×512、4 步真实出图**：英文提示词第一张 **61.7 秒**（含首次模型加载；采样 4 步约 43 秒）、热启动后约 **53 秒**（52.7 秒）；中文提示词在 SD1.5 上出现乱码 / 跑偏（因此补了英文默认负向词与界面提示）；真实出图样例存于 `docs/localgen-linux-sd15-real.png`。
+- **本机 live 数据目录实测安装**：`/dsh/agnes-studio/localgen/install` 已按同一流程装好（CPU + SD1.5 + LCM），真实出图 **57.2 秒**（512×512、4 步、英文提示词，样例 `docs/localgen-linux-live-sd15.png`）。时间分布：独立 Python / 源码 / uv 约 5 秒；PyTorch 安装 + 导入探测约 3 分钟；ComfyUI 依赖安装约 5.5 分钟；ComfyUI 启动约 1 分钟；模型下载（含 hf-mirror 429 退避重试与 `.part` 续传）约 4 分钟；整段约 13 分钟（live `/dsh` 卷的 I/O 比临时目录慢）。live 预装时旧宿主进程（仍跑旧 1.9.0 构建）会抢占 `job.json`，因此安装任务改在隔离数据目录（只把 `installDir` 指向 live 安装目录）完成，属测试方式，不影响单宿主正常使用。
 
 ### 限制
 
-- 一键流程支持 **Windows 与 Linux（x86_64）**；macOS / 其他架构只显示手动说明与链接。
+- 一键流程支持 **Windows 与 Linux（x86_64）**；macOS / 其他架构只显示手动说明与链接。容器里必须映射真实设备节点（NVIDIA `/dev/nvidia0` 或 Intel `/dev/dri/renderD*`）才会被识别为有显卡；只暴露宿主 sysfs 时按 CPU 处理。
 - **Linux CPU 路径已真实端到端验证**（本机容器版 DSH，无显卡）；**Linux NVIDIA（cu130）与 Intel（xpu）变体未在真实显卡上验证**（本机无显卡）；容器需映射 `/dev/nvidia*`（NVIDIA）或 `/dev/dri`（Intel）才能检测到硬件，否则可选 CPU。真实显卡的驱动 / 显存 / 出图耗时需在目标机器确认。
 - **尚未在真实 Windows + NVIDIA / Intel 核显上实机验证**；本轮按官方便携版结构、官方 ComfyUI 模板、协议级测试与 Linux CPU 实机验证。
 - Intel 核显需 Arc 系 / Core Ultra 的 Arc 核显（官方 XPU 支持）；老款 Iris Xe 可能只能回退 CPU 或跑不动；核显 / CPU 出图速度取决于硬件规格。

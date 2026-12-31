@@ -23,7 +23,7 @@ import {
   closeSync, createWriteStream, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync,
   renameSync, rmSync, statSync, statfsSync, symlinkSync, unlinkSync, writeFileSync,
 } from 'node:fs'
-import { spawn, spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { createServer } from 'node:net'
 import { dirname, isAbsolute, join, resolve, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -61,9 +61,9 @@ export interface LinuxHardware {
 let linuxHardwareCache: LinuxHardware | null = null
 
 /**
- * Linux 上检测 NVIDIA / Intel 显卡：NVIDIA 看 /dev/nvidia* 或 nvidia-smi；Intel 看
- * /sys/class/drm/cardN/device/vendor == 0x8086（Arc / Core Ultra 核显）。都没有就 CPU。
- * 容器里 /dev/dri、/dev/nvidia 需要由宿主机映射进来；没映射时按 CPU 处理并提示。
+ * Linux 上检测 NVIDIA / Intel 显卡：NVIDIA 需要 /dev/nvidia0；Intel 需要 /dev/dri/renderD*
+ * 且对应的 /sys/class/drm/cardN/device/vendor == 0x8086（Arc / Core Ultra 核显）。都没有就 CPU。
+ * 容器里只暴露宿主 sysfs、没映射 /dev/dri 或 /dev/nvidia* 时按 CPU 处理并提示。
  */
 export function detectLinuxHardware(): LinuxHardware {
   if (hostOS() !== 'linux') return { platform: 'cpu', nvidia: false, intel: false, detail: '非 Linux' }
@@ -72,24 +72,24 @@ export function detectLinuxHardware(): LinuxHardware {
     return { platform: forced, nvidia: forced === 'nvidia', intel: forced === 'intel', detail: '测试指定硬件' }
   }
   if (linuxHardwareCache !== null) return linuxHardwareCache
+  // 必须同时有「容器 / 宿主里可用的设备节点」才算有显卡：容器可能只暴露宿主 sysfs
+  // （/sys/class/drm 能看到 Intel），但没映射 /dev/dri，实际无法用 GPU。
   let nvidia = false
-  try { nvidia = existsSync('/dev/nvidia0') || existsSync('/dev/nvidiactl') } catch { /* ignore */ }
-  if (!nvidia) {
-    try {
-      const r = spawnSync('nvidia-smi', ['-L'], { timeout: 3000, stdio: 'ignore' })
-      if (r.status === 0) nvidia = true
-    } catch { /* ignore */ }
-  }
+  try { nvidia = existsSync('/dev/nvidia0') } catch { /* ignore */ }
   let intel = false
   try {
-    for (const entry of readdirSync('/sys/class/drm')) {
-      if (!/^(card|renderD)\d+$/.test(entry)) continue
-      try {
-        const vendor = readFileSync(`/sys/class/drm/${entry}/device/vendor`, 'utf8').trim().toLowerCase()
-        if (vendor === '0x8086') { intel = true; break }
-      } catch { /* ignore */ }
+    const dri = existsSync('/dev/dri') ? readdirSync('/dev/dri') : []
+    const hasRender = dri.some(entry => /^renderD\d+$/.test(entry))
+    if (hasRender) {
+      for (const entry of readdirSync('/sys/class/drm')) {
+        if (!/^(card|renderD)\d+$/.test(entry)) continue
+        try {
+          const vendor = readFileSync(`/sys/class/drm/${entry}/device/vendor`, 'utf8').trim().toLowerCase()
+          if (vendor === '0x8086') { intel = true; break }
+        } catch { /* ignore */ }
+      }
     }
-  } catch { /* /sys 不可读（容器限制）→ 不当作有 Intel 显卡 */ }
+  } catch { /* /dev/dri 或 /sys 不可读 → 不当作有 Intel 显卡 */ }
   const platform: LocalPlatform = nvidia ? 'nvidia' : intel ? 'intel' : 'cpu'
   const detail = nvidia ? '检测到 NVIDIA 显卡' : intel ? '检测到 Intel 显卡/核显' : '未检测到 NVIDIA / Intel 显卡，使用 CPU'
   linuxHardwareCache = { platform, nvidia, intel, detail }
@@ -365,6 +365,11 @@ async function downloadOne(
 }
 
 /** 依次尝试每个国内源；都失败时抛出汇总错误。 */
+/** 可退避重试的下载错误：限流 429、服务端 5xx、网络抖动（换源前先原地重试，.part 会续传）。 */
+function isRetryableDownloadError(message: string): boolean {
+  return /HTTP (429|5\d\d)|fetch failed|ECONNRESET|ETIMEDOUT|EPIPE|socket|network|terminated/i.test(message)
+}
+
 async function downloadWithFallback(
   urls: Array<{ label: string; url: string }>,
   dest: string,
@@ -374,13 +379,22 @@ async function downloadWithFallback(
   if (urls.length === 0) throw new Error('没有可用的下载地址')
   const errors: string[] = []
   for (const item of urls) {
-    try {
-      await downloadOne(item.url, dest, signal, onProgress)
-      return
-    } catch (error) {
-      if (signal.aborted) throwIfAborted(signal)
-      const msg = error instanceof Error ? error.message : String(error)
-      errors.push(`${item.label}：${msg}`)
+    // 每个源最多 4 次（首次 + 3 次退避重试：3s / 12s / 27s）；429 限流与 5xx 往往稍等即可恢复
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      try {
+        await downloadOne(item.url, dest, signal, onProgress)
+        return
+      } catch (error) {
+        if (signal.aborted) throwIfAborted(signal)
+        const msg = error instanceof Error ? error.message : String(error)
+        if (isRetryableDownloadError(msg) && attempt < 4) {
+          await new Promise<void>((resolve) => setTimeout(resolve, attempt * attempt * 3000))
+          if (signal.aborted) throwIfAborted(signal)
+          continue
+        }
+        errors.push(`${item.label}：${msg}`)
+        break
+      }
     }
   }
   throw new Error(`下载失败：${errors.join('；')}`)
@@ -814,10 +828,10 @@ export function startBootstrapJob(input: { platform?: LocalPlatform; presetId?: 
   if (os === 'linux' && (platform === 'nvidia' || platform === 'intel')) {
     const hw = detectLinuxHardware()
     if (platform === 'nvidia' && !hw.nvidia) {
-      return { ok: false, error: '没有检测到 NVIDIA 显卡（/dev/nvidia0 或 nvidia-smi）；请选择「CPU（无显卡）」，或先在宿主机装好驱动并把 /dev/nvidia* 映射进容器' }
+      return { ok: false, error: '没有检测到 NVIDIA 显卡（需要容器 / 宿主里可用的 /dev/nvidia0）；请选择「CPU（无显卡）」，或先在宿主机装好驱动并把 /dev/nvidia* 映射进容器' }
     }
     if (platform === 'intel' && !hw.intel) {
-      return { ok: false, error: '没有检测到 Intel 显卡 / 核显（/dev/dri 与 Intel DRM 设备）；请选择「CPU（无显卡）」，或确认已把 /dev/dri 映射进容器并装好 Intel GPU 驱动' }
+      return { ok: false, error: '没有检测到 Intel 显卡 / 核显（需要 /dev/dri/renderD* 且 DRM 厂商为 Intel 0x8086）；请选择「CPU（无显卡）」，或确认已把 /dev/dri 映射进容器并装好 Intel GPU 驱动' }
     }
   }
   saveLocalGenConfig({ platform })
@@ -1105,7 +1119,7 @@ async function ensureLinuxInstalled(job: LocalGenJob, rootRaw: string, platform:
     if (['cpu', 'nvidia', 'intel'].some(v => v !== platform && existsSync(join(dir, `.agnes-torch-${v}.json`)))) {
       updateJob(job, { phase: 'install-runtime', message: '正在切换 PyTorch 版本…', file: 'PyTorch' })
       try {
-        await runCommand(job, uv, ['pip', 'uninstall', '--python', py, 'torch', 'torchvision'], { message: '正在切换 PyTorch 版本…', timeoutMs: 120_000, signal })
+        await runCommand(job, uv, ['pip', 'uninstall', '--python', py, 'torch', 'torchvision'], { message: '正在切换 PyTorch 版本…', timeoutMs: 120_000, signal, env: { UV_LINK_MODE: 'copy' } })
       } catch (error) { if (signal.aborted) throw error }
     }
     let installed = false
@@ -1115,7 +1129,7 @@ async function ensureLinuxInstalled(job: LocalGenJob, rootRaw: string, platform:
       try {
         await runCommand(job, uv, ['pip', 'install', '--python', py, 'torch', 'torchvision', '--index-url', index.url], {
           message: `正在安装 PyTorch（${variantLabel}，首次需下载约 0.5–3GB；${index.label}）…`,
-          timeoutMs: 45 * 60 * 1000, signal,
+          timeoutMs: 45 * 60 * 1000, signal, env: { UV_LINK_MODE: 'copy' },
         })
         installed = true
         break
@@ -1142,7 +1156,7 @@ async function ensureLinuxInstalled(job: LocalGenJob, rootRaw: string, platform:
   reqArgs.push('--constraint', constraints)
   await runCommand(job, uv, reqArgs, {
     message: '正在安装 ComfyUI 依赖（约 1GB；主源清华，阿里云 / 腾讯云补充）…',
-    timeoutMs: 45 * 60 * 1000, signal, phase: 'install-runtime', file: 'ComfyUI 依赖',
+    timeoutMs: 45 * 60 * 1000, signal, env: { UV_LINK_MODE: 'copy' }, phase: 'install-runtime', file: 'ComfyUI 依赖',
   })
   // 6. 元数据 + python_embeded/python 链接
   updateJob(job, { phase: 'install-runtime', message: '正在完成 Linux 运行环境配置…', file: undefined })

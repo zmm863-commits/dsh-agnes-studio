@@ -99,11 +99,11 @@ dsh plugin --profile web add dsh-agnes-studio
 ### 1.9 新增：本地生图 · 一键准备（Windows NVIDIA / Intel 核显 + Linux CPU / NVIDIA / Intel，模型走国内源）
 
 - **一键准备（Windows）**：设置 → ComfyUI（本地生图）→「本地生图 · 一键准备」。选平台（NVIDIA 显卡 / Intel 核显）→ 点「一键准备（ComfyUI + 推荐模型）」：宿主自动下载 ComfyUI 官方便携版（NVIDIA 约 1.9GB / Intel 约 1.3GB，GitHub Release latest 直链）→ 用随包附带的 `7zr.exe` 解压到 `dataRoot/localgen/install` → 启动便携版自带的 Python → 等 `/system_stats` 就绪 → 从国内源下载模型到 `ComfyUI/models` → 写入 ComfyUI 地址与默认模型 → 生图页自动出现并选中「本地 · 模型名」。任务有阶段 / 进度 / 取消，失败会显示具体原因；页面刷新能续看进度。
-- **一键准备（Linux，含容器版 DSH）**：Linux 宿主（x86_64）会多出第三个平台 **CPU（无显卡）**，并按本机硬件自动默认选中——检测 NVIDIA（`/dev/nvidia0` / `nvidia-smi`）、Intel（`/sys/class/drm` 厂商 `0x8086`），都没有就选 CPU。点「一键准备（Python + ComfyUI + 推荐模型）」，插件在 `dataRoot/localgen/install` 里自动完成：
+- **一键准备（Linux，含容器版 DSH）**：Linux 宿主（x86_64）会多出第三个平台 **CPU（无显卡）**，并按本机硬件自动默认选中——检测 NVIDIA（容器 / 宿主里可用的 `/dev/nvidia0`）、Intel（`/dev/dri/renderD*` 且 `/sys/class/drm` 厂商 `0x8086`），都没有就选 CPU。**只看到宿主 sysfs 但没映射 `/dev/dri` / `/dev/nvidia*` 的容器按 CPU 处理**（不会把用不了的显卡当成可用）。点「一键准备（Python + ComfyUI + 推荐模型）」，插件在 `dataRoot/localgen/install` 里自动完成：
   1. 下载并解压 **独立 Python 3.12.16**（python-build-standalone，南京大学镜像；不依赖系统 Python / pip / venv，容器里也能用）；
   2. 下载 **ComfyUI v0.50 源码**（Gitee 镜像优先，ghproxy / gh-proxy / GitHub 回退）并解压；
   3. 用独立 Python 的 pip 从清华源装 **uv**，再用 uv 从 **SJTU 镜像**装 PyTorch（NVIDIA = cu130 版、Intel = XPU 版、CPU = CPU 版；PyTorch 官方源回退）；
-  4. 用 uv 安装 ComfyUI requirements（清华主源 + 阿里云 / 腾讯云补充源，并用约束文件固定 torch / torchvision 版本，避免被换成别的变体）；
+  4. 用 uv 安装 ComfyUI requirements（清华主源 + 阿里云 / 腾讯云补充源，并用约束文件固定 torch / torchvision 版本，避免被换成别的变体）；下载遇到 **429 限流 / 5xx / 网络抖动**会原地退避重试（3s / 12s / 27s，`.part` 续传），不直接失败；
   5. 写入 `localgen-linux.json` 与 `python_embeded/python` 符号链接 → 启动（CPU 自动加 `--cpu`）→ 从国内源下载模型 → 写入 ComfyUI 地址与默认模型。
   全部装在插件数据目录（默认 `/dsh/agnes-studio/localgen/install`），随数据卷保留；不 `apt`、不改系统 Python。Linux 下选 NVIDIA / Intel 却没检测到对应硬件时会给出可读提示并引导选 CPU 或映射设备，不会硬装错变体。
 - **两套模型（国内源，失败自动回退）**：
@@ -123,7 +123,7 @@ dsh plugin --profile web add dsh-agnes-studio
 
 限制（如实说明）：
 - **一键流程支持 Windows 与 Linux（x86_64）**；macOS / 其他架构目前不显示一键按钮，只给手动配置说明与链接。
-- **Linux CPU 路径已在本机真实端到端验证**（Debian 12 容器版 DSH、14 核 CPU、无显卡）：独立 Python 3.12.16 + ComfyUI v0.50 + PyTorch 2.16.0+cpu + 依赖 + SD1.5/LCM 全部从国内源装好（安装 + 下载模型约 **9 分 6 秒**；其中依赖安装约 4–5 分钟，SD1.5 约 2GB 从 ModelScope 约 3 分多钟）；512×512、4 步 CPU 用英文提示词出第一张图约 **62 秒**、热启动后约 **53 秒**（中文提示词第一次 70.9 秒但 SD1.5 会出乱码，见下方限制）；预览 / 生成结果保存在 `dataRoot/agent/images`。
+- **Linux CPU 路径已在本机真实端到端验证**（Debian 12 容器版 DSH、14 核 CPU、无显卡）：临时数据目录里独立 Python 3.12.16 + ComfyUI v0.50 + PyTorch 2.16.0+cpu + 依赖 + SD1.5/LCM 全部从国内源装好（安装 + 下载模型约 **9 分 6 秒**；其中依赖安装约 4–5 分钟，SD1.5 约 2GB 从 ModelScope 约 3 分多钟）；512×512、4 步 CPU 用英文提示词出第一张图约 **62 秒**、热启动后约 **53 秒**（中文提示词第一次 70.9 秒但 SD1.5 会出乱码，见下方限制）；预览 / 生成结果保存在 `dataRoot/agent/images`。本机 live 数据目录 `/dsh/agnes-studio/localgen/install` 也已按同一流程装好（CPU + SD1.5 + LCM，ComfyUI 端口 8189 运行中；live 依赖安装约 5.5 分钟、首张出图 **57.2 秒**；整段安装约 13 分钟，受 `/dsh` 卷 I/O 影响比临时目录慢）。
 - **Linux NVIDIA（CUDA 13）与 Intel（XPU）变体尚未在真实显卡上验证**：本机无显卡。请求已按官方文档分别指向 SJTU 镜像的 `cu130` / `xpu` PyTorch 索引，容器需映射 `/dev/nvidia*` 或 `/dev/dri` 才能检测到对应硬件；否则可选 CPU。真实显卡上的驱动 / 显存 / 出图耗时需要你在目标 Linux 机器上跑一遍确认。
 - **Windows 路径尚未在真实 Windows + N 卡 / Intel 核显上实机验证**：用协议级假 ComfyUI、假便携版模板、假 7z 与真实浏览器 mock 覆盖了链路、workflow 字段与界面；真实的 Windows 解压、驱动 / xpu 初始化、首次加载与出图耗时需要你在目标机器上跑一遍确认。
 - Intel 核显需是 **Arc 系 / Core Ultra 的 Arc 核显**（官方 XPU 支持）；老款 Iris Xe 不在官方支持范围，可能只能回退 CPU 或跑不动。核显 / CPU 出图速度取决于硬件规格。

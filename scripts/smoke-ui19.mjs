@@ -49,6 +49,7 @@ check('模型走国内源：ModelScope + hf-mirror（含回退 URL），不使�
   && presets.includes('https://hf-mirror.com/Comfy-Org/Flux-2-Klein-4B/resolve/main/split_files/diffusion_models/flux-2-klein-4b.safetensors')
   && presets.includes('https://hf-mirror.com/latent-consistency/lcm-lora-sdv1-5/resolve/main/pytorch_lora_weights.safetensors')
   && !/https:\/\/huggingface\.co\/[^'\s]+\/resolve\//.test(presets))
+check('下载重试：429 / 5xx / 网络错误原地退避重试（3s / 12s / 27s，.part 续传），HTML 反爬不重试直接换源', /isRetryableDownloadError/.test(lg) && /HTTP \(429/.test(lg) && /attempt <= 4/.test(lg) && /attempt \* attempt \* 3000/.test(lg) && /errors\.push/.test(lg))
 check('许可写清楚：Apache-2.0 / CreativeML OpenRAIL-M / MIT（含许可链接）',
   presets.includes('Apache-2.0（可商用）') && presets.includes('CreativeML OpenRAIL-M（SD1.5）+ MIT（LCM LoRA）') && presets.includes('licenseUrl'))
 
@@ -124,11 +125,11 @@ check('Linux 安装源全部国内优先：NJU 独立 Python 3.12、Gitee / gh-p
   && presets.includes('https://pypi.tuna.tsinghua.edu.cn/simple') && presets.includes('https://mirrors.aliyun.com/pypi/simple') && presets.includes('https://mirrors.cloud.tencent.com/pypi/simple'))
 check('Linux 引擎：独立 Python 解压 → 源码解压 → uv → PyTorch（变体索引）→ requirements（约束 torch 版本）→ 元数据 + 符号链接',
   /ensureLinuxInstalled/.test(lg) && /LINUX_PYTHON\.filename/.test(lg)
-  && /linuxComfySources/.test(lg) && /--constraint/.test(lg) && /writeLinuxMeta/.test(lg) && /symlinkSync/.test(lg) && /localgen-linux\.json/.test(lg))
+  && /linuxComfySources/.test(lg) && /UV_LINK_MODE: 'copy'/.test(lg) && /--constraint/.test(lg) && /writeLinuxMeta/.test(lg) && /symlinkSync/.test(lg) && /localgen-linux\.json/.test(lg))
 check('Linux 启动参数：kind=linux 时不带 --windows-standalone-build，CPU 加 --cpu',
   /info\.kind === 'linux'/.test(lg) && /\.\.\.\(info\.platform === 'cpu' \? \['--cpu'\] : \[\]\)/.test(lg) && /--listen', '127\.0\.0\.1', '--port', String\(port\)/.test(lg))
-check('Linux 硬件探测：NVIDIA（/dev/nvidia* 或 nvidia-smi）/ Intel（DRM vendor 0x8086）/ 否则 CPU；无对应硬件时拒绝并引导 CPU',
-  /export function detectLinuxHardware/.test(lg) && /\/dev\/nvidia0/.test(lg) && /nvidia-smi/.test(lg) && /0x8086/.test(lg) && /没有检测到 NVIDIA 显卡/.test(lg) && /没有检测到 Intel 显卡/.test(lg) && /AGNES_LOCALGEN_FORCE_HARDWARE/.test(lg))
+check('Linux 硬件探测：NVIDIA 需 /dev/nvidia0；Intel 需 /dev/dri/renderD* + DRM vendor 0x8086（仅宿主 sysfs 不算）；否则 CPU',
+  /export function detectLinuxHardware/.test(lg) && /\/dev\/nvidia0/.test(lg) && /hasRender/.test(lg) && /\/dev\/dri/.test(lg) && /0x8086/.test(lg) && /没有检测到 NVIDIA 显卡/.test(lg) && /没有检测到 Intel 显卡/.test(lg) && /AGNES_LOCALGEN_FORCE_HARDWARE/.test(lg))
 check('Linux 校验：不支持 7z 便携包；平台允许 cpu；模拟 win32 仅测试用', /Linux 版由「一键准备」自动下载并安装/.test(lg) && /不支持 7z 便携包/.test(lg) && /value === 'cpu'/.test(lg) && /AGNES_LOCALGEN_OS/.test(lg))
 check('Linux 状态：linux / supportedOS / detectedPlatform / hardwareDetail / Linux 平台列表（kind=linux）/ linuxInstall 镜像信息',
   /linux: isLinux/.test(lg) && /supportedOS: osKind === 'win32' \|\| osKind === 'linux'/.test(lg) && /detectedPlatform: detected === null \? undefined : detected\.platform/.test(lg) && /LOCAL_LINUX_PLATFORMS/.test(lg) && /linuxInstall: isLinux \?/.test(lg))
