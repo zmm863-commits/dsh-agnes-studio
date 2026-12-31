@@ -256,6 +256,17 @@ function DefaultsSection(props: {
   )
 }
 
+/** 实验性功能徽标（ComfyUI / 本地生图）。 */
+function ExperimentalBadge(): unknown {
+  return createElement('span', {
+    className: 'agnes-badge', 'data-agnes-experimental': '',
+    style: {
+      marginLeft: '8px', fontSize: '10px', fontWeight: 'normal', verticalAlign: 'middle',
+      color: '#f0b35a', borderColor: 'rgba(240, 179, 90, 0.5)', background: 'rgba(240, 179, 90, 0.12)',
+    },
+  }, t('实验性'))
+}
+
 // ─── ComfyUI 本地生图 · 一键准备（1.9.0）────────────────────────────────────
 
 /** 与宿主 getLocalGenState() 对齐的前端视图。 */
@@ -519,11 +530,13 @@ function LocalGenSection(props: { onReady: (opts?: { preferredModel?: string; ba
     : ''
 
   return createElement('div', { 'data-agnes-localgen-section': '', style: { marginBottom: '12px' } },
-    createElement('div', { className: 'agnes-section-title' }, t('本地生图 · 一键准备')),
+    createElement('div', { className: 'agnes-section-title' }, t('本地生图 · 一键准备'), createElement(ExperimentalBadge)),
     createElement('div', { style: HINT },
       isLinux
         ? t('不会装 ComfyUI 也能用：选平台 → 点一键准备，插件自动下载独立 Python 3.12、ComfyUI 源码、PyTorch 与依赖（国内源优先），启动后从国内源下载模型并填好地址和模型；完成后生图页直接出现「本地 · 模型名」。装在插件数据目录，容器版 DSH 也能用（随数据卷保留）。')
         : t('不会装 ComfyUI 也能用：选平台 → 点一键准备，插件自动下载官方 ComfyUI 便携版和国内源模型，解压、启动、填好地址和模型；完成后生图页直接出现「本地 · 模型名」。')),
+    createElement('div', { className: 'agnes-mcfg-note', 'data-agnes-experimental-note': '', style: { marginTop: '4px' } },
+      t('本地生图（ComfyUI）为实验性功能：结果、速度与稳定性取决于本机硬件 / 模型 / 驱动；未来会继续探索更多本地化实验。')),
 
     !canInstall
       ? createElement('div', { className: 'agnes-mcfg-note', 'data-agnes-not-windows': '' },
@@ -838,10 +851,10 @@ function ComfySection() {
   }, [probeSaved])
 
   return createElement('div', { className: 'agnes-section', 'data-agnes-comfy-section': '' },
-    createElement('div', { className: 'agnes-section-title' }, t('ComfyUI（本地生图）')),
+    createElement('div', { className: 'agnes-section-title' }, t('ComfyUI（本地生图）'), createElement(ExperimentalBadge)),
     createElement(LocalGenSection, { onReady: onLocalGenReady }),
     createElement('div', { style: HINT },
-      t('本机或远程的 ComfyUI 实例。填好地址并测试连接后，它的模型会出现在「生图」页的模型下拉里（本地 · 模型名），出图只在本机 / 你的实例上跑。令牌只存本机，不发给浏览器。')),
+      t('本机或远程的 ComfyUI 实例（实验性功能，未来会继续探索更多本地化实验）。填好地址并测试连接后，它的模型会出现在「生图」页的模型下拉里（本地 · 模型名），出图只在本机 / 你的实例上跑。令牌只存本机，不发给浏览器。')),
     error !== '' && createElement('div', { className: 'agnes-mcfg-note' }, error),
     status !== ''
       ? createElement('div', {

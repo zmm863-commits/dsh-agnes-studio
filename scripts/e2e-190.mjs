@@ -334,6 +334,16 @@ await sleep(800)
 // ═══ A. 设置页：平台 / 链接 / 一键准备 ═══
 await openTab(page, 'settings')
 await page.waitForSelector('[data-agnes-localgen-section]', { timeout: 15000 })
+const expUi190 = await page.evaluate(() => {
+  const seg = document.querySelector('[data-agnes-localgen-section]')
+  const comfy = document.querySelector('[data-agnes-comfy-section]')
+  return {
+    titleBadge: (seg?.querySelector('.agnes-section-title [data-agnes-experimental]')?.textContent || '').trim(),
+    comfyBadge: (comfy?.querySelector('.agnes-section-title [data-agnes-experimental]')?.textContent || '').trim(),
+    note: seg?.querySelector('[data-agnes-experimental-note]')?.textContent || '',
+  }
+})
+check('ComfyUI 标注实验性：两处标题徽标 + 实验性说明（未来会继续探索更多本地化实验）', expUi190.titleBadge.includes('实验性') && expUi190.comfyBadge.includes('实验性') && expUi190.note.includes('实验性功能') && expUi190.note.includes('本地化实验'), JSON.stringify(expUi190))
 const sec0 = await page.evaluate(() => {
   const el = document.querySelector('[data-agnes-localgen-section]')
   const link = el?.querySelector('[data-agnes-comfy-download="nvidia"]')
@@ -384,10 +394,12 @@ const imgUi1 = await page.evaluate(() => ({
   options: [...document.querySelectorAll('.agnes-model-select option')].map((o) => ({ v: o.value, t: (o.textContent || '').trim() })),
   value: document.querySelector('.agnes-model-select')?.value || '',
   info: document.querySelector('.agnes-model-info')?.textContent || '',
+  hint: document.querySelector('[data-agnes-local-experimental-hint]')?.textContent || '',
   activeSize: document.querySelector('.agnes-size-btn.active')?.textContent || '',
 }))
 check('生图页模型下拉出现本地 FLUX.2 模型并自动选中', imgUi1.value === 'comfyui:local-flux2-klein-4b' && imgUi1.options.some((o) => o.v === 'comfyui:local-flux2-klein-4b' && o.t.includes('本地 · FLUX.2 Klein 4B')), JSON.stringify({ value: imgUi1.value, options: imgUi1.options }))
-check('选中本地模型显示「本地」标签（不是付费/免费）', imgUi1.info.includes('本地') && !imgUi1.info.includes('付费') && !imgUi1.info.includes('免费'), imgUi1.info)
+check('选中本地模型显示「本地 · 实验性」标签（不是付费/免费）', imgUi1.info.includes('本地') && imgUi1.info.includes('实验性') && !imgUi1.info.includes('付费') && !imgUi1.info.includes('免费'), imgUi1.info)
+check('生图页本地模型提示实验性 + 未来探索本地化实验', imgUi1.hint.includes('实验性功能') && imgUi1.hint.includes('本地化实验'), imgUi1.hint.slice(0, 200))
 check('FLUX.2 默认尺寸为 1024×1024', imgUi1.activeSize.replace('×', 'x') === '1024x1024', imgUi1.activeSize)
 
 // 截图 35（设置页：NVIDIA 一键准备完成）

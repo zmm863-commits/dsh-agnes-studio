@@ -69,7 +69,7 @@ export function ModelSelector(props: ModelSelectorProps): unknown {
   const { kind, models, value, imageSize, onValueChange, onSizesChange, onImageSizeChange } = props
   const displayName = models[value] || value
   const free = value.startsWith('agnes-')
-  // 1.8.0 · 本地 ComfyUI 模型（comfyui:<checkpoint>）：标「本地」，不要误标成「付费」
+  // 1.8.0 · 本地 ComfyUI 模型（comfyui:<checkpoint>）：标「本地 · 实验性」，不要误标成「付费」
   const local = value.startsWith('comfyui:')
 
   return createElement('div', { className: 'agnes-section' },
@@ -97,7 +97,7 @@ export function ModelSelector(props: ModelSelectorProps): unknown {
       free
         ? createElement('span', { className: 'agnes-model-tag agnes-model-tag-free' }, t('免费'))
         : local
-          ? createElement('span', { className: 'agnes-model-tag agnes-model-tag-free' }, t('本地'))
+          ? createElement('span', { className: 'agnes-model-tag agnes-model-tag-free' }, t('本地 · 实验性'))
           : createElement('span', { className: 'agnes-model-tag' }, t('付费')),
       createElement('span', { style: { marginLeft: '6px', fontSize: '12px', color: 'var(--ag-text-3, #6e80a3)' } }, displayName),
     ),

@@ -28,6 +28,9 @@ const index = read('src/index.ts')
 const engine = read('src/comfyui-engine.ts')
 const mcfg = read('src/client/model-config-panel.tsx')
 const panel = read('src/client/panel.tsx')
+const selector = read('src/client/selector-sections.tsx')
+const workspace = read('src/client/image-video-workspace.tsx')
+const relhist = read('src/client/release-history.ts')
 const studio = read('src/client/studio.ts')
 const en = read('src/client/i18n-en-d.ts')
 const built = existsSync(join(root, 'lib', 'client.js')) ? read('lib/client.js') : ''
@@ -115,6 +118,20 @@ check('client 构建产物含本地生图一键准备 UI 标记', built.includes
 check('host 构建产物含 localgen 路由 / 预设 / workflow', hostBuilt.includes('/agnes-studio/api/localgen') && hostBuilt.includes('localgen') && hostBuilt.includes('Flux2Scheduler') && hostBuilt.includes('LoraLoader'))
 check('版本 1.9.0：package / asset-meta / release-history 同步', pkg.version === '1.9.0' && read('src/asset-meta.ts').includes("PLUGIN_VERSION = '1.9.0'") && read('src/client/release-history.ts').includes("version: '1.9.0'"))
 check('测试脚本与 CI 纳入 1.9.0：smoke-ui19 / smoke-190-host / e2e-190', existsSync(join(root, 'scripts', 'smoke-ui19.mjs')) && existsSync(join(root, 'scripts', 'smoke-190-host.mjs')) && existsSync(join(root, 'scripts', 'e2e-190.mjs')))
+
+// ── E2. 实验性功能标注（2027-01-01 发布要求）────────────────────────────────
+check('ComfyUI / 本地生图标注实验性：标题徽标 + 说明「实验性功能…未来会继续探索更多本地化实验」',
+  /function ExperimentalBadge/.test(mcfg) && /'data-agnes-experimental': ''/.test(mcfg)
+  && /createElement\(ExperimentalBadge\)/.test(mcfg) && /data-agnes-experimental-note/.test(mcfg)
+  && /本地生图（ComfyUI）为实验性功能/.test(mcfg) && /未来会继续探索更多本地化实验/.test(mcfg)
+  && /ComfyUI（本地生图）为实验性功能|ComfyUI）为实验性功能|实验性功能，未来会继续探索更多本地化实验/.test(mcfg)
+  && /t\('本地生图 · 一键准备'\), createElement\(ExperimentalBadge\)/.test(mcfg)
+  && /t\('ComfyUI（本地生图）'\), createElement\(ExperimentalBadge\)/.test(mcfg))
+check('本地模型标签「本地 · 实验性」；生图页提示实验性 + 未来探索本地化实验 + SD1.5 英文提示',
+  /t\('本地 · 实验性'\)/.test(selector) && /data-agnes-local-experimental-hint/.test(workspace)
+  && /未来会继续探索更多本地化实验/.test(workspace) && /data-agnes-local-english-hint/.test(workspace)
+  && /只认英文/.test(workspace))
+check('实验性英译 + 版本历史实验性要点', en.includes('"实验性": "Experimental"') && en.includes('"本地 · 实验性": "Local · Experimental"') && en.includes('experimental feature') && /实验性功能/.test(relhist) && /本地化实验/.test(relhist))
 
 // ── F. Linux 一键安装（1.9.0 增补）──────────────────────────────────────────
 check('Linux 三平台：NVIDIA / Intel / CPU（无显卡）；CPU 推荐 SD1.5 + LCM', /'cpu'/.test(presets) && /LOCAL_LINUX_PLATFORMS/.test(presets) && presets.includes("label: 'CPU（无显卡）'") && /recommendedFor: \['intel', 'cpu'\]/.test(presets) && /platform === 'nvidia' \? 'flux2-klein-4b' : 'sd15-lcm'/.test(presets))

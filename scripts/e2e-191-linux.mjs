@@ -281,6 +281,16 @@ await waitFor(page, () => {
 await sleep(800)
 await openTab(page, 'settings')
 await page.waitForSelector('[data-agnes-localgen-section]', { timeout: 15000 })
+const expUi191 = await page.evaluate(() => {
+  const seg = document.querySelector('[data-agnes-localgen-section]')
+  const comfy = document.querySelector('[data-agnes-comfy-section]')
+  return {
+    titleBadge: (seg?.querySelector('.agnes-section-title [data-agnes-experimental]')?.textContent || '').trim(),
+    comfyBadge: (comfy?.querySelector('.agnes-section-title [data-agnes-experimental]')?.textContent || '').trim(),
+    note: seg?.querySelector('[data-agnes-experimental-note]')?.textContent || '',
+  }
+})
+check('ComfyUI 标注实验性：两处标题徽标 + 实验性说明（未来会继续探索更多本地化实验）', expUi191.titleBadge.includes('实验性') && expUi191.comfyBadge.includes('实验性') && expUi191.note.includes('实验性功能') && expUi191.note.includes('本地化实验'), JSON.stringify(expUi191))
 
 // ── A. Linux / CPU 界面 ──────────────────────────────────────────────────────
 const ui0 = await page.evaluate(() => {
@@ -344,11 +354,13 @@ const img = await page.evaluate(() => ({
   value: document.querySelector('.agnes-model-select')?.value || '',
   options: [...document.querySelectorAll('.agnes-model-select option')].map((o) => ({ v: o.value, t: (o.textContent || '').trim() })),
   info: document.querySelector('.agnes-model-info')?.textContent || '',
+  hint: document.querySelector('[data-agnes-local-experimental-hint]')?.textContent || '',
   activeSize: document.querySelector('.agnes-size-btn.active')?.textContent || '',
   sizes: [...document.querySelectorAll('.agnes-size-btn')].map((b) => b.textContent),
 }))
 check('生图页自动选中本地 SD1.5 + LCM 模型', img.value === 'comfyui:local-sd15-lcm' && img.options.some((o) => o.v === 'comfyui:local-sd15-lcm' && o.t.includes('本地 · SD1.5 + LCM')), JSON.stringify({ value: img.value, options: img.options }))
-check('显示「本地」标签（不是付费 / 免费）', img.info.includes('本地') && !img.info.includes('付费') && !img.info.includes('免费'), img.info)
+check('显示「本地 · 实验性」标签（不是付费 / 免费）', img.info.includes('本地') && img.info.includes('实验性') && !img.info.includes('付费') && !img.info.includes('免费'), img.info)
+check('生图页提示：本地生图为实验性功能 + 未来探索本地化实验 + SD1.5 只认英文', img.hint.includes('实验性功能') && img.hint.includes('本地化实验') && img.hint.includes('只认英文'), img.hint.slice(0, 220))
 check('默认尺寸 512×512（CPU / 核显省时间）', img.activeSize.replace('×', 'x') === '512x512' && img.sizes.some((s) => s.replace('×', 'x') === '512x512'), JSON.stringify({ active: img.activeSize, sizes: img.sizes }))
 
 // ── D. 截图 37 ────────────────────────────────────────────────────────────────

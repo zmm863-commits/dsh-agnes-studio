@@ -1217,10 +1217,17 @@ export function ImageVideoWorkspace(props: ImageVideoWorkspaceProps): unknown {
               : t('描述你想要生成的视频...\n\n例如：雨后的未来城市街道，霓虹灯倒映在地面，一辆银色跑车缓慢驶过，电影级运镜'),
             rows: 5,
           }),
-          // 本地 ComfyUI 的 SD1.5 等模型用 CLIP 文本编码器，只认英文；中文提示词会出乱码 / 跑偏。
-          tab === 'image' && selectedImageModel.startsWith('comfyui:') && selectedImageModel !== 'comfyui:local-flux2-klein-4b'
-            ? createElement('div', { className: 'agnes-hint', 'data-agnes-local-english-hint': '', style: { marginTop: '4px' } },
-                t('本地 ComfyUI 模型（SD1.5 等）的文本编码器只认英文：中文提示词会出现乱码或跑偏，请改用英文描述；FLUX.2 Klein 4B 与云端模型支持中文。'))
+          // 本地 ComfyUI（实验性）：所有本地模型都提示实验性；SD1.5 等 CLIP 模型另提示只认英文。
+          tab === 'image' && selectedImageModel.startsWith('comfyui:')
+            ? createElement('div', {
+                className: 'agnes-hint', 'data-agnes-local-experimental-hint': '',
+                'data-agnes-local-english-hint': selectedImageModel !== 'comfyui:local-flux2-klein-4b' ? '' : undefined,
+                style: { marginTop: '4px' },
+              },
+              t('本地生图（ComfyUI）为实验性功能，效果与速度取决于本机硬件；未来会继续探索更多本地化实验。'),
+              selectedImageModel !== 'comfyui:local-flux2-klein-4b'
+                ? t('SD1.5 等本地模型的文本编码器只认英文，中文提示词会出乱码或跑偏，请改用英文描述；FLUX.2 Klein 4B 与云端模型支持中文。')
+                : '')
             : null,
           // 1.4.0 D4：提示词里的 {{变量}} → 变量面板（填值；CSV 批量的同名列优先）
           promptVariables.length > 0
