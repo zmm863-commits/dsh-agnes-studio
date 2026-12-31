@@ -65,6 +65,7 @@ check('解压：优先随包 7zr.exe，按 -o<目录> 解压，失败带输出�
 check('启动：Windows 便携版走 --windows-standalone-build；Linux 独立安装走 --cpu；占用端口自动换',
   /info\.kind === 'linux'/.test(lg) && /'--windows-standalone-build'/.test(lg) && /'--cpu'/.test(lg) && /launchArgs/.test(lg)
   && /async function pickPort/.test(lg) && /comfyStatus\(\{ baseUrl, token: '', checkpoint: '' \}, 1500\)/.test(lg))
+check('启动等待：上限 300 秒（慢盘 / 首启 >2 分钟）+ 等待心跳（秒数 + 日志尾行）写进任务 message', /const START_WAIT_MS = 300_000/.test(lg) && /onProgress\?: \(elapsedSec: number, lastLogLine: string\)/.test(lg) && /reportProgress/.test(lg) && /已等 \$\{elapsedSec\} 秒/.test(lg))
 check('任务状态落盘：一次一个任务、阶段/进度/失败原因/取消、宿主重启中断可识别',
   /writeJobFile/.test(lg) && /已有本地生图任务在进行中/.test(lg) && /任务被宿主重启中断/.test(lg) && /cancelLocalGenJob/.test(lg) && /phase: 'download-model'/.test(lg))
 check('便携版识别：python_embeded + ComfyUI/main.py；NVIDIA / Intel 目录名与启动脚本；仅匹配平台',

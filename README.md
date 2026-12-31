@@ -104,7 +104,7 @@ dsh plugin --profile web add dsh-agnes-studio
   2. 下载 **ComfyUI v0.50 源码**（Gitee 镜像优先，ghproxy / gh-proxy / GitHub 回退）并解压；
   3. 用独立 Python 的 pip 从清华源装 **uv**，再用 uv 从 **SJTU 镜像**装 PyTorch（NVIDIA = cu130 版、Intel = XPU 版、CPU = CPU 版；PyTorch 官方源回退）；
   4. 用 uv 安装 ComfyUI requirements（清华主源 + 阿里云 / 腾讯云补充源，并用约束文件固定 torch / torchvision 版本，避免被换成别的变体）；下载遇到 **429 限流 / 5xx / 网络抖动**会原地退避重试（3s / 12s / 27s，`.part` 续传），不直接失败；
-  5. 写入 `localgen-linux.json` 与 `python_embeded/python` 符号链接 → 启动（CPU 自动加 `--cpu`）→ 从国内源下载模型 → 写入 ComfyUI 地址与默认模型。
+  5. 写入 `localgen-linux.json` 与 `python_embeded/python` 符号链接 → 启动（CPU 自动加 `--cpu`；等待上限 **300 秒**，等待期间任务消息每 1.5 秒刷新「已等 N 秒 + 日志尾行」，慢盘冷启动可能需要 1–3 分钟）→ 从国内源下载模型 → 写入 ComfyUI 地址与默认模型。
   全部装在插件数据目录（默认 `/dsh/agnes-studio/localgen/install`），随数据卷保留；不 `apt`、不改系统 Python。Linux 下选 NVIDIA / Intel 却没检测到对应硬件时会给出可读提示并引导选 CPU 或映射设备，不会硬装错变体。
 - **两套模型（国内源，失败自动回退）**：
   - **NVIDIA 默认：FLUX.2 Klein 4B** —— 4 步、1024×1024、Apache-2.0（可商用），官方称是 FLUX 系列最快；约 13GB 显存（RTX 3090 / 4070 及以上），下载约 15.4GB。workflow 用 ComfyUI 核心节点：`UNETLoader` + `CLIPLoader(flux2)` + `VAELoader` + `Flux2Scheduler` + `CFGGuider` + `SamplerCustomAdvanced`；当前仅文生图（带参考图会明确提示）。
@@ -129,6 +129,7 @@ dsh plugin --profile web add dsh-agnes-studio
 - Intel 核显需是 **Arc 系 / Core Ultra 的 Arc 核显**（官方 XPU 支持）；老款 Iris Xe 不在官方支持范围，可能只能回退 CPU 或跑不动。核显 / CPU 出图速度取决于硬件规格。
 - FLUX.2 Klein 4B 约 13GB 显存，8GB N 卡不适用；未接 fp4 文本编码器 / GGUF 量化，暂不支持它的图生图 / 多参考编辑。
 - **SD1.5 + LCM 只认英文提示词**（CLIP 文本编码器）：中文提示词会出现乱码 / 跑偏；已把默认负向词改为英文，并在设置页与生图页（选中本地 SD1.5 时）提示用英文。FLUX.2 Klein 4B 与云端模型支持中文。
+- **慢盘冷启动**：容器 / 慢卷（如本机 `/dsh`）上 ComfyUI 首次启动（导入 torch）实测需要 **2–3 分钟**；启动等待上限已从 120 秒放宽到 **300 秒**并显示等待进度（已等秒数 + 日志尾行）。若之前 120 秒超时留下「启动失败」提示，等 ComfyUI 真正就绪后再点一次「一键准备」即可秒级完成（会复用已在运行的实例并写好地址）。
 
 ### 1.8 新增：本地生图（ComfyUI）
 

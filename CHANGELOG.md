@@ -12,7 +12,7 @@
   2. 下载并解压 **ComfyUI v0.50 源码**（Gitee 镜像优先，ghproxy / gh-proxy / GitHub 回退）；
   3. 用独立 Python 的 pip 从清华源装 **uv**，再用 uv 从 **SJTU 镜像**装 PyTorch（NVIDIA = cu130、Intel = xpu、CPU = cpu；PyTorch 官方回退）；
   4. 用 uv 安装 ComfyUI requirements（清华主源 + 阿里云 / 腾讯云补充源；约束文件固定 torch / torchvision，防止依赖解析换错变体）；下载遇 **429 限流 / 5xx / 网络抖动**原地退避重试（3s / 12s / 27s，`.part` 续传），不直接失败；
-  5. 写入 `localgen-linux.json` + `python_embeded/python` 符号链接 → 启动（CPU 加 `--cpu`，不带 `--windows-standalone-build`）→ 下载模型 → 写 ComfyUI 配置。
+  5. 写入 `localgen-linux.json` + `python_embeded/python` 符号链接 → 启动（CPU 加 `--cpu`，不带 `--windows-standalone-build`；**等待上限 300 秒**，等待中每 1.5 秒刷新任务消息「已等 N 秒 + 日志尾行」）→ 下载模型 → 写 ComfyUI 配置。
   无对应硬件时选 NVIDIA / Intel 会返回可读提示（引导选 CPU 或映射设备），不会误装；Linux 上 7z 手动安装入口隐藏。下载器对 Gitee 用 curl UA 规避反爬、识别 HTML 响应并自动回退下一源。
 - **模型预设（ModelScope / hf-mirror，失败自动回退）**：
   - NVIDIA 推荐 **FLUX.2 Klein 4B**：4 步、1024×1024、Apache-2.0；ComfyUI 核心节点 `UNETLoader` + `CLIPLoader(flux2)` + `VAELoader` + `Flux2Scheduler` + `CFGGuider` + `SamplerCustomAdvanced`；下载约 15.4GB、约 13GB 显存（RTX 3090 / 4070 及以上）；当前仅文生图（带参考图会返回可读提示）。
@@ -28,9 +28,10 @@
 - `scripts/smoke-191-linux-host.mjs`（31 项）：Linux 分支真实 HTTP + 真实 tar 解包 + 假独立 Python / 假 uv / 假 ComfyUI 源码 / 假 ComfyUI 服务——三平台、CPU 检测、无 N 卡 / Intel 时拒装、拒 7z、一键准备全命令断言（pip 装 uv 走清华、uv 装 PyTorch 走 SJTU CPU、requirements 三源 + 约束、符号链接 / 元数据、启动 `--cpu` 不带 `--windows-standalone-build`）、SD1.5 + LCM 生成、停止 / 启动 / 定位目录。
 - `scripts/e2e-190.mjs`（26 项）：真实浏览器 + 宿主接口 mock——Windows 平台切换、可点击链接、一键准备进度、自动选本地模型、单独下载 SD1.5 + LCM（512×512）、停止 / 启动 / 日志、失败提示；全程无 pageerror。
 - `scripts/e2e-191-linux.mjs`（18 项）：真实浏览器 + mock Linux 状态——三平台按钮、CPU 默认选中与检测行、GitHub / Gitee 链接、无 7z 行、Linux 说明、一键准备阶段（download-python → install-runtime → done）、自动选 SD1.5 + LCM、512×512、截图 37；全程无 pageerror。
-- `scripts/smoke-ui19.mjs`（41 项）；`npm run bundle`、`style-audit --check`、完整 `npm test`（39 个脚本）复跑通过。
+- `scripts/smoke-ui19.mjs`（42 项）；`npm run bundle`、`style-audit --check`、完整 `npm test`（39 个脚本）复跑通过。
 - **真实 Linux CPU 端到端验证**（本机 Debian 12 容器版 DSH，14 核 CPU，无显卡，独立 harness + 临时数据目录）：一键准备（CPU + SD1.5 + LCM）从开始到完成 **546 秒（约 9 分 6 秒）**——独立 Python 3.12.16（约 8 秒）、ComfyUI 源码（约 7 秒）、PyTorch 2.16.0+cpu（SJTU）、ComfyUI 依赖（清华主源 + 阿里云 / 腾讯云补充，约 4–5 分钟）、ComfyUI 启动就绪（约 5 秒）、SD1.5（2.0GB）+ LCM（129MB）从 ModelScope / hf-mirror 下载（约 3 分 20 秒）。**512×512、4 步真实出图**：英文提示词第一张 **61.7 秒**（含首次模型加载；采样 4 步约 43 秒）、热启动后约 **53 秒**（52.7 秒）；中文提示词在 SD1.5 上出现乱码 / 跑偏（因此补了英文默认负向词与界面提示）；真实出图样例存于 `docs/localgen-linux-sd15-real.png`。
 - **本机 live 数据目录实测安装**：`/dsh/agnes-studio/localgen/install` 已按同一流程装好（CPU + SD1.5 + LCM），真实出图 **57.2 秒**（512×512、4 步、英文提示词，样例 `docs/localgen-linux-live-sd15.png`）。时间分布：独立 Python / 源码 / uv 约 5 秒；PyTorch 安装 + 导入探测约 3 分钟；ComfyUI 依赖安装约 5.5 分钟；ComfyUI 启动约 1 分钟；模型下载（含 hf-mirror 429 退避重试与 `.part` 续传）约 4 分钟；整段约 13 分钟（live `/dsh` 卷的 I/O 比临时目录慢）。live 预装时旧宿主进程（仍跑旧 1.9.0 构建）会抢占 `job.json`，因此安装任务改在隔离数据目录（只把 `installDir` 指向 live 安装目录）完成，属测试方式，不影响单宿主正常使用。
+- **重启后真实环境测试（2026-12-31 18:05–18:12 HKT）**：用户重启 DSH（新构建生效）后点「一键准备」，在 `/dsh` 上 ComfyUI 冷启动超过原 120 秒上限：任务被判超时（`ComfyUI 进程已启动（端口 8188），但 120 秒内还没就绪`），同时 `comfyui/config.json` 仍指向旧端口 8189，页面看起来「一直不动」。修复：启动等待上限升至 **300 秒**，等待期间每 1.5 秒更新任务消息（已等秒数 + 日志尾行）。ComfyUI 随后就绪；live 上再次触发「一键准备」在 **240ms** 内复用运行中实例并写好 `baseUrl=127.0.0.1:8188`，live 真实出图成功（`/dsh/agnes-studio/agent/images/comfy-mybem01r-0.png`，样例 `docs/localgen-linux-after-restart-sd15.png`）。
 
 ### 限制
 
@@ -40,6 +41,7 @@
 - Intel 核显需 Arc 系 / Core Ultra 的 Arc 核显（官方 XPU 支持）；老款 Iris Xe 可能只能回退 CPU 或跑不动；核显 / CPU 出图速度取决于硬件规格。
 - FLUX.2 Klein 4B 约 13GB 显存，8GB N 卡不适用；未接 fp4 文本编码器 / GGUF 量化；不支持它的图生图 / 多参考编辑。
 - **SD1.5 + LCM 只认英文提示词**（CLIP 文本编码器）：中文提示词会出乱码 / 跑偏；已改用英文默认负向词并在设置页 / 生图页提示；FLUX.2 与云端模型支持中文。
+- **慢盘冷启动**：容器 / 慢卷（如 `/dsh`）上 ComfyUI 首次启动（导入 torch）实测要 2–3 分钟，启动等待上限已放宽到 300 秒并显示进度；早先 120 秒超时后，等实例就绪再点一次「一键准备」会复用运行中实例并秒级完成（实测 240ms）。
 - 模型从 ModelScope / hf-mirror 下载（15.4GB / 2.2GB），受网络与磁盘余量影响；ComfyUI 官方包不在本仓库 Release 重传：Windows 给官方 GitHub 直链，Linux 用独立 Python + 源码 + PyTorch 国内源自动安装。
 - 取消会在下载 / 解压 / 命令执行阶段生效，但已下载 / 已解压的部分不会自动清理；应用内下载支持 `.part` + Range 续传。Linux 已安装的 Python / 源码 / torch 标记会复用，失败重试不会全部重来。
 

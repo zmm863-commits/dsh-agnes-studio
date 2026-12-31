@@ -38,7 +38,8 @@ import {
 } from './localgen-presets.js'
 
 const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const START_WAIT_MS = 120_000
+// 启动等待上限：容器 / 慢盘（如 /dsh 卷）上首次导入 torch 可能超过 2 分钟，2026-12-31 实测一键准备 120 秒超时；放宽到 300 秒
+const START_WAIT_MS = 300_000
 
 /**
  * 当前宿主系统（win32 / linux / other）。
@@ -683,11 +684,32 @@ export interface StartLocalComfyResult {
 }
 
 /** 启动本机 ComfyUI 便携版并等它就绪（写入 comfy 配置）。 */
-export async function startLocalComfy(opts: { platform?: LocalPlatform; waitMs?: number } = {}): Promise<StartLocalComfyResult> {
+export async function startLocalComfy(opts: {
+  platform?: LocalPlatform
+  waitMs?: number
+  /** 等待期间约每 1.5 秒回调一次（已等待秒数 + 日志尾行），给任务 message 做心跳。 */
+  onProgress?: (elapsedSec: number, lastLogLine: string) => void
+} = {}): Promise<StartLocalComfyResult> {
   const config = loadLocalGenConfig()
   if (opts.platform !== undefined) saveLocalGenConfig({ platform: opts.platform })
   const platform = opts.platform ?? config.platform
   const waitMs = Math.max(5_000, Math.min(START_WAIT_MS, opts.waitMs ?? START_WAIT_MS))
+  const startedAt = Date.now()
+  let lastProgressAt = 0
+  const reportProgress = (): void => {
+    if (opts.onProgress === undefined) return
+    const now = Date.now()
+    if (now - lastProgressAt < 1500) return
+    lastProgressAt = now
+    const elapsedSec = Math.max(1, Math.round((now - startedAt) / 1000))
+    let lastLine = ''
+    try {
+      const clean = tailLog(600).replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '').replace(/\r/g, '\n')
+      const lines = clean.split('\n').map(l => l.trim()).filter(l => l !== '' && !/^\d+%\|/.test(l) && !l.startsWith('0%'))
+      lastLine = (lines[lines.length - 1] ?? '').slice(-90)
+    } catch { /* ignore */ }
+    opts.onProgress!(elapsedSec, lastLine)
+  }
   const info = detectPortableInDir(config.installDir, platform) ?? detectPortableInDir(config.installDir)
   if (info === null) {
     return { ok: false, detail: '还没有安装 ComfyUI 便携版：先在设置页点「一键准备」，或选择已有 ComfyUI 目录' }
@@ -704,6 +726,7 @@ export async function startLocalComfy(opts: { platform?: LocalPlatform; waitMs?:
         writeComfyBaseUrl(baseUrl)
         return { ok: true, detail: st.detail, port: current.port, ready: true, pid: current.pid }
       }
+      reportProgress()
       await delay(800)
     }
     return { ok: false, detail: `ComfyUI 进程已在运行（端口 ${current.port}）但还没响应：${lastDetail}（可稍后重试或查看启动日志）`, port: current.port, pid: current.pid }
@@ -750,8 +773,10 @@ export async function startLocalComfy(opts: { platform?: LocalPlatform; waitMs?:
   writeRuntime(runtime)
   const baseUrl = `http://127.0.0.1:${port}`
   const deadline = Date.now() + waitMs
+  reportProgress()
   while (Date.now() < deadline) {
     await delay(800)
+    reportProgress()
     if (spawnError !== '') {
       try { rmSync(runtimePath(), { force: true }) } catch { /* ignore */ }
       return { ok: false, detail: `启动 ComfyUI 失败：${spawnError}` }
@@ -1204,8 +1229,16 @@ async function runBootstrap(job: LocalGenJob, signal: AbortSignal): Promise<void
     updateJob(job, { phase: 'start', message: 'ComfyUI 已安装，跳过下载与解压' })
   }
   throwIfAborted(signal)
-  updateJob(job, { phase: 'start', message: '正在启动 ComfyUI 并等待就绪（首次启动约 10–60 秒）…' })
-  const started = await startLocalComfy({ platform, waitMs: START_WAIT_MS })
+  updateJob(job, { phase: 'start', message: '正在启动 ComfyUI 并等待就绪（首次启动 / 冷盘可能 1–3 分钟，请稍候；会持续显示等待秒数）…' })
+  const started = await startLocalComfy({
+    platform, waitMs: START_WAIT_MS,
+    onProgress: (elapsedSec, lastLine) => {
+      updateJob(job, {
+        phase: 'start',
+        message: `正在启动 ComfyUI 并等待就绪（已等 ${elapsedSec} 秒；首次导入 torch / 慢盘可能 1–3 分钟）${lastLine !== '' ? `… ${lastLine}` : '…'}`,
+      })
+    },
+  })
   if (!started.ok) throw new Error(started.detail)
   throwIfAborted(signal)
   // 已安装的模型文件跳过下载；缺失的从国内源下载
