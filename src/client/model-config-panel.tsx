@@ -260,7 +260,7 @@ function DefaultsSection(props: {
 
 /** 与宿主 getLocalGenState() 对齐的前端视图。 */
 interface LocalGenPlatformView {
-  id: 'nvidia' | 'intel'
+  id: 'nvidia' | 'intel' | 'cpu'
   label: string
   packageLabel: string
   downloadSizeMB: number
@@ -269,6 +269,7 @@ interface LocalGenPlatformView {
   rootHint: string
   launcher: string
   releasePage: string
+  kind?: 'windows' | 'linux'
 }
 
 interface LocalGenPresetView {
@@ -310,11 +311,15 @@ interface LocalGenJobView {
 
 interface LocalGenStateView {
   windows: boolean
-  platform: 'nvidia' | 'intel'
+  linux?: boolean
+  supportedOS?: boolean
+  detectedPlatform?: 'nvidia' | 'intel' | 'cpu'
+  hardwareDetail?: string
+  platform: 'nvidia' | 'intel' | 'cpu'
   installDir: string
   defaultInstallDir: string
   port: number
-  portable: { root: string; platform: string | null; hasPython: boolean } | null
+  portable: { root: string; platform: string | null; hasPython: boolean; kind?: 'windows' | 'linux' } | null
   runtime: { pid: number; port: number; running: boolean; reachable: boolean } | null
   comfy: { baseUrl: string; checkpoint: string }
   recommended: Record<string, string>
@@ -351,7 +356,7 @@ function LocalGenSection(props: { onReady: (opts?: { preferredModel?: string; ba
   const { onReady } = props
   const [lg, setLg] = useState<LocalGenStateView | null>(null)
   const [supported, setSupported] = useState(true)
-  const [platform, setPlatform] = useState<'nvidia' | 'intel'>('nvidia')
+  const [platform, setPlatform] = useState<'nvidia' | 'intel' | 'cpu'>('nvidia')
   const initRef = useRef(false)
   const handledJobRef = useRef('')
   const [busy, setBusy] = useState('')
@@ -372,7 +377,12 @@ function LocalGenSection(props: { onReady: (opts?: { preferredModel?: string; ba
       setLg(data)
       if (!initRef.current) {
         initRef.current = true
-        setPlatform(data.platform === 'intel' ? 'intel' : 'nvidia')
+        // Linux：默认选本机检测到的硬件（无 N 卡 / Intel 核显时选 CPU）；Windows 用已保存的平台
+        const detected = data.detectedPlatform
+        const initial = detected === 'cpu' || detected === 'intel' || detected === 'nvidia'
+          ? detected
+          : (data.platform === 'cpu' || data.platform === 'intel' || data.platform === 'nvidia' ? data.platform : 'nvidia')
+        setPlatform(initial)
         const job = data.job
         if (job !== null && job !== undefined && job.status !== 'running') handledJobRef.current = job.id
       }
@@ -440,7 +450,7 @@ function LocalGenSection(props: { onReady: (opts?: { preferredModel?: string; ba
     else void loadState()
   }, [post, loadState])
 
-  const pickPlatform = useCallback(async (id: 'nvidia' | 'intel'): Promise<void> => {
+  const pickPlatform = useCallback(async (id: 'nvidia' | 'intel' | 'cpu'): Promise<void> => {
     setPlatform(id); setError(''); setNote('')
     await post('config', { platform: id }, '')
   }, [post])
@@ -491,6 +501,12 @@ function LocalGenSection(props: { onReady: (opts?: { preferredModel?: string; ba
   const rt = lg.runtime
   const def = lg.platforms.find(p => p.id === platform)
   const recId = lg.recommended[platform] ?? ''
+  const isLinux = lg.linux === true
+  const canInstall = lg.windows || isLinux
+  const labelFor = (id: string): string => {
+    const found = lg.platforms.find(p => p.id === id)
+    return found !== undefined ? t(found.label) : id
+  }
   const presets = [...lg.presets].sort((a, b) => (a.id === recId ? -1 : 0) - (b.id === recId ? -1 : 0))
   const runtimeText = rt !== null && rt.running
     ? (rt.reachable ? t('运行中 · 端口 {0} · 已就绪', [String(rt.port)]) : t('运行中 · 端口 {0} · 启动中', [String(rt.port)]))
@@ -505,11 +521,13 @@ function LocalGenSection(props: { onReady: (opts?: { preferredModel?: string; ba
   return createElement('div', { 'data-agnes-localgen-section': '', style: { marginBottom: '12px' } },
     createElement('div', { className: 'agnes-section-title' }, t('本地生图 · 一键准备')),
     createElement('div', { style: HINT },
-      t('不会装 ComfyUI 也能用：选平台 → 点一键准备，插件自动下载官方 ComfyUI 便携版和国内源模型，解压、启动、填好地址和模型；完成后生图页直接出现「本地 · 模型名」。')),
+      isLinux
+        ? t('不会装 ComfyUI 也能用：选平台 → 点一键准备，插件自动下载独立 Python 3.12、ComfyUI 源码、PyTorch 与依赖（国内源优先），启动后从国内源下载模型并填好地址和模型；完成后生图页直接出现「本地 · 模型名」。装在插件数据目录，容器版 DSH 也能用（随数据卷保留）。')
+        : t('不会装 ComfyUI 也能用：选平台 → 点一键准备，插件自动下载官方 ComfyUI 便携版和国内源模型，解压、启动、填好地址和模型；完成后生图页直接出现「本地 · 模型名」。')),
 
-    !lg.windows
+    !canInstall
       ? createElement('div', { className: 'agnes-mcfg-note', 'data-agnes-not-windows': '' },
-          t('一键下载安装仅支持 Windows 版 DSH（ComfyUI 官方只提供 Windows 便携包）。当前宿主不是 Windows：仍可用下方「手动配置」连接已有 ComfyUI，或点击链接自行下载。'))
+          t('一键下载安装支持 Windows 与 Linux（x86_64）版 DSH。当前宿主系统不在支持范围：仍可用下方「手动配置」连接已有 ComfyUI，或点击链接自行下载。'))
       : null,
 
     createElement('div', { className: 'agnes-mcfg-row' },
@@ -519,20 +537,38 @@ function LocalGenSection(props: { onReady: (opts?: { preferredModel?: string; ba
         className: `agnes-btn ${platform === p.id ? 'agnes-btn-primary' : 'agnes-btn-secondary'}`,
         disabled: busy !== '' || running,
         onClick: () => { void pickPlatform(p.id) },
-      }, p.label)),
+      }, t(p.label))),
     ),
+
+    isLinux && lg.detectedPlatform !== undefined
+      ? createElement('div', { style: { fontSize: '11px', color: '#8fa1c0', marginTop: '2px' }, 'data-agnes-detected': lg.detectedPlatform },
+          t('本机检测：{0}', [labelFor(lg.detectedPlatform)]))
+      : null,
 
     def !== undefined
       ? createElement('div', { className: 'agnes-mcfg-note' },
-          createElement('div', {}, t('{0}：{1}', [def.label, def.requirements])),
-          createElement('div', { style: { marginTop: '4px' } },
-            createElement('a', {
-              href: def.downloadUrl, target: '_blank', rel: 'noreferrer',
-              style: LG_LINK_STYLE, 'data-agnes-comfy-download': def.id,
-            }, t('点击下载 {0}（GitHub 官方直链，约 {1}GB）', [def.packageLabel, (def.downloadSizeMB / 1024).toFixed(1)])),
-            createElement('a', { href: def.releasePage, target: '_blank', rel: 'noreferrer', style: LG_LINK_STYLE },
-              t('其他版本（AMD / CUDA 12.6 等）')),
-          ),
+          createElement('div', {}, t('{0}：{1}', [t(def.label), def.requirements])),
+          isLinux
+            ? createElement('div', { style: { marginTop: '4px' } },
+                createElement('a', {
+                  href: def.downloadUrl, target: '_blank', rel: 'noreferrer',
+                  style: LG_LINK_STYLE, 'data-agnes-comfy-download': def.id,
+                }, t('ComfyUI 项目（GitHub）')),
+                createElement('a', { href: def.releasePage, target: '_blank', rel: 'noreferrer', style: LG_LINK_STYLE },
+                  t('国内镜像（Gitee）')),
+              )
+            : createElement('div', { style: { marginTop: '4px' } },
+                createElement('a', {
+                  href: def.downloadUrl, target: '_blank', rel: 'noreferrer',
+                  style: LG_LINK_STYLE, 'data-agnes-comfy-download': def.id,
+                }, t('点击下载 {0}（GitHub 官方直链，约 {1}GB）', [def.packageLabel, (def.downloadSizeMB / 1024).toFixed(1)])),
+                createElement('a', { href: def.releasePage, target: '_blank', rel: 'noreferrer', style: LG_LINK_STYLE },
+                  t('其他版本（AMD / CUDA 12.6 等）')),
+              ),
+          isLinux
+            ? createElement('div', { style: { fontSize: '11px', color: '#8fa1c0', marginTop: '3px' } },
+                t('一键准备会自动下载独立 Python 3.12、ComfyUI 源码、PyTorch 与依赖（约 {0}GB，优先国内镜像），不污染系统 Python；容器里也能用（装在插件数据目录，随数据卷保留）。', [(def.downloadSizeMB / 1024).toFixed(1)]))
+            : null,
           createElement('div', { style: { marginTop: '4px' } },
             portable !== null
               ? createElement('span', { 'data-agnes-portable-root': portable.root, title: portable.root },
@@ -546,18 +582,18 @@ function LocalGenSection(props: { onReady: (opts?: { preferredModel?: string; ba
       : null,
 
     createElement('div', { className: 'agnes-mcfg-row' },
-      lg.windows
+      canInstall
         ? createElement('button', {
             className: 'agnes-btn agnes-btn-primary', 'data-agnes-prepare': '',
             disabled: busy !== '' || running,
             title: t('下载并启动 ComfyUI，再下载推荐模型（{0}）', [presets.find(p => p.id === recId)?.title ?? '']),
             onClick: () => { void startJob('prepare', { platform, presetId: recId }) },
-          }, t('一键准备（ComfyUI + 推荐模型）'))
+          }, isLinux ? t('一键准备（Python + ComfyUI + 推荐模型）') : t('一键准备（ComfyUI + 推荐模型）'))
         : null,
       portable !== null && !(rt !== null && rt.running)
         ? createElement('button', {
             className: 'agnes-btn agnes-btn-secondary', 'data-agnes-start': '',
-            disabled: busy !== '' || !lg.windows,
+            disabled: busy !== '' || !canInstall,
             onClick: () => { void startRuntime() },
           }, t('启动 ComfyUI'))
         : null,
@@ -606,7 +642,7 @@ function LocalGenSection(props: { onReady: (opts?: { preferredModel?: string; ba
     createElement('div', { className: 'agnes-section-title', style: { marginTop: '10px', fontSize: '13px' } }, t('模型（国内源下载）')),
     ...presets.map((preset) => {
       const isRec = preset.id === recId
-      const recLabels = preset.recommendedFor.map(p => (p === 'nvidia' ? t('N 卡推荐') : t('核显推荐'))).join(' / ')
+      const recLabels = preset.recommendedFor.map(p => (p === 'nvidia' ? t('N 卡推荐') : p === 'intel' ? t('核显推荐') : t('CPU 可用'))).join(' / ')
       return createElement('div', {
         key: preset.id, className: 'agnes-mcfg-note', 'data-agnes-model-preset': preset.id, style: { marginTop: '6px' },
       },
@@ -632,10 +668,10 @@ function LocalGenSection(props: { onReady: (opts?: { preferredModel?: string; ba
           !preset.installed
             ? createElement('button', {
                 className: 'agnes-btn agnes-btn-secondary', 'data-agnes-download-model': preset.id,
-                disabled: busy !== '' || running || portable === null || !lg.windows,
+                disabled: busy !== '' || running || portable === null || !canInstall,
                 title: portable === null
-                  ? t('先安装 ComfyUI 便携版（点上面的「一键准备」）')
-                  : (!lg.windows ? t('一键下载仅支持 Windows；可点上面的国内源链接手动下载') : ''),
+                  ? (isLinux ? t('先安装 ComfyUI（点上面的「一键准备」）') : t('先安装 ComfyUI 便携版（点上面的「一键准备」）'))
+                  : (!canInstall ? t('一键下载仅支持 Windows / Linux 宿主；可点上面的国内源链接手动下载') : ''),
                 onClick: () => { void startJob('model', { presetId: preset.id }) },
               }, t('下载模型（国内源）'))
             : null,
@@ -646,11 +682,15 @@ function LocalGenSection(props: { onReady: (opts?: { preferredModel?: string; ba
     createElement('details', { style: { marginTop: '8px' } },
       createElement('summary', { style: { cursor: 'pointer', fontSize: '12px' } }, t('已有 ComfyUI / 手动选择')),
       createElement('div', { style: { fontSize: '11px', color: '#8fa1c0', margin: '6px 0' } },
-        t('已经自己下载/解压了 ComfyUI 便携版？填目录或 7z 路径，不用重新下载。也可以点上面的链接在浏览器里手动下载。')),
+        isLinux
+          ? t('已经用本插件装过、或放在别的磁盘？填 ComfyUI 安装目录（含 ComfyUI/main.py、python_embeded/python 与本插件的 localgen-linux.json）。')
+          : t('已经自己下载/解压了 ComfyUI 便携版？填目录或 7z 路径，不用重新下载。也可以点上面的链接在浏览器里手动下载。')),
       createElement('div', { className: 'agnes-mcfg-row' },
         createElement('input', {
           className: 'agnes-input', 'data-agnes-install-dir': '',
-          placeholder: t('ComfyUI 便携版目录（含 python_embeded 与 ComfyUI/main.py）'),
+          placeholder: isLinux
+            ? t('ComfyUI 安装目录（本插件安装的目录，含 ComfyUI/main.py 与 python_embeded/python）')
+            : t('ComfyUI 便携版目录（含 python_embeded 与 ComfyUI/main.py）'),
           value: installDir,
           onChange: (e: React.ChangeEvent<HTMLInputElement>) => setInstallDir(e.target.value),
         }),
@@ -660,19 +700,21 @@ function LocalGenSection(props: { onReady: (opts?: { preferredModel?: string; ba
           onClick: () => { void locateDir() },
         }, t('使用此目录')),
       ),
-      createElement('div', { className: 'agnes-mcfg-row' },
-        createElement('input', {
-          className: 'agnes-input', 'data-agnes-archive-file': '',
-          placeholder: t('已下载的 7z 安装包路径（ComfyUI_windows_portable_*.7z）'),
-          value: archiveFile,
-          onChange: (e: React.ChangeEvent<HTMLInputElement>) => setArchiveFile(e.target.value),
-        }),
-        createElement('button', {
-          className: 'agnes-btn agnes-btn-secondary', 'data-agnes-install-archive': '',
-          disabled: busy !== '' || running || !lg.windows,
-          onClick: () => { void startJob('install-archive', { file: archiveFile, platform }) },
-        }, t('解压并安装')),
-      ),
+      !isLinux
+        ? createElement('div', { className: 'agnes-mcfg-row' },
+            createElement('input', {
+              className: 'agnes-input', 'data-agnes-archive-file': '',
+              placeholder: t('已下载的 7z 安装包路径（ComfyUI_windows_portable_*.7z）'),
+              value: archiveFile,
+              onChange: (e: React.ChangeEvent<HTMLInputElement>) => setArchiveFile(e.target.value),
+            }),
+            createElement('button', {
+              className: 'agnes-btn agnes-btn-secondary', 'data-agnes-install-archive': '',
+              disabled: busy !== '' || running || !lg.windows,
+              onClick: () => { void startJob('install-archive', { file: archiveFile, platform }) },
+            }, t('解压并安装')),
+          )
+        : null,
     ),
   )
 }

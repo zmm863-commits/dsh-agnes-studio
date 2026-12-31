@@ -177,7 +177,7 @@ try {
     && wf1['3']?.inputs?.cfg === 5.5 && wf1['3']?.inputs?.sampler_name === 'euler' && wf1['3']?.inputs?.scheduler === 'normal'
     && wf1['3']?.inputs?.denoise === 1 && wf1['3']?.inputs?.latent_image?.join(',') === '5,0'
     && wf1['9']?.class_type === 'SaveImage')
-  check('workflow 正/负向提示词正确', wf1['6']?.inputs?.text === '一只橘猫在雨夜霓虹街道上' && /低质量/.test(String(wf1['7']?.inputs?.text || '')))
+  check('workflow 正/负向提示词正确（默认负向词为英文，SD1.5 CLIP 只认英文）', wf1['6']?.inputs?.text === '一只橘猫在雨夜霓虹街道上' && /low quality/i.test(String(wf1['7']?.inputs?.text || '')))
   check('请求带上了配置里的令牌（Authorization: Bearer）', mock.authSeen.includes('Bearer secret-token'))
   check('未传 model 时回落到配置的默认 checkpoint', await (async () => {
     const r = await jfetch('POST', '/agnes-studio/api/comfy/generate', { prompt: '默认模型', size: '512x512', seed: 1 })

@@ -2,32 +2,45 @@
 
 ## v1.9.0 — 2026-12-31
 
-主题：**本地生图一键准备（NVIDIA + Intel 核显，模型走国内源）**。
+主题：**本地生图一键准备（Windows NVIDIA / Intel 核显 + Linux CPU / NVIDIA / Intel，模型走国内源）**。
 
 ### 新增
 
 - **设置 → ComfyUI（本地生图）新增「本地生图 · 一键准备」**：选平台（NVIDIA 显卡 / Intel 核显）→ 点「一键准备（ComfyUI + 推荐模型）」，宿主自动完成：下载 ComfyUI 官方便携版（NVIDIA 约 1.88GB / Intel 约 1.34GB，GitHub Release latest 直链）→ 用随包 `7zr.exe` 解压 → 启动便携版自带的 Python → 轮询 `/system_stats` 就绪 → 从国内源下载模型到 `ComfyUI/models` → 写入地址与默认模型 → 生图页自动出现并选中「本地 · 模型名」。任务有阶段 / 进度百分比 / 字节 / 取消；状态落盘，页面刷新可续看，宿主重启后中断的任务会标注失败并提示重试。
+- **Linux（含容器版 DSH）一键安装流程**：Linux x86_64 宿主上设置页多出 **CPU（无显卡）** 平台，并按本机硬件自动默认选中（NVIDIA：`/dev/nvidia*` 或 `nvidia-smi`；Intel：`/sys/class/drm` 厂商 `0x8086`；否则 CPU）。点「一键准备（Python + ComfyUI + 推荐模型）」后，在 `dataRoot/localgen/install` 自动完成：
+  1. 下载并解压 **独立 Python 3.12.16**（python-build-standalone，南京大学镜像；不依赖系统 Python / pip / venv，Debian 12 容器里也能装）；
+  2. 下载并解压 **ComfyUI v0.50 源码**（Gitee 镜像优先，ghproxy / gh-proxy / GitHub 回退）；
+  3. 用独立 Python 的 pip 从清华源装 **uv**，再用 uv 从 **SJTU 镜像**装 PyTorch（NVIDIA = cu130、Intel = xpu、CPU = cpu；PyTorch 官方回退）；
+  4. 用 uv 安装 ComfyUI requirements（清华主源 + 阿里云 / 腾讯云补充源；约束文件固定 torch / torchvision，防止依赖解析换错变体）；
+  5. 写入 `localgen-linux.json` + `python_embeded/python` 符号链接 → 启动（CPU 加 `--cpu`，不带 `--windows-standalone-build`）→ 下载模型 → 写 ComfyUI 配置。
+  无对应硬件时选 NVIDIA / Intel 会返回可读提示（引导选 CPU 或映射设备），不会误装；Linux 上 7z 手动安装入口隐藏。下载器对 Gitee 用 curl UA 规避反爬、识别 HTML 响应并自动回退下一源。
 - **模型预设（ModelScope / hf-mirror，失败自动回退）**：
   - NVIDIA 推荐 **FLUX.2 Klein 4B**：4 步、1024×1024、Apache-2.0；ComfyUI 核心节点 `UNETLoader` + `CLIPLoader(flux2)` + `VAELoader` + `Flux2Scheduler` + `CFGGuider` + `SamplerCustomAdvanced`；下载约 15.4GB、约 13GB 显存（RTX 3090 / 4070 及以上）；当前仅文生图（带参考图会返回可读提示）。
-  - Intel 核显推荐 **SD1.5 + LCM LoRA**：4 步、512×512、CFG 1.5、`sampler=lcm`、`scheduler=sgm_uniform`；下载约 2.2GB；`CheckpointLoaderSimple` + `LoraLoader` + `KSampler`，支持图生图（参考图上传）。这是核显 / 低显存的保底组合，不是最新模型。
-- **运行管理**：启动 / 停止 ComfyUI（端口占用自动顺延，Windows taskkill 杀进程树）、查看启动日志、选择已有便携版目录（「使用此目录」）、解压手动下载的 7z（「解压并安装」）；非 Windows 宿主不显示一键按钮并给出说明。
-- **可点击链接**：设置页直接给 ComfyUI 官方 GitHub 下载直链（新标签页）与模型的 ModelScope / hf-mirror 页面、直链；随包附带 `7zr.exe`（7-Zip 25.01，LGPL-2.1，`vendor/7zip/` 含许可与 NOTICE 归属）。
+  - Intel 核显 / Linux CPU 推荐 **SD1.5 + LCM LoRA**：4 步、512×512、CFG 1.5、`sampler=lcm`、`scheduler=sgm_uniform`；下载约 2.2GB；`CheckpointLoaderSimple` + `LoraLoader` + `KSampler`，支持图生图（参考图上传）。这是核显 / CPU / 低显存的保底组合，不是最新模型。**SD1.5 的 CLIP 只认英文：中文提示词会出乱码或跑偏；默认负向词已改为英文，设置页与生图页（选中本地 SD1.5 时）都会提示用英文**；FLUX.2 与云端模型支持中文。
+- **运行管理**：启动 / 停止 ComfyUI（端口占用自动顺延，Windows taskkill 杀进程树）、查看启动日志、选择已有目录（「使用此目录」）、Windows 解压手动下载的 7z（「解压并安装」）；Linux 由一键准备自动下载安装，不再显示 7z 行。
+- **可点击链接**：Windows 设置页给 ComfyUI 官方 GitHub 下载直链（新标签页）与模型的 ModelScope / hf-mirror 页面、直链；Linux 设置页给 ComfyUI 项目 GitHub 与 Gitee 国内镜像链接及同样模型源链接；随包附带 `7zr.exe`（7-Zip 25.01，LGPL-2.1，`vendor/7zip/` 含许可与 NOTICE 归属）。
 - **自动选中**：一键准备 / 下载模型完成后，事件带 `preferredModel`；生图页自动切到本地模型并按模型给默认尺寸（SD1.5 → 512×512，FLUX.2 → 1024×1024）。
-- 新截图：`35-localgen-nvidia.png`、`36-localgen-intel.png`。
+- 新截图：`35-localgen-nvidia.png`、`36-localgen-intel.png`、`37-localgen-linux.png`（Linux / CPU / SD1.5 + LCM，浏览器 E2E mock 状态）。
 
 ### 验证
 
-- `scripts/smoke-190-host.mjs`：协议级假 ComfyUI + 假便携版模板 + 假 7z + 本地夹具（真实 HTTP）——一键准备（NVIDIA + FLUX.2 Klein 4B）、workflow 字段、FLUX.2 拒绝参考图、SD1.5 + LCM 下载与生成、图生图上传、停止 / 再启动 / 端口顺延 / 定位目录 / 错误分支。
-- `scripts/e2e-190.mjs`：真实浏览器 + 宿主接口 mock——平台切换、可点击链接、一键准备进度、自动选本地模型、单独下载 SD1.5 + LCM（512×512）、停止 / 启动 / 日志、失败提示；全程无 pageerror。
-- `scripts/smoke-ui19.mjs`；`npm run bundle`、`style-audit --check`、完整 `npm test` 复跑通过。
+- `scripts/smoke-190-host.mjs`（45 项）：协议级假 ComfyUI + 假便携版模板 + 假 7z + 本地夹具（真实 HTTP，`AGNES_LOCALGEN_OS=win32` 模拟 Windows 分支）——一键准备（NVIDIA + FLUX.2 Klein 4B）、workflow 字段、FLUX.2 拒绝参考图、SD1.5 + LCM 下载与生成、图生图上传、停止 / 再启动 / 端口顺延 / 定位目录 / 错误分支。
+- `scripts/smoke-191-linux-host.mjs`（31 项）：Linux 分支真实 HTTP + 真实 tar 解包 + 假独立 Python / 假 uv / 假 ComfyUI 源码 / 假 ComfyUI 服务——三平台、CPU 检测、无 N 卡 / Intel 时拒装、拒 7z、一键准备全命令断言（pip 装 uv 走清华、uv 装 PyTorch 走 SJTU CPU、requirements 三源 + 约束、符号链接 / 元数据、启动 `--cpu` 不带 `--windows-standalone-build`）、SD1.5 + LCM 生成、停止 / 启动 / 定位目录。
+- `scripts/e2e-190.mjs`（26 项）：真实浏览器 + 宿主接口 mock——Windows 平台切换、可点击链接、一键准备进度、自动选本地模型、单独下载 SD1.5 + LCM（512×512）、停止 / 启动 / 日志、失败提示；全程无 pageerror。
+- `scripts/e2e-191-linux.mjs`（18 项）：真实浏览器 + mock Linux 状态——三平台按钮、CPU 默认选中与检测行、GitHub / Gitee 链接、无 7z 行、Linux 说明、一键准备阶段（download-python → install-runtime → done）、自动选 SD1.5 + LCM、512×512、截图 37；全程无 pageerror。
+- `scripts/smoke-ui19.mjs`（40 项）；`npm run bundle`、`style-audit --check`、完整 `npm test`（39 个脚本）复跑通过。
+- **真实 Linux CPU 端到端验证**（本机 Debian 12 容器版 DSH，14 核 CPU，无显卡，独立 harness + 临时数据目录）：一键准备（CPU + SD1.5 + LCM）从开始到完成 **546 秒（约 9 分 6 秒）**——独立 Python 3.12.16（约 8 秒）、ComfyUI 源码（约 7 秒）、PyTorch 2.16.0+cpu（SJTU）、ComfyUI 依赖（清华主源 + 阿里云 / 腾讯云补充，约 4–5 分钟）、ComfyUI 启动就绪（约 5 秒）、SD1.5（2.0GB）+ LCM（129MB）从 ModelScope / hf-mirror 下载（约 3 分 20 秒）。**512×512、4 步真实出图**：英文提示词第一张 **61.7 秒**（含首次模型加载；采样 4 步约 43 秒）、热启动后约 **50 秒级**；中文提示词在 SD1.5 上出现乱码 / 跑偏（因此补了英文默认负向词与界面提示）；真实出图样例存于 `docs/localgen-linux-sd15-real.png`。
 
 ### 限制
 
-- 一键下载 / 解压 / 启动只在 Windows 版 DSH 生效（ComfyUI 官方便携包只有 Windows 版）。**尚未在真实 Windows + NVIDIA / Intel 核显上实机验证**；本轮按官方便携版结构、官方 ComfyUI 模板与协议级测试验证。
-- Intel 核显需 Arc 系 / Core Ultra 的 Arc 核显（官方 XPU 支持）；老款 Iris Xe 可能只能回退 CPU 或跑不动；核显出图速度取决于内存带宽 / 核显规格，通常明显慢于独显。
+- 一键流程支持 **Windows 与 Linux（x86_64）**；macOS / 其他架构只显示手动说明与链接。
+- **Linux CPU 路径已真实端到端验证**（本机容器版 DSH，无显卡）；**Linux NVIDIA（cu130）与 Intel（xpu）变体未在真实显卡上验证**（本机无显卡）；容器需映射 `/dev/nvidia*`（NVIDIA）或 `/dev/dri`（Intel）才能检测到硬件，否则可选 CPU。真实显卡的驱动 / 显存 / 出图耗时需在目标机器确认。
+- **尚未在真实 Windows + NVIDIA / Intel 核显上实机验证**；本轮按官方便携版结构、官方 ComfyUI 模板、协议级测试与 Linux CPU 实机验证。
+- Intel 核显需 Arc 系 / Core Ultra 的 Arc 核显（官方 XPU 支持）；老款 Iris Xe 可能只能回退 CPU 或跑不动；核显 / CPU 出图速度取决于硬件规格。
 - FLUX.2 Klein 4B 约 13GB 显存，8GB N 卡不适用；未接 fp4 文本编码器 / GGUF 量化；不支持它的图生图 / 多参考编辑。
-- 模型从 ModelScope / hf-mirror 下载（15.4GB / 2.2GB），受网络与磁盘余量影响；ComfyUI 官方包不在本仓库 Release 重传，界面提供官方 GitHub 直链。
-- 取消会在下载 / 解压阶段生效，但已下载 / 已解压的部分不会自动清理；应用内下载支持 `.part` + Range 续传。
+- **SD1.5 + LCM 只认英文提示词**（CLIP 文本编码器）：中文提示词会出乱码 / 跑偏；已改用英文默认负向词并在设置页 / 生图页提示；FLUX.2 与云端模型支持中文。
+- 模型从 ModelScope / hf-mirror 下载（15.4GB / 2.2GB），受网络与磁盘余量影响；ComfyUI 官方包不在本仓库 Release 重传：Windows 给官方 GitHub 直链，Linux 用独立 Python + 源码 + PyTorch 国内源自动安装。
+- 取消会在下载 / 解压 / 命令执行阶段生效，但已下载 / 已解压的部分不会自动清理；应用内下载支持 `.part` + Range 续传。Linux 已安装的 Python / 源码 / torch 标记会复用，失败重试不会全部重来。
 
 ## v1.8.0 — 2026-12-31
 

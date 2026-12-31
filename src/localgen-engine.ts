@@ -20,10 +20,10 @@
  *     AGNES_LOCALGEN_7Z（解压命令）。
  */
 import {
-  closeSync, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readdirSync,
-  renameSync, rmSync, statSync, statfsSync, unlinkSync, writeFileSync,
+  closeSync, createWriteStream, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync,
+  renameSync, rmSync, statSync, statfsSync, symlinkSync, unlinkSync, writeFileSync,
 } from 'node:fs'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:net'
 import { dirname, isAbsolute, join, resolve, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -32,12 +32,78 @@ import { pipeline } from 'node:stream/promises'
 import { dataRoot } from './ffmpeg.js'
 import { comfyStatus, loadComfyConfig, saveComfyConfig } from './comfyui-engine.js'
 import {
-  LOCAL_MODEL_PRESETS, LOCAL_PLATFORMS, findLocalPresetById, recommendedPresetFor,
-  type LocalModelPreset, type LocalPlatform,
+  LINUX_COMFY_SOURCES, LINUX_PYTHON, LINUX_PYPI_EXTRA_INDEXES, LINUX_PYPI_INDEX, LINUX_TORCH_INDEXES,
+  LINUX_UV_INDEXES, LOCAL_LINUX_PLATFORMS, LOCAL_MODEL_PRESETS, LOCAL_PLATFORMS, findLocalPresetById,
+  recommendedPresetFor, type LocalModelPreset, type LocalPlatform, type WindowsPlatform,
 } from './localgen-presets.js'
 
 const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const START_WAIT_MS = 120_000
+
+/**
+ * 当前宿主系统（win32 / linux / other）。
+ * AGNES_LOCALGEN_OS 仅供测试在 Linux 上模拟 Windows 便携版分支（不用于生产）。
+ */
+function hostOS(): 'win32' | 'linux' | 'other' {
+  const override = process.env.AGNES_LOCALGEN_OS?.trim() ?? ''
+  if (override === 'win32' || override === 'linux') return override
+  return process.platform === 'win32' ? 'win32' : process.platform === 'linux' ? 'linux' : 'other'
+}
+
+/** Linux 硬件探测结果。 */
+export interface LinuxHardware {
+  platform: LocalPlatform
+  nvidia: boolean
+  intel: boolean
+  detail: string
+}
+
+let linuxHardwareCache: LinuxHardware | null = null
+
+/**
+ * Linux 上检测 NVIDIA / Intel 显卡：NVIDIA 看 /dev/nvidia* 或 nvidia-smi；Intel 看
+ * /sys/class/drm/cardN/device/vendor == 0x8086（Arc / Core Ultra 核显）。都没有就 CPU。
+ * 容器里 /dev/dri、/dev/nvidia 需要由宿主机映射进来；没映射时按 CPU 处理并提示。
+ */
+export function detectLinuxHardware(): LinuxHardware {
+  if (hostOS() !== 'linux') return { platform: 'cpu', nvidia: false, intel: false, detail: '非 Linux' }
+  const forced = process.env.AGNES_LOCALGEN_FORCE_HARDWARE?.trim() ?? ''
+  if (forced === 'cpu' || forced === 'nvidia' || forced === 'intel') {
+    return { platform: forced, nvidia: forced === 'nvidia', intel: forced === 'intel', detail: '测试指定硬件' }
+  }
+  if (linuxHardwareCache !== null) return linuxHardwareCache
+  let nvidia = false
+  try { nvidia = existsSync('/dev/nvidia0') || existsSync('/dev/nvidiactl') } catch { /* ignore */ }
+  if (!nvidia) {
+    try {
+      const r = spawnSync('nvidia-smi', ['-L'], { timeout: 3000, stdio: 'ignore' })
+      if (r.status === 0) nvidia = true
+    } catch { /* ignore */ }
+  }
+  let intel = false
+  try {
+    for (const entry of readdirSync('/sys/class/drm')) {
+      if (!/^(card|renderD)\d+$/.test(entry)) continue
+      try {
+        const vendor = readFileSync(`/sys/class/drm/${entry}/device/vendor`, 'utf8').trim().toLowerCase()
+        if (vendor === '0x8086') { intel = true; break }
+      } catch { /* ignore */ }
+    }
+  } catch { /* /sys 不可读（容器限制）→ 不当作有 Intel 显卡 */ }
+  const platform: LocalPlatform = nvidia ? 'nvidia' : intel ? 'intel' : 'cpu'
+  const detail = nvidia ? '检测到 NVIDIA 显卡' : intel ? '检测到 Intel 显卡/核显' : '未检测到 NVIDIA / Intel 显卡，使用 CPU'
+  linuxHardwareCache = { platform, nvidia, intel, detail }
+  return linuxHardwareCache
+}
+
+function defaultPlatform(): LocalPlatform {
+  if (hostOS() === 'win32') return 'nvidia'
+  return detectLinuxHardware().platform
+}
+
+function isLocalPlatform(value: unknown): value is LocalPlatform {
+  return value === 'nvidia' || value === 'intel' || value === 'cpu'
+}
 
 /** 本地生图配置（dataRoot/localgen/config.json）。 */
 export interface LocalGenConfig {
@@ -50,7 +116,7 @@ export interface LocalGenConfig {
 }
 
 /** 本地生图任务状态。 */
-export type LocalGenJobPhase = 'download-comfy' | 'extract' | 'start' | 'download-model' | 'configure' | 'done' | 'error' | 'canceled'
+export type LocalGenJobPhase = 'download-python' | 'download-comfy' | 'extract' | 'install-runtime' | 'start' | 'download-model' | 'configure' | 'done' | 'error' | 'canceled'
 
 export interface LocalGenJob {
   id: string
@@ -73,13 +139,15 @@ export interface LocalGenJob {
   finishedAt?: number
 }
 
-/** 检测到的 ComfyUI 便携版。 */
+/** 检测到的 ComfyUI 安装（Windows 便携版 或 Linux 独立安装）。 */
 export interface PortableInfo {
   root: string
   platform: LocalPlatform | null
   pythonPath: string
   mainPy: string
   modelsDir: string
+  /** windows = 官方便携版；linux = 本插件在 Linux 上装的独立 Python + 源码 + PyTorch。 */
+  kind: 'windows' | 'linux'
 }
 
 /** 运行时（dataRoot/localgen/runtime.json）。 */
@@ -105,7 +173,7 @@ function ensureDir(dir: string): void { mkdirSync(dir, { recursive: true }) }
 export function loadLocalGenConfig(): LocalGenConfig {
   try {
     const raw = JSON.parse(readFileSync(configPath(), 'utf8')) as Partial<LocalGenConfig>
-    const platform: LocalPlatform = raw.platform === 'intel' ? 'intel' : 'nvidia'
+    const platform: LocalPlatform = isLocalPlatform(raw.platform) ? raw.platform : defaultPlatform()
     const port = Number(raw.port)
     return {
       installDir: typeof raw.installDir === 'string' && raw.installDir.trim() !== '' ? raw.installDir : defaultInstallDir(),
@@ -113,7 +181,7 @@ export function loadLocalGenConfig(): LocalGenConfig {
       port: Number.isFinite(port) && port >= 1024 && port <= 65535 ? Math.round(port) : 8188,
     }
   } catch {
-    return { installDir: defaultInstallDir(), platform: 'nvidia', port: 8188 }
+    return { installDir: defaultInstallDir(), platform: defaultPlatform(), port: 8188 }
   }
 }
 
@@ -122,7 +190,7 @@ export function saveLocalGenConfig(patch: Partial<LocalGenConfig>): LocalGenConf
   const current = loadLocalGenConfig()
   const next: LocalGenConfig = {
     installDir: patch.installDir !== undefined && String(patch.installDir).trim() !== '' ? resolve(String(patch.installDir).trim()) : current.installDir,
-    platform: patch.platform === 'intel' || patch.platform === 'nvidia' ? patch.platform : current.platform,
+    platform: isLocalPlatform(patch.platform) ? patch.platform : current.platform,
     port: patch.port !== undefined && Number.isFinite(Number(patch.port)) ? Math.round(Number(patch.port)) : current.port,
   }
   next.port = Math.min(65535, Math.max(1024, next.port))
@@ -133,7 +201,7 @@ export function saveLocalGenConfig(patch: Partial<LocalGenConfig>): LocalGenConf
 
 /** 平台参数校验（路由收到任意字符串时统一走这里）。 */
 export function parseLocalPlatform(value: unknown): LocalPlatform | null {
-  return value === 'nvidia' || value === 'intel' ? value : null
+  return value === 'nvidia' || value === 'intel' || value === 'cpu' ? value : null
 }
 
 function writeRuntime(runtime: LocalGenRuntime): void {
@@ -262,7 +330,8 @@ async function downloadOne(
   const part = `${dest}.part`
   ensureDir(dirname(dest))
   const partSize = existsSync(part) ? statSync(part).size : 0
-  const headers: Record<string, string> = { 'User-Agent': 'dsh-agnes-studio/1.9.0' }
+  // 注意：Gitee 归档会对浏览器 UA 返回反爬 HTML（普通 curl UA 才给 tar 包），所以下载统一用 curl UA。
+  const headers: Record<string, string> = { 'User-Agent': 'curl/8.11.1', Accept: '*/*' }
   if (partSize > 0) headers.Range = `bytes=${partSize}-`
   const resp = await fetch(url, { headers, signal, redirect: 'follow' })
   if (resp.status === 416) {
@@ -272,6 +341,11 @@ async function downloadOne(
   }
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
   if (resp.body === null) throw new Error('响应没有内容')
+  const contentType = (resp.headers.get('content-type') ?? '').toLowerCase()
+  if (contentType.includes('text/html')) {
+    try { await resp.body.cancel() } catch { /* ignore */ }
+    throw new Error('镜像返回了网页而不是文件（可能被反爬拦截），换下一个源')
+  }
   const append = resp.status === 206 && partSize > 0
   const length = Number(resp.headers.get('content-length') ?? '')
   const base = append ? partSize : 0
@@ -361,7 +435,30 @@ async function extractArchive(archive: string, destDir: string, signal: AbortSig
 /** 判断一个目录是不是 ComfyUI 便携版根目录。 */
 function probePortable(root: string): PortableInfo | null {
   if (!existsSync(join(root, 'ComfyUI', 'main.py'))) return null
+  const modelsDir = join(root, 'ComfyUI', 'models')
+  const mainPy = join(root, 'ComfyUI', 'main.py')
   const pyDir = join(root, 'python_embeded')
+  const metaPath = join(root, 'localgen-linux.json')
+  if (existsSync(metaPath)) {
+    // Linux 独立安装：必须有元数据（含平台）+ python_embeded/python（或 python/bin/python3）
+    let metaPlatform: LocalPlatform | null = null
+    try {
+      const meta = JSON.parse(readFileSync(metaPath, 'utf8')) as { platform?: unknown }
+      if (isLocalPlatform(meta.platform)) metaPlatform = meta.platform
+    } catch { /* ignore */ }
+    const pyCandidates = [join(pyDir, 'python'), join(root, 'python', 'bin', 'python3')]
+    let pythonPath = ''
+    for (const p of pyCandidates) {
+      if (existsSync(p)) { pythonPath = p; break }
+    }
+    if (pythonPath === '') return null
+    return { root, platform: metaPlatform, pythonPath, mainPy, modelsDir, kind: 'linux' }
+  }
+  // 没有元数据但有 Linux 布局（安装到一半）：不当作已安装，避免启动半成品
+  if (existsSync(join(root, 'python', 'bin', 'python3')) && existsSync(join(root, 'ComfyUI', 'main.py')) && !existsSync(join(pyDir, 'python.exe'))) {
+    return null
+  }
+  // Windows 便携版
   const candidates = process.platform === 'win32'
     ? ['python.exe', 'python']
     : ['python', 'python.exe']
@@ -377,7 +474,7 @@ function probePortable(root: string): PortableInfo | null {
   else if (lower.includes('nvidia') || lower === 'comfyui_windows_portable') platform = 'nvidia'
   if (platform === null && existsSync(join(root, 'run_intel_gpu.bat'))) platform = 'intel'
   if (platform === null && existsSync(join(root, 'run_nvidia_gpu.bat'))) platform = 'nvidia'
-  return { root, platform, pythonPath, mainPy: join(root, 'ComfyUI', 'main.py'), modelsDir: join(root, 'ComfyUI', 'models') }
+  return { root, platform, pythonPath, mainPy, modelsDir, kind: 'windows' }
 }
 
 /**
@@ -405,10 +502,16 @@ export function detectPortableInDir(dir: string, prefer?: LocalPlatform, onlyPla
   visit(start, 0)
   const usable = onlyPlatform && prefer !== undefined ? found.filter(f => f.platformMatch) : found
   if (usable.length === 0) return null
+  const osKind = hostOS() === 'win32' ? 'windows' : hostOS() === 'linux' ? 'linux' : null
   usable.sort((a, b) => {
     const pa = prefer !== undefined && a.info.platform === prefer ? 0 : 1
     const pb = prefer !== undefined && b.info.platform === prefer ? 0 : 1
     if (pa !== pb) return pa - pb
+    if (osKind !== null) {
+      const ka = a.info.kind === osKind ? 0 : 1
+      const kb = b.info.kind === osKind ? 0 : 1
+      if (ka !== kb) return ka - kb
+    }
     if (a.depth !== b.depth) return a.depth - b.depth
     // 平台未知的（旧/混装目录）排在最后
     return (a.info.platform === null ? 1 : 0) - (b.info.platform === null ? 1 : 0)
@@ -417,6 +520,15 @@ export function detectPortableInDir(dir: string, prefer?: LocalPlatform, onlyPla
 }
 
 /** 预设的文件是否都在（checkpoints 等按 ComfyUI/models/<folder>/<name> 检查）。 */
+/**
+ * 当前实际已安装的 ComfyUI：先按配置平台找，找不到再回退到任意已安装变体。
+ * 场景：Linux 上旧配置平台可能是 intel（用户之前点过），实际装的是 CPU；或切换平台前先看已有安装。
+ */
+function installedInfoForConfig(): PortableInfo | null {
+  const config = loadLocalGenConfig()
+  return detectPortableInDir(config.installDir, config.platform) ?? detectPortableInDir(config.installDir)
+}
+
 function presetInstalled(info: PortableInfo, preset: LocalModelPreset): boolean {
   return preset.files.every((file) => {
     const p = join(info.modelsDir, file.folder, file.name)
@@ -426,8 +538,7 @@ function presetInstalled(info: PortableInfo, preset: LocalModelPreset): boolean 
 
 /** 给 /api/models 用：已安装的本地预设模型（`comfyui:local-<id>`）。 */
 export function installedLocalModelEntries(): Array<{ id: string; label: string; presetId: string }> {
-  const config = loadLocalGenConfig()
-  const info = detectPortableInDir(config.installDir, config.platform)
+  const info = installedInfoForConfig()
   if (info === null) return []
   return LOCAL_MODEL_PRESETS.filter(p => presetInstalled(info, p)).map(p => ({
     id: p.modelId, label: `本地 · ${p.modelLabel}`, presetId: p.id,
@@ -438,12 +549,11 @@ export function installedLocalModelEntries(): Array<{ id: string; label: string;
 export function isLocalPresetInstalled(presetId: string): boolean {
   const preset = findLocalPresetById(presetId)
   if (preset === undefined) return false
-  const config = loadLocalGenConfig()
-  const info = detectPortableInDir(config.installDir, config.platform)
+  const info = installedInfoForConfig()
   return info !== null && presetInstalled(info, preset)
 }
 
-function platformDef(platform: LocalPlatform): { downloadUrl: string; archiveName: string; downloadSizeMB: number } {
+function platformDef(platform: WindowsPlatform): { downloadUrl: string; archiveName: string; downloadSizeMB: number } {
   const def = LOCAL_PLATFORMS[platform]
   const override = process.env[`AGNES_LOCALGEN_COMFY_URL_${platform.toUpperCase()}`]?.trim() ?? ''
   return { downloadUrl: override !== '' ? override : def.downloadUrl, archiveName: def.archiveName, downloadSizeMB: def.downloadSizeMB }
@@ -564,7 +674,7 @@ export async function startLocalComfy(opts: { platform?: LocalPlatform; waitMs?:
   if (opts.platform !== undefined) saveLocalGenConfig({ platform: opts.platform })
   const platform = opts.platform ?? config.platform
   const waitMs = Math.max(5_000, Math.min(START_WAIT_MS, opts.waitMs ?? START_WAIT_MS))
-  const info = detectPortableInDir(config.installDir, platform)
+  const info = detectPortableInDir(config.installDir, platform) ?? detectPortableInDir(config.installDir)
   if (info === null) {
     return { ok: false, detail: '还没有安装 ComfyUI 便携版：先在设置页点「一键准备」，或选择已有 ComfyUI 目录' }
   }
@@ -600,13 +710,17 @@ export async function startLocalComfy(opts: { platform?: LocalPlatform; waitMs?:
   let logFd: number
   try { logFd = openSync(logPath, 'a') } catch { logFd = -1 }
   let child: ReturnType<typeof spawn>
+  // Windows 便携版沿用官方参数；Linux 独立安装不加 --windows-standalone-build，CPU 变体加 --cpu。
+  const launchArgs = info.kind === 'linux'
+    ? ['-s', info.mainPy, ...(info.platform === 'cpu' ? ['--cpu'] : []), '--listen', '127.0.0.1', '--port', String(port)]
+    : ['-s', info.mainPy, '--windows-standalone-build', '--listen', '127.0.0.1', '--port', String(port)]
   try {
-    child = spawn(info.pythonPath, ['-s', info.mainPy, '--windows-standalone-build', '--listen', '127.0.0.1', '--port', String(port)], {
+    child = spawn(info.pythonPath, launchArgs, {
       cwd: info.root,
       detached: true,
       windowsHide: true,
       stdio: ['ignore', logFd >= 0 ? logFd : 'ignore', logFd >= 0 ? logFd : 'ignore'],
-      env: { ...process.env },
+      env: { ...process.env, ...(info.kind === 'linux' ? { PYTHONUNBUFFERED: '1' } : {}) },
     })
   } catch (error) {
     if (logFd >= 0) { try { closeSync(logFd) } catch { /* ignore */ } }
@@ -692,8 +806,22 @@ export function startBootstrapJob(input: { platform?: LocalPlatform; presetId?: 
   const presetId = input.presetId ?? recommendedPresetFor(platform).id
   const preset = findLocalPresetById(presetId)
   if (preset === undefined) return { ok: false, error: `未知的模型预设：${presetId}` }
+  const os = hostOS()
+  if (os === 'win32' && platform === 'cpu') {
+    return { ok: false, error: 'CPU 模式仅支持 Linux 宿主；Windows 请选择 NVIDIA 或 Intel 便携版' }
+  }
+  if (os === 'other') return { ok: false, error: '本地生图一键准备目前只支持 Windows 与 Linux（x86_64）宿主' }
+  if (os === 'linux' && (platform === 'nvidia' || platform === 'intel')) {
+    const hw = detectLinuxHardware()
+    if (platform === 'nvidia' && !hw.nvidia) {
+      return { ok: false, error: '没有检测到 NVIDIA 显卡（/dev/nvidia0 或 nvidia-smi）；请选择「CPU（无显卡）」，或先在宿主机装好驱动并把 /dev/nvidia* 映射进容器' }
+    }
+    if (platform === 'intel' && !hw.intel) {
+      return { ok: false, error: '没有检测到 Intel 显卡 / 核显（/dev/dri 与 Intel DRM 设备）；请选择「CPU（无显卡）」，或确认已把 /dev/dri 映射进容器并装好 Intel GPU 驱动' }
+    }
+  }
   saveLocalGenConfig({ platform })
-  const started = beginJob('bootstrap', { platform, presetId, phase: 'download-comfy', message: '准备中…' })
+  const started = beginJob('bootstrap', { platform, presetId, phase: os === 'linux' ? 'download-python' : 'download-comfy', message: '准备中…' })
   if ('error' in started) return { ok: false, error: started.error }
   return { ok: true, job: started.job }
 }
@@ -702,16 +830,18 @@ export function startBootstrapJob(input: { platform?: LocalPlatform; presetId?: 
 export function startModelJob(input: { presetId?: string }): { ok: true; job: LocalGenJob } | { ok: false; error: string } {
   const preset = input.presetId === undefined ? undefined : findLocalPresetById(input.presetId)
   if (preset === undefined) return { ok: false, error: `未知的模型预设：${String(input.presetId ?? '')}` }
-  const config = loadLocalGenConfig()
-  const info = detectPortableInDir(config.installDir, config.platform)
+  const info = installedInfoForConfig()
   if (info === null) return { ok: false, error: '还没有安装 ComfyUI：先点「一键准备」，或选择已有 ComfyUI 目录' }
-  const started = beginJob('model', { presetId: preset.id, platform: config.platform, phase: 'download-model', message: '准备下载模型…' })
+  const started = beginJob('model', { presetId: preset.id, platform: info.platform ?? loadLocalGenConfig().platform, phase: 'download-model', message: '准备下载模型…' })
   if ('error' in started) return { ok: false, error: started.error }
   return { ok: true, job: started.job }
 }
 
 /** 解压一个已下载好的安装包（用户自己从浏览器下载的 7z）。 */
 export function startInstallJob(input: { file?: string; platform?: LocalPlatform }): { ok: true; job: LocalGenJob } | { ok: false; error: string } {
+  if (hostOS() === 'linux') {
+    return { ok: false, error: 'Linux 版由「一键准备」自动下载并安装（独立 Python + ComfyUI 源码 + PyTorch），不支持 7z 便携包；需要手动安装可选已有目录或用手动地址' }
+  }
   const raw = String(input.file ?? '').trim()
   if (raw === '') return { ok: false, error: '请填写已下载的 .7z 安装包路径' }
   const file = isAbsolute(raw) ? raw : resolve(raw)
@@ -729,7 +859,7 @@ export function startInstallJob(input: { file?: string; platform?: LocalPlatform
 /** 选择已有 ComfyUI 便携版目录。 */
 export function locateLocalComfyDir(input: { dir?: string; platform?: LocalPlatform }): { ok: true; info: PortableInfo } | { ok: false; error: string } {
   const raw = String(input.dir ?? '').trim()
-  if (raw === '') return { ok: false, error: '请填写 ComfyUI 便携版目录（含 python_embeded 与 ComfyUI/main.py）' }
+  if (raw === '') return { ok: false, error: '请填写 ComfyUI 安装目录（Windows 便携版：含 python_embeded 与 ComfyUI/main.py；Linux：本插件安装的目录）' }
   const dir = isAbsolute(raw) ? raw : resolve(raw)
   if (!existsSync(dir)) return { ok: false, error: `目录不存在：${dir}` }
   const runtime = readRuntime()
@@ -737,7 +867,7 @@ export function locateLocalComfyDir(input: { dir?: string; platform?: LocalPlatf
   const config = loadLocalGenConfig()
   const platform = input.platform ?? config.platform
   const info = detectPortableInDir(dir, platform)
-  if (info === null) return { ok: false, error: '这个目录下没有找到 ComfyUI 便携版（需要 python_embeded 和 ComfyUI/main.py）；请选择解压后的 ComfyUI_windows_portable 或 ComfyUI_windows_portable_intel 目录' }
+  if (info === null) return { ok: false, error: '这个目录下没有找到已安装的 ComfyUI（Windows 便携版需要 python_embeded 和 ComfyUI/main.py；Linux 需要本插件安装目录、ComfyUI/main.py 与 python_embeded/python）' }
   const nextPlatform = info.platform ?? platform
   saveLocalGenConfig({ installDir: info.root, platform: nextPlatform })
   return { ok: true, info }
@@ -754,19 +884,299 @@ export function cancelLocalGenJob(): { ok: boolean; detail: string } {
   return { ok: false, detail: '任务不在本进程中运行，请稍后重试' }
 }
 
+
+/** 去掉 ANSI / 回车进度，保留尾部可读输出（错误信息用）。 */
+function cleanCommandOutput(raw: string): string {
+  return raw
+    .replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '')
+    .replace(/\r/g, '\n')
+    .split('\n')
+    .map(l => l.trim())
+    .filter(l => l !== '')
+    .slice(-12)
+    .join(' | ')
+    .slice(-700)
+}
+
+interface RunCommandOptions {
+  message: string
+  timeoutMs: number
+  signal: AbortSignal
+  phase?: LocalGenJobPhase
+  file?: string
+  env?: Record<string, string | undefined>
+  cwd?: string
+}
+
+/** 跑一个外部命令（pip / uv / tar / 探测），把进度心跳写进任务；失败带输出尾；可取消。 */
+function runCommand(job: LocalGenJob, command: string, args: string[], opts: RunCommandOptions): Promise<{ output: string }> {
+  updateJob(job, {
+    phase: opts.phase ?? 'install-runtime', message: opts.message, file: opts.file,
+    bytes: undefined, totalBytes: undefined, fileIndex: undefined, fileTotal: undefined,
+  })
+  return new Promise((resolvePromise, reject) => {
+    const started = Date.now()
+    let child: ReturnType<typeof spawn>
+    try {
+      child = spawn(command, args, {
+        cwd: opts.cwd, env: { ...process.env, ...opts.env },
+        stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+      })
+    } catch (error) {
+      reject(new Error(`${opts.message}失败：${error instanceof Error ? error.message : String(error)}`))
+      return
+    }
+    let output = ''
+    let settled = false
+    let killReason: 'timeout' | 'abort' | '' = ''
+    const append = (chunk: Buffer): void => { output = (output + chunk.toString('utf8')).slice(-20_000) }
+    child.stdout?.on('data', append)
+    child.stderr?.on('data', append)
+    const timer = setTimeout(() => {
+      if (settled) return
+      killReason = 'timeout'
+      try { child.kill('SIGKILL') } catch { /* ignore */ }
+    }, opts.timeoutMs)
+    const heartbeat = setInterval(() => {
+      if (settled) return
+      updateJob(job, { message: `${opts.message}（已用 ${Math.round((Date.now() - started) / 1000)}s）` })
+    }, 2000)
+    const onAbort = (): void => {
+      if (settled) return
+      killReason = 'abort'
+      try { child.kill('SIGKILL') } catch { /* ignore */ }
+    }
+    if (opts.signal.aborted) onAbort()
+    else opts.signal.addEventListener('abort', onAbort, { once: true })
+    const finish = (err?: Error): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      clearInterval(heartbeat)
+      opts.signal.removeEventListener('abort', onAbort)
+      if (err !== undefined) reject(err)
+      else resolvePromise({ output })
+    }
+    child.once('error', (error) => finish(new Error(`${opts.message}失败：${error.message}`)))
+    child.once('close', (code) => {
+      if (settled) return
+      if (killReason === 'abort' || opts.signal.aborted) {
+        const err = new Error('任务已取消')
+        err.name = 'AbortError'
+        finish(err)
+        return
+      }
+      if (killReason === 'timeout') {
+        finish(new Error(`${opts.message}超时（${Math.round(opts.timeoutMs / 1000)} 秒）`))
+        return
+      }
+      if (code !== 0) {
+        const tail = cleanCommandOutput(output)
+        finish(new Error(`${opts.message}失败（退出码 ${String(code)}）${tail !== '' ? `：${tail}` : ''}`))
+        return
+      }
+      finish()
+    })
+  })
+}
+
+/** 下载一个文件并把阶段 / 字节 / 消息写进任务。 */
+async function downloadTracked(job: LocalGenJob, opts: {
+  phase: LocalGenJobPhase
+  message: string
+  urls: Array<{ label: string; url: string }>
+  dest: string
+  approxBytes: number
+  file?: string
+  signal: AbortSignal
+}): Promise<void> {
+  updateJob(job, {
+    phase: opts.phase, message: opts.message, file: opts.file,
+    bytes: 0, totalBytes: opts.approxBytes, percent: 0, fileIndex: undefined, fileTotal: undefined,
+  })
+  let lastWrite = 0
+  await downloadWithFallback(opts.urls, opts.dest, opts.signal, (bytes, contentTotal) => {
+    const now = Date.now()
+    if (now - lastWrite < 350 && (contentTotal === 0 || bytes < contentTotal)) return
+    lastWrite = now
+    updateJob(job, { bytes, totalBytes: contentTotal > 0 ? contentTotal : opts.approxBytes })
+  })
+  if (!existsSync(opts.dest) || statSync(opts.dest).size <= 0) throw new Error(`下载后文件为空：${basename(opts.dest)}`)
+  updateJob(job, { bytes: undefined, totalBytes: undefined, file: undefined })
+}
+
+/** Linux 安装的磁盘估算（独立 Python + 源码 + uv + torch + 依赖 + 解压余量）。 */
+function linuxBaseBytes(platform: LocalPlatform): number {
+  return platform === 'nvidia' ? 8 * 1024 ** 3 : platform === 'intel' ? 6 * 1024 ** 3 : 5 * 1024 ** 3
+}
+
+function linuxPythonUrls(): Array<{ label: string; url: string }> {
+  const override = process.env.AGNES_LOCALGEN_LINUX_PYTHON_URL?.trim() ?? ''
+  return override !== '' ? [{ label: 'fixture', url: override }] : LINUX_PYTHON.urls
+}
+
+function linuxComfySources(): Array<{ label: string; url: string }> {
+  const override = process.env.AGNES_LOCALGEN_LINUX_COMFY_URL?.trim() ?? ''
+  return override !== '' ? [{ label: 'fixture', url: override }] : LINUX_COMFY_SOURCES
+}
+
+function linuxMetaPath(root: string): string { return join(root, 'localgen-linux.json') }
+
+function lstatExists(p: string): boolean {
+  try { lstatSync(p); return true } catch { return false }
+}
+
+/** 写入 Linux 安装元数据，并把 python_embeded/python 链到独立 Python（供 start / 识别使用）。 */
+function writeLinuxMeta(root: string, meta: Record<string, unknown>): void {
+  writeFileSync(linuxMetaPath(root), JSON.stringify(meta, null, 2), { encoding: 'utf8' })
+  ensureDir(join(root, 'python_embeded'))
+  const link = join(root, 'python_embeded', 'python')
+  try { if (existsSync(link) || lstatExists(link)) rmSync(link, { force: true }) } catch { /* ignore */ }
+  symlinkSync(join('..', 'python', 'bin', 'python3'), link)
+}
+
+/**
+ * Linux 运行环境：独立 Python 3.12（NJU 镜像）→ ComfyUI 源码（Gitee/GitCode 优先）→
+ * uv → PyTorch（SJTU 镜像：CPU / cu130 / xpu）→ ComfyUI requirements（清华主源 + 阿里云/腾讯云补充）。
+ * 每一步都可复用已有文件 / 标记，失败重试不会从头下载；切换平台会换装对应 PyTorch 变体。
+ */
+async function ensureLinuxInstalled(job: LocalGenJob, rootRaw: string, platform: LocalPlatform, signal: AbortSignal): Promise<void> {
+  const dir = resolve(rootRaw)
+  ensureDir(dir)
+  const pyDir = join(dir, 'python')
+  const py = join(pyDir, 'bin', 'python3')
+  // 1. 独立 Python 3.12
+  if (!existsSync(py)) {
+    const pyArchive = join(downloadsDir(), LINUX_PYTHON.filename)
+    if (!existsSync(pyArchive) || statSync(pyArchive).size < 10 * 1024 * 1024) {
+      await downloadTracked(job, {
+        phase: 'download-python',
+        message: `正在下载独立 Python 3.12（约 ${(LINUX_PYTHON.sizeBytes / 1024 / 1024).toFixed(0)}MB，国内镜像）…`,
+        urls: linuxPythonUrls(), dest: pyArchive, approxBytes: LINUX_PYTHON.sizeBytes, file: 'Python 3.12', signal,
+      })
+    }
+    updateJob(job, { phase: 'install-runtime', message: '正在解压独立 Python 3.12…', file: 'Python 3.12', bytes: undefined, totalBytes: undefined })
+    rmSync(pyDir, { recursive: true, force: true })
+    ensureDir(pyDir)
+    await runCommand(job, 'tar', ['-xzf', pyArchive, '-C', pyDir, '--strip-components=1'], { message: '正在解压独立 Python 3.12…', timeoutMs: 180_000, signal })
+    if (!existsSync(py)) throw new Error('独立 Python 3.12 解压后没有找到 bin/python3；压缩包可能损坏，请重试')
+  }
+  // 2. ComfyUI 源码
+  const comfyDir = join(dir, 'ComfyUI')
+  if (!existsSync(join(comfyDir, 'main.py'))) {
+    const srcArchive = join(downloadsDir(), 'ComfyUI-linux.tar.gz')
+    if (!existsSync(srcArchive) || statSync(srcArchive).size < 1024 * 1024) {
+      await downloadTracked(job, {
+        phase: 'download-comfy', message: '正在下载 ComfyUI 源码（约 13MB，国内镜像优先）…',
+        urls: linuxComfySources(), dest: srcArchive, approxBytes: 14 * 1024 * 1024, file: 'ComfyUI 源码', signal,
+      })
+    }
+    updateJob(job, { phase: 'extract', message: '正在解压 ComfyUI 源码…', file: 'ComfyUI 源码', bytes: undefined, totalBytes: undefined })
+    rmSync(comfyDir, { recursive: true, force: true })
+    ensureDir(comfyDir)
+    await runCommand(job, 'tar', ['-xzf', srcArchive, '-C', comfyDir, '--strip-components=1'], { message: '正在解压 ComfyUI 源码…', timeoutMs: 180_000, signal })
+    if (!existsSync(join(comfyDir, 'main.py'))) throw new Error('ComfyUI 源码解压后不完整（缺 main.py）；压缩包可能损坏，请重试')
+  }
+  // 3. uv 包管理器
+  const uv = join(dir, 'bootstrap', 'bin', 'uv')
+  if (!existsSync(uv)) {
+    let lastError = ''
+    for (const index of LINUX_UV_INDEXES) {
+      throwIfAborted(signal)
+      try {
+        await runCommand(job, py, ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--root-user-action=ignore', '--progress-bar', 'off', '--target', join(dir, 'bootstrap'), 'uv', '-i', index], {
+          message: '正在准备包管理器（uv）…', timeoutMs: 300_000, signal, phase: 'install-runtime', file: 'uv',
+        })
+        lastError = ''
+        if (existsSync(uv)) break
+      } catch (error) {
+        if (signal.aborted) throw error
+        lastError = error instanceof Error ? error.message : String(error)
+      }
+    }
+    if (!existsSync(uv)) throw new Error(`uv 包管理器安装失败${lastError !== '' ? `：${lastError}` : '（没有生成 bootstrap/bin/uv）'}`)
+  }
+  // 4. PyTorch（按平台选 CPU / cu130 / xpu）
+  const variantLabel = platform === 'nvidia' ? 'CUDA 13 版' : platform === 'intel' ? 'XPU 版' : 'CPU 版'
+  const markerPath = join(dir, `.agnes-torch-${platform}.json`)
+  let marker: { torch?: string; torchvision?: string } | null = null
+  try { marker = JSON.parse(readFileSync(markerPath, 'utf8')) as { torch?: string; torchvision?: string } } catch { marker = null }
+  if (marker === null || typeof marker.torch !== 'string' || typeof marker.torchvision !== 'string') {
+    if (['cpu', 'nvidia', 'intel'].some(v => v !== platform && existsSync(join(dir, `.agnes-torch-${v}.json`)))) {
+      updateJob(job, { phase: 'install-runtime', message: '正在切换 PyTorch 版本…', file: 'PyTorch' })
+      try {
+        await runCommand(job, uv, ['pip', 'uninstall', '--python', py, 'torch', 'torchvision'], { message: '正在切换 PyTorch 版本…', timeoutMs: 120_000, signal })
+      } catch (error) { if (signal.aborted) throw error }
+    }
+    let installed = false
+    let lastError = ''
+    for (const index of LINUX_TORCH_INDEXES[platform]) {
+      throwIfAborted(signal)
+      try {
+        await runCommand(job, uv, ['pip', 'install', '--python', py, 'torch', 'torchvision', '--index-url', index.url], {
+          message: `正在安装 PyTorch（${variantLabel}，首次需下载约 0.5–3GB；${index.label}）…`,
+          timeoutMs: 45 * 60 * 1000, signal,
+        })
+        installed = true
+        break
+      } catch (error) {
+        if (signal.aborted) throw error
+        lastError = error instanceof Error ? error.message : String(error)
+      }
+    }
+    if (!installed) throw new Error(`PyTorch（${variantLabel}）安装失败：${lastError}`)
+    const probe = await runCommand(job, py, ['-c', "import torch, torchvision; print('AGNES_TORCH', torch.__version__, torchvision.__version__)"], { message: '正在检查 PyTorch 安装…', timeoutMs: 120_000, signal })
+    const m = /AGNES_TORCH\s+(\S+)\s+(\S+)/.exec(probe.output)
+    if (m === null) throw new Error(`PyTorch 安装后无法导入：${cleanCommandOutput(probe.output)}`)
+    marker = { torch: m[1]!, torchvision: m[2]! }
+    writeFileSync(markerPath, JSON.stringify({ variant: platform, torch: marker.torch, torchvision: marker.torchvision, installedAt: new Date().toISOString() }, null, 2), 'utf8')
+    for (const v of ['cpu', 'nvidia', 'intel'] as const) {
+      if (v !== platform) { try { rmSync(join(dir, `.agnes-torch-${v}.json`), { force: true }) } catch { /* ignore */ } }
+    }
+  }
+  // 5. ComfyUI 依赖（约束 torch / torchvision，避免被依赖解析换成别的变体）
+  const constraints = join(dir, '.agnes-constraints.txt')
+  writeFileSync(constraints, `torch==${String(marker.torch).split('+')[0]}\ntorchvision==${String(marker.torchvision).split('+')[0]}\n`, 'utf8')
+  const reqArgs = ['pip', 'install', '--python', py, '-r', join(comfyDir, 'requirements.txt'), '--index-url', LINUX_PYPI_INDEX]
+  for (const extra of LINUX_PYPI_EXTRA_INDEXES) reqArgs.push('--extra-index-url', extra)
+  reqArgs.push('--constraint', constraints)
+  await runCommand(job, uv, reqArgs, {
+    message: '正在安装 ComfyUI 依赖（约 1GB；主源清华，阿里云 / 腾讯云补充）…',
+    timeoutMs: 45 * 60 * 1000, signal, phase: 'install-runtime', file: 'ComfyUI 依赖',
+  })
+  // 6. 元数据 + python_embeded/python 链接
+  updateJob(job, { phase: 'install-runtime', message: '正在完成 Linux 运行环境配置…', file: undefined })
+  const pyVersionOut = await runCommand(job, py, ['--version'], { message: '正在检查 Python 版本…', timeoutMs: 30_000, signal })
+  const pyVerMatch = /Python\s+([0-9.]+)/.exec(pyVersionOut.output)
+  writeLinuxMeta(dir, {
+    platform, pythonVersion: pyVerMatch?.[1] ?? LINUX_PYTHON.version, torch: marker.torch, torchvision: marker.torchvision,
+    comfySource: 'ComfyUI v0.50（Gitee / GitCode 镜像优先，GitHub v0.50.0 回退）', installedAt: new Date().toISOString(),
+  })
+  if (!existsSync(join(dir, 'python_embeded', 'python'))) throw new Error('Linux 运行环境创建失败：缺少 python_embeded/python 链接')
+}
+
 async function runBootstrap(job: LocalGenJob, signal: AbortSignal): Promise<void> {
   const platform = job.platform ?? loadLocalGenConfig().platform
   const preset = findLocalPresetById(job.presetId ?? recommendedPresetFor(platform).id)
   if (preset === undefined) throw new Error('未知的模型预设')
   let config = loadLocalGenConfig()
   let info = detectPortableInDir(config.installDir, platform, true)
-  if (info === null) {
-    const def = platformDef(platform)
+  if (info === null && hostOS() === 'linux') {
+    // Linux：下载独立 Python + ComfyUI 源码 + PyTorch + 依赖（全部优先国内源）
+    const missingModelBytes = preset.files.reduce((sum, f) => sum + f.sizeBytes, 0)
+    ensureDiskSpace(config.installDir, linuxBaseBytes(platform) + missingModelBytes)
+    updateJob(job, { phase: 'download-python', message: '准备 Linux 运行环境（独立 Python 3.12 + ComfyUI 源码 + PyTorch）…', file: undefined, bytes: undefined, totalBytes: undefined })
+    await ensureLinuxInstalled(job, config.installDir, platform, signal)
+    info = detectPortableInDir(config.installDir, platform, true)
+    if (info === null) throw new Error('Linux 版 ComfyUI 安装完成后仍无法识别安装目录；请检查日志或重试')
+    saveLocalGenConfig({ platform })
+  } else if (info === null) {
+    const def = platformDef(platform as WindowsPlatform)
     const archive = join(downloadsDir(), def.archiveName)
     const missingModelBytes = preset.files.reduce((sum, f) => sum + f.sizeBytes, 0)
     ensureDiskSpace(config.installDir, (2.5 * 1024 * 1024 * 1024) + missingModelBytes)
     if (!existsSync(archive)) {
-      await downloadComfyArchive(job, platform, archive, signal)
+      await downloadComfyArchive(job, platform as WindowsPlatform, archive, signal)
     }
     throwIfAborted(signal)
     updateJob(job, { phase: 'extract', message: '正在解压 ComfyUI 便携版（1–3 分钟，请稍候）…', file: basename(archive), bytes: undefined, totalBytes: undefined, fileIndex: undefined, fileTotal: undefined })
@@ -804,9 +1214,8 @@ async function runBootstrap(job: LocalGenJob, signal: AbortSignal): Promise<void
 async function runModelJob(job: LocalGenJob, signal: AbortSignal): Promise<void> {
   const preset = findLocalPresetById(job.presetId ?? '')
   if (preset === undefined) throw new Error('未知的模型预设')
-  const config = loadLocalGenConfig()
-  const info = detectPortableInDir(config.installDir, config.platform)
-  if (info === null) throw new Error('还没有安装 ComfyUI 便携版：先点「一键准备」或选择已有目录')
+  const info = installedInfoForConfig()
+  if (info === null) throw new Error('还没有安装 ComfyUI：先点「一键准备」或选择已有目录')
   const need = preset.files.reduce((sum, f) => sum + f.sizeBytes, 0)
   ensureDiskSpace(info.root, need + 1.5 * 1024 * 1024 * 1024)
   updateJob(job, { phase: 'download-model', message: `正在下载模型：${preset.title}（约 ${(preset.downloadSizeMB / 1024).toFixed(1)}GB，国内源）…` })
@@ -862,7 +1271,7 @@ let reachableCache: { key: string; at: number; result: boolean } | null = null
 /** 组装设置页需要的全部状态。 */
 export async function getLocalGenState(): Promise<Record<string, unknown>> {
   const config = loadLocalGenConfig()
-  const info = detectPortableInDir(config.installDir, config.platform)
+  const info = installedInfoForConfig()
   const runtime = readRuntime()
   const alive = runtime !== null && pidAlive(runtime.pid)
   let reachable = false
@@ -878,24 +1287,46 @@ export async function getLocalGenState(): Promise<Record<string, unknown>> {
     }
   }
   const comfy = loadComfyConfig()
+  const osKind = hostOS()
+  const isLinux = osKind === 'linux'
+  const detected = isLinux ? detectLinuxHardware() : null
   const recommended: Record<LocalPlatform, string> = {
     nvidia: recommendedPresetFor('nvidia').id,
     intel: recommendedPresetFor('intel').id,
+    cpu: recommendedPresetFor('cpu').id,
   }
+  const platforms = isLinux
+    ? (Object.keys(LOCAL_LINUX_PLATFORMS) as LocalPlatform[]).map((id) => {
+        const p = LOCAL_LINUX_PLATFORMS[id]
+        return {
+          id, label: p.label, packageLabel: p.packageLabel, downloadSizeMB: p.downloadSizeMB,
+          downloadUrl: p.sourcePage, requirements: p.requirements, rootHint: 'ComfyUI', launcher: 'python3',
+          releasePage: p.mirrorPage, kind: 'linux',
+        }
+      })
+    : (Object.keys(LOCAL_PLATFORMS) as WindowsPlatform[]).map((id) => {
+        const p = LOCAL_PLATFORMS[id]
+        return {
+          id, label: p.label, packageLabel: p.packageLabel, downloadSizeMB: p.downloadSizeMB,
+          downloadUrl: p.downloadUrl, requirements: p.requirements, rootHint: p.rootHint, launcher: p.launcher,
+          releasePage: p.releasePage, kind: 'windows',
+        }
+      })
   return {
-    windows: process.platform === 'win32',
+    windows: osKind === 'win32',
+    linux: isLinux,
+    supportedOS: osKind === 'win32' || osKind === 'linux',
+    detectedPlatform: detected === null ? undefined : detected.platform,
+    hardwareDetail: detected === null ? undefined : detected.detail,
     platform: config.platform,
     installDir: config.installDir,
     defaultInstallDir: defaultInstallDir(),
     port: config.port,
-    portable: info === null ? null : { root: info.root, platform: info.platform, hasPython: true },
+    portable: info === null ? null : { root: info.root, platform: info.platform, hasPython: true, kind: info.kind },
     runtime: alive && runtime !== null ? { pid: runtime.pid, port: runtime.port, running: true, reachable } : null,
     comfy: { baseUrl: comfy.baseUrl, checkpoint: comfy.checkpoint },
     recommended,
-    platforms: Object.values(LOCAL_PLATFORMS).map(p => ({
-      id: p.id, label: p.label, packageLabel: p.packageLabel, downloadSizeMB: p.downloadSizeMB,
-      downloadUrl: p.downloadUrl, requirements: p.requirements, rootHint: p.rootHint, launcher: p.launcher, releasePage: p.releasePage,
-    })),
+    platforms,
     presets: LOCAL_MODEL_PRESETS.map(p => ({
       id: p.id, modelId: p.modelId, title: p.title, modelLabel: p.modelLabel, workflow: p.workflow,
       recommendedFor: p.recommendedFor, steps: p.steps, cfg: p.cfg, baseSize: p.baseSize, vramHint: p.vramHint,
@@ -905,6 +1336,11 @@ export async function getLocalGenState(): Promise<Record<string, unknown>> {
     })),
     job: getLocalGenJob(),
     logPath: logFilePath(),
+    linuxInstall: isLinux ? {
+      python: { release: LINUX_PYTHON.release, version: LINUX_PYTHON.version, sizeMB: Math.round(LINUX_PYTHON.sizeBytes / 1024 / 1024) },
+      sources: LINUX_COMFY_SOURCES.map(x => ({ label: x.label, url: x.url })),
+      torchIndexes: LINUX_TORCH_INDEXES[config.platform].map(x => ({ label: x.label, url: x.url })),
+    } : undefined,
   }
 }
 
@@ -913,7 +1349,8 @@ export function updateLocalGenConfig(input: { platform?: unknown; port?: unknown
   const patch: Partial<LocalGenConfig> = {}
   if (input.platform !== undefined) {
     const p = parseLocalPlatform(input.platform)
-    if (p === null) return { ok: false, error: '平台只能是 nvidia 或 intel' }
+    if (p === null) return { ok: false, error: '平台只能是 nvidia、intel 或 cpu' }
+    if (hostOS() === 'win32' && p === 'cpu') return { ok: false, error: 'CPU 模式仅支持 Linux；Windows 平台只能是 nvidia 或 intel' }
     patch.platform = p
   }
   if (input.port !== undefined) {

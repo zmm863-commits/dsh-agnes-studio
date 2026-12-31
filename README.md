@@ -66,7 +66,7 @@ dsh plugin --profile web add dsh-agnes-studio
 
 ## 界面
 
-18 个入口（17 个功能页 + 设置页）。以下 36 张为真机实拍（1280×735 桌面 33 张 + 390×844 手机 3 张；含 1.9.0 本地生图一键准备（NVIDIA FLUX.2 Klein 4B / Intel 核显 SD1.5+LCM）、1.8.0 本地生图（ComfyUI）、1.7.0 角色卡 / 导出 EPUB / 视频截 GIF / 侧栏快捷入口、1.6.0 多模型 PK / 链接解析 / 素材库合成 GIF，1.5.0 全屏图片查看器与手机界面）。
+18 个入口（17 个功能页 + 设置页）。以下 37 张为真机实拍（1280×735 桌面 34 张 + 390×844 手机 3 张；含 1.9.0 本地生图一键准备（Windows NVIDIA FLUX.2 Klein 4B / Intel 核显 SD1.5+LCM；Linux / 容器版 CPU SD1.5+LCM）、1.8.0 本地生图（ComfyUI）、1.7.0 角色卡 / 导出 EPUB / 视频截 GIF / 侧栏快捷入口、1.6.0 多模型 PK / 链接解析 / 素材库合成 GIF，1.5.0 全屏图片查看器与手机界面）。
 
 | 🎨 生图 | 🎬 生视频 |
 |---|---|
@@ -96,13 +96,20 @@ dsh plugin --profile web add dsh-agnes-studio
 |---|---|
 | ![📕 封面](screenshots/13-cover.png) | ![✨ 提示词](screenshots/14-prompt.png) |
 
-### 1.9 新增：本地生图 · 一键准备（NVIDIA / Intel 核显 + 国内源模型）
+### 1.9 新增：本地生图 · 一键准备（Windows NVIDIA / Intel 核显 + Linux CPU / NVIDIA / Intel，模型走国内源）
 
-- **一键准备**：设置 → ComfyUI（本地生图）→「本地生图 · 一键准备」。选平台（NVIDIA 显卡 / Intel 核显）→ 点「一键准备（ComfyUI + 推荐模型）」：宿主自动下载 ComfyUI 官方便携版（NVIDIA 约 1.9GB / Intel 约 1.3GB，GitHub Release latest 直链）→ 用随包附带的 `7zr.exe` 解压到 `dataRoot/localgen/install` → 启动便携版自带的 Python → 等 `/system_stats` 就绪 → 从国内源下载模型到 `ComfyUI/models` → 写入 ComfyUI 地址与默认模型 → 生图页自动出现并选中「本地 · 模型名」。任务有阶段 / 进度 / 取消，失败会显示具体原因；页面刷新能续看进度。
+- **一键准备（Windows）**：设置 → ComfyUI（本地生图）→「本地生图 · 一键准备」。选平台（NVIDIA 显卡 / Intel 核显）→ 点「一键准备（ComfyUI + 推荐模型）」：宿主自动下载 ComfyUI 官方便携版（NVIDIA 约 1.9GB / Intel 约 1.3GB，GitHub Release latest 直链）→ 用随包附带的 `7zr.exe` 解压到 `dataRoot/localgen/install` → 启动便携版自带的 Python → 等 `/system_stats` 就绪 → 从国内源下载模型到 `ComfyUI/models` → 写入 ComfyUI 地址与默认模型 → 生图页自动出现并选中「本地 · 模型名」。任务有阶段 / 进度 / 取消，失败会显示具体原因；页面刷新能续看进度。
+- **一键准备（Linux，含容器版 DSH）**：Linux 宿主（x86_64）会多出第三个平台 **CPU（无显卡）**，并按本机硬件自动默认选中——检测 NVIDIA（`/dev/nvidia0` / `nvidia-smi`）、Intel（`/sys/class/drm` 厂商 `0x8086`），都没有就选 CPU。点「一键准备（Python + ComfyUI + 推荐模型）」，插件在 `dataRoot/localgen/install` 里自动完成：
+  1. 下载并解压 **独立 Python 3.12.16**（python-build-standalone，南京大学镜像；不依赖系统 Python / pip / venv，容器里也能用）；
+  2. 下载 **ComfyUI v0.50 源码**（Gitee 镜像优先，ghproxy / gh-proxy / GitHub 回退）并解压；
+  3. 用独立 Python 的 pip 从清华源装 **uv**，再用 uv 从 **SJTU 镜像**装 PyTorch（NVIDIA = cu130 版、Intel = XPU 版、CPU = CPU 版；PyTorch 官方源回退）；
+  4. 用 uv 安装 ComfyUI requirements（清华主源 + 阿里云 / 腾讯云补充源，并用约束文件固定 torch / torchvision 版本，避免被换成别的变体）；
+  5. 写入 `localgen-linux.json` 与 `python_embeded/python` 符号链接 → 启动（CPU 自动加 `--cpu`）→ 从国内源下载模型 → 写入 ComfyUI 地址与默认模型。
+  全部装在插件数据目录（默认 `/dsh/agnes-studio/localgen/install`），随数据卷保留；不 `apt`、不改系统 Python。Linux 下选 NVIDIA / Intel 却没检测到对应硬件时会给出可读提示并引导选 CPU 或映射设备，不会硬装错变体。
 - **两套模型（国内源，失败自动回退）**：
   - **NVIDIA 默认：FLUX.2 Klein 4B** —— 4 步、1024×1024、Apache-2.0（可商用），官方称是 FLUX 系列最快；约 13GB 显存（RTX 3090 / 4070 及以上），下载约 15.4GB。workflow 用 ComfyUI 核心节点：`UNETLoader` + `CLIPLoader(flux2)` + `VAELoader` + `Flux2Scheduler` + `CFGGuider` + `SamplerCustomAdvanced`；当前仅文生图（带参考图会明确提示）。
-  - **Intel 核显默认：SD1.5 + LCM LoRA** —— 4 步、512×512、CFG 1.5，下载约 2.2GB；`CheckpointLoaderSimple` + `LoraLoader` + `KSampler(lcm / sgm_uniform)`；支持图生图（参考图上传）。它**不是最新模型**（2022 基座 + 2023 加速 LoRA），但是目前核显上最稳、最能出图的组合；这是「最新最快」和「核显能出图」之间的务实取舍。
-- **可点击链接**：设置页给出 ComfyUI 官方 GitHub 直链（NVIDIA / Intel 便携包，`target=_blank`）以及模型的 ModelScope / hf-mirror 页面与直链；也可以手动下载 7z 后填路径「解压并安装」，或填已有 ComfyUI 便携版目录「使用此目录」。
+  - **Intel 核显 / Linux CPU 默认：SD1.5 + LCM LoRA** —— 4 步、512×512、CFG 1.5，下载约 2.2GB；`CheckpointLoaderSimple` + `LoraLoader` + `KSampler(lcm / sgm_uniform)`；支持图生图（参考图上传）。它**不是最新模型**（2022 基座 + 2023 加速 LoRA），但是目前核显 / CPU 上最稳、最能出图的组合；这是「最新最快」和「核显能出图」之间的务实取舍。**注意：SD1.5 的 CLIP 文本编码器只认英文，中文提示词会出乱码或跑偏，请用英文提示词**（生图页选中本地 SD1.5 时也会给出提示）；FLUX.2 Klein 4B（Qwen3 文本编码器）与云端模型支持中文。
+- **可点击链接**：Windows 设置页给出 ComfyUI 官方 GitHub 直链（NVIDIA / Intel 便携包，`target=_blank`）以及模型的 ModelScope / hf-mirror 页面与直链；也可以手动下载 7z 后填路径「解压并安装」，或填已有 ComfyUI 便携版目录「使用此目录」。Linux 设置页给 ComfyUI 项目 GitHub 与 Gitee 国内镜像链接，以及同样的模型国内源链接；可以填本插件装好的目录（或别的磁盘上的同结构目录）「使用此目录」。
 - **运行管理**：启动 / 停止 ComfyUI（端口占用自动顺延；Windows 用 taskkill 杀进程树）、查看启动日志、磁盘空间预检、任务取消。
 - **国内源**：ComfyUI 便携包不重传本仓库 Release（不重复分发，也避开 GitHub 单文件 2GB 上限）；模型全部走 ModelScope / hf-mirror（如 `https://modelscope.cn/models/Comfy-Org/flux2-klein-4B/...`、`https://modelscope.cn/models/Comfy-Org/stable-diffusion-1.5/...`、`https://hf-mirror.com/latent-consistency/lcm-lora-sdv1-5/...`）。
 
@@ -110,11 +117,18 @@ dsh plugin --profile web add dsh-agnes-studio
 |---|---|
 | ![一键准备 NVIDIA](screenshots/35-localgen-nvidia.png) | ![一键准备 Intel](screenshots/36-localgen-intel.png) |
 
+| Linux（含容器版 DSH）：CPU（无显卡）+ SD1.5 + LCM（已完成） |
+|---|
+| ![Linux 一键准备](screenshots/37-localgen-linux.png) |
+
 限制（如实说明）：
-- 一键下载 / 解压 / 启动仅在 **Windows 版 DSH** 生效（ComfyUI 官方便携包只有 Windows 版）；当前宿主是 Linux 时只显示说明与手动链接，不显示一键按钮。
-- Intel 核显需是 **Arc 系 / Core Ultra 的 Arc 核显**（官方 XPU 支持）；老款 Iris Xe 不在官方支持范围，可能只能回退 CPU 或跑不动。核显出图速度取决于内存带宽 / 核显规格。
-- **尚未在真实 Windows + N 卡 / Intel 核显上实机验证**：本轮用协议级假 ComfyUI、假便携版模板、假 7z 与真实浏览器 mock 覆盖了链路、workflow 字段与界面；真实的 Windows 解压、驱动 / xpu 初始化、首次加载与出图耗时需要你在目标机器上跑一遍确认。
+- **一键流程支持 Windows 与 Linux（x86_64）**；macOS / 其他架构目前不显示一键按钮，只给手动配置说明与链接。
+- **Linux CPU 路径已在本机真实端到端验证**（Debian 12 容器版 DSH、14 核 CPU、无显卡）：独立 Python 3.12.16 + ComfyUI v0.50 + PyTorch 2.16.0+cpu + 依赖 + SD1.5/LCM 全部从国内源装好（安装 + 下载模型约 **9 分 6 秒**；其中依赖安装约 4–5 分钟，SD1.5 约 2GB 从 ModelScope 约 3 分多钟）；512×512、4 步 CPU 用英文提示词出第一张图约 **62 秒**、热启动后约 **53 秒**（中文提示词第一次 70.9 秒但 SD1.5 会出乱码，见下方限制）；预览 / 生成结果保存在 `dataRoot/agent/images`。
+- **Linux NVIDIA（CUDA 13）与 Intel（XPU）变体尚未在真实显卡上验证**：本机无显卡。请求已按官方文档分别指向 SJTU 镜像的 `cu130` / `xpu` PyTorch 索引，容器需映射 `/dev/nvidia*` 或 `/dev/dri` 才能检测到对应硬件；否则可选 CPU。真实显卡上的驱动 / 显存 / 出图耗时需要你在目标 Linux 机器上跑一遍确认。
+- **Windows 路径尚未在真实 Windows + N 卡 / Intel 核显上实机验证**：用协议级假 ComfyUI、假便携版模板、假 7z 与真实浏览器 mock 覆盖了链路、workflow 字段与界面；真实的 Windows 解压、驱动 / xpu 初始化、首次加载与出图耗时需要你在目标机器上跑一遍确认。
+- Intel 核显需是 **Arc 系 / Core Ultra 的 Arc 核显**（官方 XPU 支持）；老款 Iris Xe 不在官方支持范围，可能只能回退 CPU 或跑不动。核显 / CPU 出图速度取决于硬件规格。
 - FLUX.2 Klein 4B 约 13GB 显存，8GB N 卡不适用；未接 fp4 文本编码器 / GGUF 量化，暂不支持它的图生图 / 多参考编辑。
+- **SD1.5 + LCM 只认英文提示词**（CLIP 文本编码器）：中文提示词会出现乱码 / 跑偏；已把默认负向词改为英文，并在设置页与生图页（选中本地 SD1.5 时）提示用英文。FLUX.2 Klein 4B 与云端模型支持中文。
 
 ### 1.8 新增：本地生图（ComfyUI）
 
@@ -224,7 +238,7 @@ dsh plugin --profile web add dsh-agnes-studio
 | ![⚙ 设置](screenshots/15-settings.png) |
 ## 核心特性
 
-- **📦 本地生图一键准备（1.9）** — 选 NVIDIA / Intel 核显，一键下载官方 ComfyUI 便携版 + 国内源模型（FLUX.2 Klein 4B / SD1.5 + LCM），自动解压、启动、配好；模型走 ModelScope / hf-mirror
+- **📦 本地生图一键准备（1.9）** — Windows 选 NVIDIA / Intel 核显一键装官方 ComfyUI 便携版；Linux（含容器版 DSH）选 NVIDIA / Intel / CPU 一键装独立 Python 3.12 + ComfyUI 源码 + PyTorch + 依赖；模型走 ModelScope / hf-mirror（FLUX.2 Klein 4B / SD1.5 + LCM）
 - **🖥 本地生图（1.8）** — 接本机 / 局域网 / 仙宫云 ComfyUI：模型自动出现在生图页（本地 · 模型名），文生图 / 图生图，不耗厂商额度
 - **🧑‍🎤 角色卡（1.7）** — 人物提示词 + 参考图存成卡片，生图 / 生视频页一键套用（追加提示词 + 并入参考图）
 - **📚 创作台导出 EPUB（1.7）** — 长篇按章 / 短篇按小节打包电子书，写到 `项目/导出/` 并下载（封面 / 目录 / 作者）

@@ -197,6 +197,8 @@ const harness = spawn(process.execPath, [join(root, 'scripts', 'host-harness.mjs
     HARNESS_PORT: String(harnessPort),
     PLUGIN_PATH: join(root, 'lib', 'index.js'),
     DSH_AGNES_STUDIO_DATA: dataDir,
+    // 1.9.0 Linux 支持后：本测试仍验证 Windows 便携版分支（在 Linux 上用 env 模拟 win32；7z / 便携 python 都是夹具）
+    AGNES_LOCALGEN_OS: 'win32',
     AGNES_LOCALGEN_COMFY_URL_NVIDIA: `${fixtureBase}/comfy-nvidia.7z`,
     AGNES_LOCALGEN_COMFY_URL_INTEL: `${fixtureBase}/comfy-intel.7z`,
     AGNES_LOCALGEN_MODEL_BASE: `${fixtureBase}/models`,
@@ -257,7 +259,7 @@ try {
   check('平台：NVIDIA / Intel 均为 GitHub 官方 latest 直链与 7z 文件名', st0.data.platforms?.every((p) => /ComfyUI_windows_portable_(nvidia|intel)\.7z$/.test(p.downloadUrl) && p.downloadUrl.startsWith('https://github.com/Comfy-Org/ComfyUI/releases/latest/download/')) && st0.data.platforms?.[0]?.downloadUrl.includes('nvidia') && st0.data.platforms?.[1]?.downloadUrl.includes('intel'), JSON.stringify(st0.data.platforms?.map((p) => p.downloadUrl)))
   check('推荐映射：NVIDIA → flux2-klein-4b，Intel → sd15-lcm', st0.data.recommended?.nvidia === 'flux2-klein-4b' && st0.data.recommended?.intel === 'sd15-lcm', JSON.stringify(st0.data.recommended))
   const badPlatform = await call('POST', api('localgen/prepare'), { platform: 'amd' })
-  check('非法平台：400 + 可读错误', badPlatform.status === 400 && /nvidia 或 intel/.test(badPlatform.data?.error ?? ''), JSON.stringify(badPlatform))
+  check('非法平台：400 + 可读错误', badPlatform.status === 400 && /nvidia、intel 或 cpu/.test(badPlatform.data?.error ?? ''), JSON.stringify(badPlatform))
   const badPreset = await call('POST', api('localgen/model'), { presetId: 'nope' })
   check('未知模型预设：400', badPreset.status === 400 && /未知的模型预设/.test(badPreset.data?.error ?? ''), JSON.stringify(badPreset))
   const badModelBefore = await call('POST', api('localgen/model'), { presetId: 'sd15-lcm' })
@@ -364,7 +366,7 @@ try {
   const emptyDir = join(tmp, 'empty-dir')
   mkdirSync(emptyDir, { recursive: true })
   const locateNoPortable = await call('POST', api('localgen/locate'), { dir: emptyDir })
-  check('定位无便携版目录：400 + 可读错误', locateNoPortable.status === 400 && /没有找到 ComfyUI 便携版/.test(locateNoPortable.data?.error ?? ''), JSON.stringify(locateNoPortable.data))
+  check('定位无便携版目录：400 + 可读错误', locateNoPortable.status === 400 && /没有找到已安装的 ComfyUI/.test(locateNoPortable.data?.error ?? ''), JSON.stringify(locateNoPortable.data))
 } catch (e) {
   check('宿主测试块无未捕获异常', false, e instanceof Error ? (e.stack || e.message) : String(e))
 } finally {

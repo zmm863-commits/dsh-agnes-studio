@@ -22,9 +22,9 @@ export const RELEASE_HISTORY: ReleaseEntry[] = [
     version: '1.9.0',
     date: '2026-12-31',
     highlights: [
-      '本地生图一键准备：设置里选 NVIDIA / Intel 核显，一键下载官方 ComfyUI 便携版 → 自动解压、启动并填好地址和模型',
-      '模型走国内源：NVIDIA 默认 FLUX.2 Klein 4B（4 步、Apache-2.0）；Intel 核显默认 SD1.5 + LCM（约 2.2GB、4 步 512，核显能出图）',
-      '支持单独下载模型、启动/停止 ComfyUI、定位已有目录、解压手动下载的 7z、查看启动日志；完成后生图页自动选中本地模型',
+      '本地生图一键准备：Windows 选 NVIDIA / Intel 核显一键装官方 ComfyUI 便携版；Linux（含容器版 DSH）选 NVIDIA / Intel / CPU，自动装独立 Python 3.12 + ComfyUI 源码 + PyTorch + 依赖（国内源优先，不污染系统 Python）',
+      '模型走国内源：NVIDIA 默认 FLUX.2 Klein 4B（4 步、Apache-2.0）；Intel 核显 / Linux CPU 默认 SD1.5 + LCM（约 2.2GB、4 步 512，能稳定出图；SD1.5 只认英文提示词，界面有提示）',
+      '支持单独下载模型、启动/停止 ComfyUI、定位已有目录、查看启动日志；Linux 自动检测 NVIDIA / Intel / CPU（无显卡回退 CPU）；完成后生图页自动选中本地模型',
     ],
   },
   {

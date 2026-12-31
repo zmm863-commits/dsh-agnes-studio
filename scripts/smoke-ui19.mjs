@@ -61,8 +61,8 @@ check('下载：流式落盘 + .part 续传（Range）+ 国内源逐个回退 + 
   /headers\.Range = `bytes=\$\{partSize\}-`/.test(lg) && /downloadWithFallback/.test(lg) && /renameSync\(part, dest\)/.test(lg) && /\.part/.test(lg))
 check('解压：优先随包 7zr.exe，按 -o<目录> 解压，失败带输出尾，可取消',
   /vendor', '7zip', '7zr\.exe'/.test(lg) && /spawn\(sevenZip, \['x', '-y', '-bd', `-o\$\{destDir\}`/.test(lg) && /解压失败（退出码/.test(lg) && /signal\.addEventListener\('abort'/.test(lg))
-check('启动：便携版 python + ComfyUI/main.py --windows-standalone-build --listen 127.0.0.1 --port；占用端口自动换',
-  /spawn\(info\.pythonPath, \['-s', info\.mainPy, '--windows-standalone-build', '--listen', '127\.0\.0\.1', '--port', String\(port\)\]/.test(lg)
+check('启动：Windows 便携版走 --windows-standalone-build；Linux 独立安装走 --cpu；占用端口自动换',
+  /info\.kind === 'linux'/.test(lg) && /'--windows-standalone-build'/.test(lg) && /'--cpu'/.test(lg) && /launchArgs/.test(lg)
   && /async function pickPort/.test(lg) && /comfyStatus\(\{ baseUrl, token: '', checkpoint: '' \}, 1500\)/.test(lg))
 check('任务状态落盘：一次一个任务、阶段/进度/失败原因/取消、宿主重启中断可识别',
   /writeJobFile/.test(lg) && /已有本地生图任务在进行中/.test(lg) && /任务被宿主重启中断/.test(lg) && /cancelLocalGenJob/.test(lg) && /phase: 'download-model'/.test(lg))
@@ -113,6 +113,30 @@ check('client 构建产物含本地生图一键准备 UI 标记', built.includes
 check('host 构建产物含 localgen 路由 / 预设 / workflow', hostBuilt.includes('/agnes-studio/api/localgen') && hostBuilt.includes('localgen') && hostBuilt.includes('Flux2Scheduler') && hostBuilt.includes('LoraLoader'))
 check('版本 1.9.0：package / asset-meta / release-history 同步', pkg.version === '1.9.0' && read('src/asset-meta.ts').includes("PLUGIN_VERSION = '1.9.0'") && read('src/client/release-history.ts').includes("version: '1.9.0'"))
 check('测试脚本与 CI 纳入 1.9.0：smoke-ui19 / smoke-190-host / e2e-190', existsSync(join(root, 'scripts', 'smoke-ui19.mjs')) && existsSync(join(root, 'scripts', 'smoke-190-host.mjs')) && existsSync(join(root, 'scripts', 'e2e-190.mjs')))
+
+// ── F. Linux 一键安装（1.9.0 增补）──────────────────────────────────────────
+check('Linux 三平台：NVIDIA / Intel / CPU（无显卡）；CPU 推荐 SD1.5 + LCM', /'cpu'/.test(presets) && /LOCAL_LINUX_PLATFORMS/.test(presets) && presets.includes("label: 'CPU（无显卡）'") && /recommendedFor: \['intel', 'cpu'\]/.test(presets) && /platform === 'nvidia' \? 'flux2-klein-4b' : 'sd15-lcm'/.test(presets))
+check('Linux 安装源全部国内优先：NJU 独立 Python 3.12、Gitee / gh-proxy ComfyUI 源码、SJTU PyTorch、清华 + 阿里云 + 腾讯云 PyPI',
+  presets.includes('mirror.nju.edu.cn/github-release/astral-sh/python-build-standalone/20261215/cpython-3.12.16%2B20261215-x86_64-unknown-linux-gnu-install_only.tar.gz')
+  && presets.includes('https://gitee.com/mirrors/ComfyUI/repository/archive/master.tar.gz')
+  && presets.includes('https://gh-proxy.com/https://github.com/Comfy-Org/ComfyUI/archive/refs/tags/v0.50.0.tar.gz')
+  && presets.includes('https://mirror.sjtu.edu.cn/pytorch-wheels/cpu') && presets.includes('https://mirror.sjtu.edu.cn/pytorch-wheels/cu130') && presets.includes('https://mirror.sjtu.edu.cn/pytorch-wheels/xpu')
+  && presets.includes('https://pypi.tuna.tsinghua.edu.cn/simple') && presets.includes('https://mirrors.aliyun.com/pypi/simple') && presets.includes('https://mirrors.cloud.tencent.com/pypi/simple'))
+check('Linux 引擎：独立 Python 解压 → 源码解压 → uv → PyTorch（变体索引）→ requirements（约束 torch 版本）→ 元数据 + 符号链接',
+  /ensureLinuxInstalled/.test(lg) && /LINUX_PYTHON\.filename/.test(lg)
+  && /linuxComfySources/.test(lg) && /--constraint/.test(lg) && /writeLinuxMeta/.test(lg) && /symlinkSync/.test(lg) && /localgen-linux\.json/.test(lg))
+check('Linux 启动参数：kind=linux 时不带 --windows-standalone-build，CPU 加 --cpu',
+  /info\.kind === 'linux'/.test(lg) && /\.\.\.\(info\.platform === 'cpu' \? \['--cpu'\] : \[\]\)/.test(lg) && /--listen', '127\.0\.0\.1', '--port', String\(port\)/.test(lg))
+check('Linux 硬件探测：NVIDIA（/dev/nvidia* 或 nvidia-smi）/ Intel（DRM vendor 0x8086）/ 否则 CPU；无对应硬件时拒绝并引导 CPU',
+  /export function detectLinuxHardware/.test(lg) && /\/dev\/nvidia0/.test(lg) && /nvidia-smi/.test(lg) && /0x8086/.test(lg) && /没有检测到 NVIDIA 显卡/.test(lg) && /没有检测到 Intel 显卡/.test(lg) && /AGNES_LOCALGEN_FORCE_HARDWARE/.test(lg))
+check('Linux 校验：不支持 7z 便携包；平台允许 cpu；模拟 win32 仅测试用', /Linux 版由「一键准备」自动下载并安装/.test(lg) && /不支持 7z 便携包/.test(lg) && /value === 'cpu'/.test(lg) && /AGNES_LOCALGEN_OS/.test(lg))
+check('Linux 状态：linux / supportedOS / detectedPlatform / hardwareDetail / Linux 平台列表（kind=linux）/ linuxInstall 镜像信息',
+  /linux: isLinux/.test(lg) && /supportedOS: osKind === 'win32' \|\| osKind === 'linux'/.test(lg) && /detectedPlatform: detected === null \? undefined : detected\.platform/.test(lg) && /LOCAL_LINUX_PLATFORMS/.test(lg) && /linuxInstall: isLinux \?/.test(lg))
+check('下载器：curl UA 规避 Gitee 反爬 + HTML 响应判定（换源）+ 国内源回退', /User-Agent': 'curl\/8\.11\.1'/.test(lg) && /text\/html/.test(lg) && /镜像返回了网页而不是文件/.test(lg) && /downloadWithFallback/.test(lg))
+check('设置页：Linux 三平台 / 检测行 / CPU 默认选中 / ComfyUI 项目（GitHub）+ 国内镜像（Gitee）/ 隐藏 7z 行 / Python 一键准备文案',
+  /detectedPlatform/.test(mcfg) && /data-agnes-detected/.test(mcfg) && /ComfyUI 项目（GitHub）/.test(mcfg) && /国内镜像（Gitee）/.test(mcfg) && /一键准备（Python \+ ComfyUI \+ 推荐模型）/.test(mcfg) && /!isLinux/.test(mcfg) && /独立 Python 3.12/.test(mcfg) && /CPU 可用/.test(mcfg))
+check('Linux 文案英译齐备：CPU、检测、Gitee、Python 一键准备、容器数据目录说明', en.includes('"CPU（无显卡）": "CPU (no GPU)"') && en.includes('"本机检测：{0}": "Detected: {0}"') && en.includes('"国内镜像（Gitee）": "Domestic mirror (Gitee)"') && en.includes('"一键准备（Python + ComfyUI + 推荐模型）"') && en.includes('works inside containers'))
+check('Linux 测试与 CI：smoke-191-linux-host / e2e-191-linux', existsSync(join(root, 'scripts', 'smoke-191-linux-host.mjs')) && existsSync(join(root, 'scripts', 'e2e-191-linux.mjs')) && read('.github/workflows/test.yml').includes('smoke-191-linux-host.mjs'))
 
 console.log('')
 if (failures.length > 0) { console.log(`❌ ${failures.length} 项未通过：${failures.join('；')}`); process.exit(1) }

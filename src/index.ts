@@ -2623,7 +2623,7 @@ export function apply(ctx: Context, config?: Config): void {
               let platform: 'nvidia' | 'intel' | undefined
               if (body.platform !== undefined) {
                 const parsed = parseLocalPlatform(body.platform)
-                if (parsed === null) { jsonResponse(res, 400, { ok: false, error: '平台只能是 nvidia 或 intel' }); return }
+                if (parsed === null) { jsonResponse(res, 400, { ok: false, error: '平台只能是 nvidia、intel 或 cpu' }); return }
                 platform = parsed
               }
               const r = startBootstrapJob({
@@ -2642,7 +2642,7 @@ export function apply(ctx: Context, config?: Config): void {
               let platform: 'nvidia' | 'intel' | undefined
               if (body.platform !== undefined) {
                 const parsed = parseLocalPlatform(body.platform)
-                if (parsed === null) { jsonResponse(res, 400, { ok: false, error: '平台只能是 nvidia 或 intel' }); return }
+                if (parsed === null) { jsonResponse(res, 400, { ok: false, error: '平台只能是 nvidia、intel 或 cpu' }); return }
                 platform = parsed
               }
               const r = startInstallJob({ file: typeof body.file === 'string' ? body.file : '', platform })
@@ -2653,7 +2653,7 @@ export function apply(ctx: Context, config?: Config): void {
               let platform: 'nvidia' | 'intel' | undefined
               if (body.platform !== undefined) {
                 const parsed = parseLocalPlatform(body.platform)
-                if (parsed === null) { jsonResponse(res, 400, { ok: false, error: '平台只能是 nvidia 或 intel' }); return }
+                if (parsed === null) { jsonResponse(res, 400, { ok: false, error: '平台只能是 nvidia、intel 或 cpu' }); return }
                 platform = parsed
               }
               const r = locateLocalComfyDir({ dir: typeof body.dir === 'string' ? body.dir : '', platform })
@@ -2664,7 +2664,7 @@ export function apply(ctx: Context, config?: Config): void {
               let platform: 'nvidia' | 'intel' | undefined
               if (body.platform !== undefined) {
                 const parsed = parseLocalPlatform(body.platform)
-                if (parsed === null) { jsonResponse(res, 400, { ok: false, error: '平台只能是 nvidia 或 intel' }); return }
+                if (parsed === null) { jsonResponse(res, 400, { ok: false, error: '平台只能是 nvidia、intel 或 cpu' }); return }
                 platform = parsed
               }
               const waitMs = body.waitMs !== undefined && Number.isFinite(Number(body.waitMs)) ? Number(body.waitMs) : undefined

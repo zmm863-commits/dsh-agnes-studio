@@ -192,7 +192,8 @@ function normalizeSide(value: unknown, fallback: number): number {
 export function buildComfyWorkflow(opts: ComfyWorkflowOptions): Record<string, unknown> {
   const checkpoint = String(opts.checkpoint ?? '').trim()
   const prompt = String(opts.prompt ?? '')
-  const negative = String(opts.negative ?? '低质量, 模糊, 水印')
+  // SD1.5 的 CLIP 只认英文：默认负向词用英文，避免中文负向词反而引入乱码 / 文字
+  const negative = String(opts.negative ?? 'low quality, worst quality, blurry, watermark, text, logo, deformed')
   const seed = clampInt(opts.seed, 0, 0, 0xFFFFFFFF)
   const steps = clampInt(opts.steps, 20, 1, 80)
   const cfg = clampFloat(opts.cfg, 7, 1, 30)
