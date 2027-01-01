@@ -1,5 +1,22 @@
 # 更新日志
 
+## v1.9.1 — 2027-01-01
+
+主题：**修复提示词专家等页面文本模型下拉列出未配置厂商模型的问题。**
+
+### 修复
+
+- **提示词专家、视频解析（VPT）、画布页**的文本模型下拉改用宿主 `/api/models` 过滤后的已配置厂商模型列表。此前这三个页面直接传 `TEXT_MODEL_OPTIONS` 全量常量，会列出未配置 Key 的 MiniMax-M3、qwen-turbo、qwen-plus 等模型，选中后调用失败。
+- 提示词专家与 VPT 在模型列表刷新后自动切到第一个可用模型，避免默认值停留在已不可用的模型上。
+- 设置页仍保留全部厂商模型表（用于填写 / 管理 Key），不受影响；宿主 `/api/models` 的字段保持兼容（`textModels` + `unavailableModels` + `configuredVendors`）。
+
+### 验证
+
+- 静态断言：`scripts/smoke-ui19.mjs` 增至 **47 项**（版本 1.9.1、panel 的 `textModels` 状态与三个页面的传参、提示词专家 / VPT 的模型同步）。
+- 真实浏览器（极空间容器版 DSH，profile 已换装 1.9.1 客户端）：提示词专家 → 文本模型下拉只显示 **agnes-3.0-flash / agnes-2.5-flash / deepseek-v4-flash / deepseek-chat / deepseek-reasoner**，不再出现 MiniMax-M3 / qwen-turbo / qwen-plus；无 pageerror。
+- 顺带修复 `scripts/e2e-190.mjs` 完成态竞态：一键准备完成后等待 ComfyUI 状态刷新再断言（与 e2e-191 一致）；修复后完整复跑通过。
+- 完整 `npm test` 39 个脚本通过；`style-audit --check` 通过。
+
 ## v1.9.0 — 2026-12-31
 
 主题：**本地生图一键准备（实验性功能；Windows NVIDIA / Intel 核显 + Linux CPU / NVIDIA / Intel，模型走国内源）**。

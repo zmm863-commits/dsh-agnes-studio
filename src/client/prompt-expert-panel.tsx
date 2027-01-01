@@ -51,6 +51,13 @@ export function PromptExpertPanel({ textModels, onUseForImage, onUseForVideo }: 
     } catch { /* ignore */ }
   }, [])
 
+  // 1.9.1：宿主返回的已配置模型列表可能晚于组件挂载到达；当前选中模型不在新列表时切到第一个可用模型。
+  useEffect(() => {
+    if (textModels[model] !== undefined) return
+    const first = Object.keys(textModels)[0]
+    if (first !== undefined) setModel(first)
+  }, [textModels, model])
+
   const currentType = types.find((t: ExpertType) => t.key === selected)
 
   const handleGenerate = useCallback(async () => {

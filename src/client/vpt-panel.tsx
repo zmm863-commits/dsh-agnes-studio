@@ -48,6 +48,13 @@ export function VptPanel(props: VptPanelProps): unknown {
     ? textModels
     : { 'agnes-2.5-flash': 'Agnes 2.5 Flash' }
 
+  // 1.9.1：模型列表刷新后，当前选中模型不在已配置列表里就切到第一个可用模型。
+  useEffect(() => {
+    if (modelOptions[model] !== undefined) return
+    const first = Object.keys(modelOptions)[0]
+    if (first !== undefined) setModel(first)
+  }, [textModels, model])
+
   useEffect(() => {
     if (!copied) return
     const t = setTimeout(() => setCopied(false), 1600)

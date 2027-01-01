@@ -373,6 +373,8 @@ const done1 = await waitFor(page, () => {
   return el?.querySelector('[data-agnes-installed="flux2-klein-4b"]') !== null && el?.querySelector('[data-agnes-runtime="ready"]') !== null
 }, 12000, 'flux2 installed & runtime ready')
 check('一键准备完成：FLUX.2 Klein 4B 已安装、ComfyUI 已就绪', done1)
+// 完成后 ComfySection 会异步探活（/comfy/status + /comfy/checkpoints），等状态刷新再读（同 e2e-191 的修复）
+await waitFor(page, () => (document.querySelector('[data-agnes-comfy-status]')?.textContent || '').includes('连接正常'), 4000, 'comfy status refreshed (nvidia)')
 const note1 = await page.evaluate(() => document.querySelector('[data-agnes-localgen-note]')?.textContent || '')
 check('完成提示包含模型名与本地模型入口', note1.includes('FLUX.2 Klein 4B') && note1.includes('已就绪'), note1.slice(0, 160))
 const after1 = await page.evaluate(() => {

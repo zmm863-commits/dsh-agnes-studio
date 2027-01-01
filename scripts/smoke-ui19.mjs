@@ -28,6 +28,8 @@ const index = read('src/index.ts')
 const engine = read('src/comfyui-engine.ts')
 const mcfg = read('src/client/model-config-panel.tsx')
 const panel = read('src/client/panel.tsx')
+const promptExpert = read('src/client/prompt-expert-panel.tsx')
+const vptPanel = read('src/client/vpt-panel.tsx')
 const selector = read('src/client/selector-sections.tsx')
 const workspace = read('src/client/image-video-workspace.tsx')
 const relhist = read('src/client/release-history.ts')
@@ -116,7 +118,16 @@ check('随包 7zr.exe（存在且是 PE 可执行）+ 许可文件 + NOTICE 归�
 check('package files 含 vendor（7zr 随 npm 包发布）', Array.isArray(pkg.files) && pkg.files.includes('vendor'))
 check('client 构建产物含本地生图一键准备 UI 标记', built.includes('data-agnes-localgen-section') && built.includes('一键准备（ComfyUI + 推荐模型）') && built.includes('data-agnes-comfy-download') && built.includes('comfyui:local-'))
 check('host 构建产物含 localgen 路由 / 预设 / workflow', hostBuilt.includes('/agnes-studio/api/localgen') && hostBuilt.includes('localgen') && hostBuilt.includes('Flux2Scheduler') && hostBuilt.includes('LoraLoader'))
-check('版本 1.9.0：package / asset-meta / release-history 同步', pkg.version === '1.9.0' && read('src/asset-meta.ts').includes("PLUGIN_VERSION = '1.9.0'") && read('src/client/release-history.ts').includes("version: '1.9.0'"))
+check('版本 1.9.1：package / asset-meta / release-history 同步', pkg.version === '1.9.1' && read('src/asset-meta.ts').includes("PLUGIN_VERSION = '1.9.1'") && read('src/client/release-history.ts').includes("version: '1.9.1'"))
+check('1.9.1：提示词专家 / VPT / 画布改用宿主过滤后的 textModels（只含已配置厂商），不再传全量常量',
+  /const \[textModels, setTextModels\]/.test(panel) && /setTextModels\(models\.text\)/.test(panel)
+  && /createElement\(PromptExpertPanel, \{\s*textModels,/.test(panel) && /createElement\(VptPanel, \{ textModels \}\)/.test(panel)
+  && /createElement\(CanvasPanel, \{\s*textModels,/.test(panel)
+  && !/createElement\(PromptExpertPanel, \{[^}]{0,80}TEXT_MODEL_OPTIONS/.test(panel)
+  && !/createElement\(CanvasPanel, \{[^}]{0,80}TEXT_MODEL_OPTIONS/.test(panel))
+check('1.9.1：模型列表刷新后，提示词专家 / VPT 自动切到可用模型（避免停留在已不可用模型上）',
+  /if \(textModels\[model\] !== undefined\) return/.test(promptExpert) && /\}, \[textModels, model\]\)/.test(promptExpert)
+  && /if \(modelOptions\[model\] !== undefined\) return/.test(vptPanel) && /\}, \[textModels, model\]\)/.test(vptPanel))
 check('测试脚本与 CI 纳入 1.9.0：smoke-ui19 / smoke-190-host / e2e-190', existsSync(join(root, 'scripts', 'smoke-ui19.mjs')) && existsSync(join(root, 'scripts', 'smoke-190-host.mjs')) && existsSync(join(root, 'scripts', 'e2e-190.mjs')))
 
 // ── E2. 实验性功能标注（2027-01-01 发布要求）────────────────────────────────

@@ -505,6 +505,8 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
   // ── Model lists (from Host + custom) ───────────────────────────────────
   const [imageModels, setImageModels] = useState<Record<string, string>>(IMAGE_MODEL_OPTIONS)
   const [videoModels, setVideoModels] = useState<Record<string, string>>(VIDEO_MODEL_OPTIONS)
+  // 1.9.1：文本模型也走宿主过滤后的列表（只含已配置厂商）；此前提示词专家 / VPT / 画布直接传全量常量，会列出未配 Key 的模型。
+  const [textModels, setTextModels] = useState<Record<string, string>>(TEXT_MODEL_OPTIONS)
 
   // ── Vendor key status ──────────────────────────────────────────────────
   const [vendorStatus, setVendorStatus] = useState<Record<string, { configured: boolean; source: string | null }>>({})
@@ -584,6 +586,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
         })
         setImageModels(imgModels)
         setVideoModels(vidModels)
+        setTextModels(models.text)
         if (wantLocal) {
           const localIds = Object.keys(imgModels).filter(id => id.startsWith('comfyui:'))
           const target = preferred !== '' && imgModels[preferred] !== undefined ? preferred : localIds[0]
@@ -1947,7 +1950,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
     switch (page) {
       case 'expert':
         return createElement(PromptExpertPanel, {
-          textModels: TEXT_MODEL_OPTIONS,
+          textModels,
           onUseForImage: (text) => { setPrompt(text); setTab('image') },
           onUseForVideo: (text) => { setPrompt(text); setTab('video') },
         })
@@ -1968,7 +1971,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
       case 'wechat':
         return createElement(WechatPanel)
       case 'vpt':
-        return createElement(VptPanel, { textModels: TEXT_MODEL_OPTIONS })
+        return createElement(VptPanel, { textModels })
       case 'cover':
         return createElement(CoverPanel, { imageModels })
       case 'characters':
@@ -2157,7 +2160,7 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
     },
       pageContent(page, () => (page === 'canvas'
         ? createElement(CanvasPanel, {
-            textModels: TEXT_MODEL_OPTIONS,
+            textModels,
             imageModels,
             videoModels,
             // 1.2.0 · T3：画布的撤销快捷键挂在 document 上，必须知道本页是否隐藏

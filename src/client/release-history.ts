@@ -19,6 +19,13 @@ export interface ReleaseEntry {
 
 export const RELEASE_HISTORY: ReleaseEntry[] = [
   {
+    version: '1.9.1',
+    date: '2027-01-01',
+    highlights: [
+      '修复：提示词专家 / 视频解析 / 画布页的文本模型下拉只显示已配置厂商的模型（不再列出未配 Key 的 MiniMax / Qwen 等模型）；模型列表刷新后自动切到可用模型',
+    ],
+  },
+  {
     version: '1.9.0',
     date: '2026-12-31',
     highlights: [

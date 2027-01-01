@@ -98,6 +98,11 @@ dsh plugin --profile web add dsh-agnes-studio
 |---|---|
 | ![📕 封面](screenshots/13-cover.png) | ![✨ 提示词](screenshots/14-prompt.png) |
 
+### 1.9.1 修复：提示词等页面的文本模型只列已配置厂商
+
+- 提示词专家、视频解析、画布页的文本模型下拉改用 `/api/models` 过滤后的已配置厂商模型列表；不再出现未配置 Key 的 MiniMax / Qwen 等模型。
+- 模型列表刷新后自动切到第一个可用模型；设置页仍保留全部模型（用于配置 Key）。
+
 ### 1.9 新增：本地生图 · 一键准备（实验性功能）
 
 本地生图（ComfyUI，含 1.8.0 接入）是**实验性功能**，目前只验证了**极空间容器版 DSH + CPU 档**；NVIDIA / Intel 档和 Windows 流程尚未在真实硬件上验证。未来会增加更多本地大模型。
