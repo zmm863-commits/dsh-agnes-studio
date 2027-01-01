@@ -86,7 +86,7 @@ process.on('SIGTERM', () => server.close(() => process.exit(0)))
 
 // ── 假 uv（记录参数后成功退出）────────────────────────────────────────────────
 const fakeUv = join(fixtureDir, 'fake-uv.sh')
-writeFileSync(fakeUv, `#!/bin/sh\nprintf '%s\\n' "UV $*" >> "$FAKE_LINUX_LOG"\nexit 0\n`)
+writeFileSync(fakeUv, `#!/bin/sh\nprintf '%s\\n' "UV $*" >> "$FAKE_LINUX_LOG"\nprintf 'UVENV %s\\n' "$UV_CACHE_DIR" >> "$FAKE_LINUX_LOG"\nexit 0\n`)
 chmodSync(fakeUv, 0o755)
 
 // ── 假 python 3.12（记录参数；pip install uv → 生成假 uv；-c → torch 版本；-s → 启动假 ComfyUI）
@@ -149,11 +149,13 @@ putModel('flux2-klein-4b', 'vae', 'flux2-vae.safetensors')
 putModel('sd15-lcm', 'checkpoints', 'v1-5-pruned-emaonly-fp16.safetensors')
 putModel('sd15-lcm', 'loras', 'lcm-lora-sdv1-5.safetensors')
 
+let rangeCalls = 0
 const fixtureServer = createServer((req, res) => {
   const url = new URL(req.url ?? '/', 'http://127.0.0.1')
   const sendBuf = (buf, type = 'application/octet-stream') => {
     const range = /^bytes=(\d+)-$/.exec(req.headers.range ?? '')
     if (range) {
+      rangeCalls += 1
       const start = Number(range[1]); const slice = buf.subarray(start)
       res.writeHead(206, { 'Content-Type': type, 'Content-Length': slice.length, 'Content-Range': `bytes ${start}-${buf.length - 1}/${buf.length}`, 'Accept-Ranges': 'bytes' }); res.end(slice); return
     }
@@ -183,6 +185,7 @@ const harness = spawn(process.execPath, [join(root, 'scripts', 'host-harness.mjs
     PLUGIN_PATH: join(root, 'lib', 'index.js'),
     DSH_AGNES_STUDIO_DATA: dataDir,
     AGNES_LOCALGEN_FORCE_HARDWARE: 'cpu',
+    AGNES_LOCALGEN_PARALLEL_MIN_BYTES: '1',
     AGNES_LOCALGEN_LINUX_PYTHON_URL: `${fixtureBase}/python.tar.gz`,
     AGNES_LOCALGEN_LINUX_COMFY_URL: `${fixtureBase}/comfy.tar.gz`,
     AGNES_LOCALGEN_MODEL_BASE: `${fixtureBase}/models`,
@@ -263,6 +266,8 @@ try {
   const meta = JSON.parse(readFileSync(join(installRoot, 'localgen-linux.json'), 'utf8'))
   check('localgen-linux.json：platform=cpu、python 3.12.16、torch 2.16.0+cpu', meta.platform === 'cpu' && meta.pythonVersion === '3.12.16' && meta.torch === '2.16.0+cpu', JSON.stringify(meta).slice(0, 300))
   check('下载缓存：独立 Python 与 ComfyUI 源码 tar 包' , existsSync(join(dataDir, 'localgen', 'downloads', 'ComfyUI-linux.tar.gz')) && existsSync(join(dataDir, 'localgen', 'downloads', 'cpython-3.12.16+20261215-x86_64-unknown-linux-gnu-install_only.tar.gz')))
+  check('大文件下载走 4 连接分段并行（夹具收到 Range 分段请求）', rangeCalls >= 4, `rangeCalls=${rangeCalls}`)
+  check('uv 缓存位于安装目录同盘（UV_CACHE_DIR），不再跨盘 copy 1.7 万个小文件', (() => { const envs = readFileSync(linuxLog, 'utf8').split('\n').filter((l) => l.startsWith('UVENV ')); return envs.length >= 2 && envs.every((l) => l.trim() === `UVENV ${join(installRoot, '.uv-cache')}`) })(), readFileSync(linuxLog, 'utf8').split('\n').filter((l) => l.startsWith('UVENV ')).slice(0, 3).join(' | '))
   check('SD1.5 checkpoint + LCM LoRA 落到 Linux 安装目录的 ComfyUI/models', existsSync(join(installRoot, 'ComfyUI', 'models', 'checkpoints', 'v1-5-pruned-emaonly-fp16.safetensors')) && existsSync(join(installRoot, 'ComfyUI', 'models', 'loras', 'lcm-lora-sdv1-5.safetensors')))
   const lines = logLines()
   const uvLine = (needle) => lines.find((l) => l.startsWith('UV ') && l.includes(needle)) ?? ''

@@ -160,11 +160,13 @@ makeFixtureModel('sd15-lcm', 'loras', 'lcm-lora-sdv1-5.safetensors')
 const archiveNvidia = Buffer.from('MOCK-7Z-NVIDIA-'.repeat(200))
 const archiveIntel = Buffer.from('MOCK-7Z-INTEL-'.repeat(200))
 
+let rangeCalls = 0
 const fixtureServer = createServer((req, res) => {
   const url = new URL(req.url ?? '/', 'http://127.0.0.1')
   const sendBuf = (buf, type = 'application/octet-stream') => {
     const range = /^bytes=(\d+)-$/.exec(req.headers.range ?? '')
     if (range) {
+      rangeCalls += 1
       const start = Number(range[1])
       const slice = buf.subarray(start)
       res.writeHead(206, { 'Content-Type': type, 'Content-Length': slice.length, 'Content-Range': `bytes ${start}-${buf.length - 1}/${buf.length}`, 'Accept-Ranges': 'bytes' })
@@ -199,6 +201,7 @@ const harness = spawn(process.execPath, [join(root, 'scripts', 'host-harness.mjs
     DSH_AGNES_STUDIO_DATA: dataDir,
     // 1.9.0 Linux 支持后：本测试仍验证 Windows 便携版分支（在 Linux 上用 env 模拟 win32；7z / 便携 python 都是夹具）
     AGNES_LOCALGEN_OS: 'win32',
+    AGNES_LOCALGEN_PARALLEL_MIN_BYTES: '1',
     AGNES_LOCALGEN_COMFY_URL_NVIDIA: `${fixtureBase}/comfy-nvidia.7z`,
     AGNES_LOCALGEN_COMFY_URL_INTEL: `${fixtureBase}/comfy-intel.7z`,
     AGNES_LOCALGEN_MODEL_BASE: `${fixtureBase}/models`,
@@ -279,6 +282,7 @@ try {
   check('一键准备完成：phase=done，消息含 FLUX.2 Klein 4B', job1.status === 'done' && job1.phase === 'done' && /FLUX\.2 Klein 4B/.test(job1.message ?? ''), JSON.stringify(job1).slice(0, 300))
   const archivePath = join(dataDir, 'localgen', 'downloads', 'ComfyUI_windows_portable_nvidia.7z')
   check('ComfyUI 便携包下载到 dataRoot/localgen/downloads（夹具字节完整）', existsSync(archivePath) && readFileSync(archivePath).equals(archiveNvidia), archivePath)
+  check('大文件下载走 4 连接分段并行（夹具收到 Range 分段请求）', rangeCalls >= 4, `rangeCalls=${rangeCalls}`)
   const portableRoot = join(dataDir, 'localgen', 'install', 'ComfyUI_windows_portable')
   check('解压出便携版结构（python_embeded + ComfyUI/main.py）', existsSync(join(portableRoot, 'python_embeded', 'python')) && existsSync(join(portableRoot, 'ComfyUI', 'main.py')), portableRoot)
   const modelBase = join(portableRoot, 'ComfyUI', 'models')

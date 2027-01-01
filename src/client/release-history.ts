@@ -19,6 +19,16 @@ export interface ReleaseEntry {
 
 export const RELEASE_HISTORY: ReleaseEntry[] = [
   {
+    version: '1.9.2',
+    date: '2027-01-01',
+    highlights: [
+      '本地生图下载提速：32MB 以上文件（Python / ComfyUI 便携包 / 模型）4 连接分段并行下载，Range 断点续传；镜像不支持分段时自动回退单连接',
+      '每个下载源 20 秒连接超时，失败自动换下一个源；Windows 便携包新增 gh-proxy.org / gh-proxy.com / ghproxy.net 国内镜像回退（GitHub 官方优先）',
+      'Linux 一键准备的 uv 缓存移到安装目录同盘（.uv-cache）：硬链接代替跨盘逐个复制 1.7 万个依赖文件，依赖安装明显加快',
+      '下载进度条显示实时速度与预计剩余时间；uv 缓存在同盘时不再占跨盘空间，磁盘估算同步上调',
+    ],
+  },
+  {
     version: '1.9.1',
     date: '2027-01-01',
     highlights: [

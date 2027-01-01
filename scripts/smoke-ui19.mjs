@@ -28,6 +28,7 @@ const index = read('src/index.ts')
 const engine = read('src/comfyui-engine.ts')
 const mcfg = read('src/client/model-config-panel.tsx')
 const panel = read('src/client/panel.tsx')
+const lgEngine = read('src/localgen-engine.ts')
 const promptExpert = read('src/client/prompt-expert-panel.tsx')
 const vptPanel = read('src/client/vpt-panel.tsx')
 const selector = read('src/client/selector-sections.tsx')
@@ -118,7 +119,7 @@ check('随包 7zr.exe（存在且是 PE 可执行）+ 许可文件 + NOTICE 归�
 check('package files 含 vendor（7zr 随 npm 包发布）', Array.isArray(pkg.files) && pkg.files.includes('vendor'))
 check('client 构建产物含本地生图一键准备 UI 标记', built.includes('data-agnes-localgen-section') && built.includes('一键准备（ComfyUI + 推荐模型）') && built.includes('data-agnes-comfy-download') && built.includes('comfyui:local-'))
 check('host 构建产物含 localgen 路由 / 预设 / workflow', hostBuilt.includes('/agnes-studio/api/localgen') && hostBuilt.includes('localgen') && hostBuilt.includes('Flux2Scheduler') && hostBuilt.includes('LoraLoader'))
-check('版本 1.9.1：package / asset-meta / release-history 同步', pkg.version === '1.9.1' && read('src/asset-meta.ts').includes("PLUGIN_VERSION = '1.9.1'") && read('src/client/release-history.ts').includes("version: '1.9.1'"))
+check('版本 1.9.2：package / asset-meta / release-history 同步', pkg.version === '1.9.2' && read('src/asset-meta.ts').includes("PLUGIN_VERSION = '1.9.2'") && read('src/client/release-history.ts').includes("version: '1.9.2'"))
 check('1.9.1：提示词专家 / VPT / 画布改用宿主过滤后的 textModels（只含已配置厂商），不再传全量常量',
   /const \[textModels, setTextModels\]/.test(panel) && /setTextModels\(models\.text\)/.test(panel)
   && /createElement\(PromptExpertPanel, \{\s*textModels,/.test(panel) && /createElement\(VptPanel, \{ textModels \}\)/.test(panel)
@@ -136,6 +137,20 @@ check('1.9.1：任务提醒 / 面板打开耗时归入设置「高级」；分�
   /advancedTop/.test(mcfg) && /props\.advancedTop \?\? null/.test(mcfg) && /data-agnes-settings-advanced-top/.test(panel)
   && /createElement\(OpenMetrics, \{ times: openTimes \}\)/.test(panel) && /createElement\(TaskNotifyCard\)/.test(panel)
   && en.includes('"模型与密钥": "Models & Keys"') && en.includes('"本地生图": "Local Images"') && en.includes('"高级": "Advanced"') && en.includes('"关于": "About"'))
+check('1.9.2：大文件 4 连接并行分段下载（Range 续传 / 回退单连接 / 换源清分片）',
+  /const PARALLEL_CONNECTIONS = 4/.test(lgEngine) && /async function downloadParallel/.test(lgEngine) && /RangeUnsupportedError/.test(lgEngine)
+  && /expectedBytes >= PARALLEL_MIN_BYTES/.test(lgEngine) && /Range: `bytes=\$\{from\}-`/.test(lgEngine)
+  && /cleanupParallelParts\(dest\)/.test(lgEngine) && /if \(urlIndex > 0\) cleanupParallelParts/.test(lgEngine))
+check('1.9.2：Linux uv 缓存同盘 + 去掉 UV_LINK_MODE=copy、磁盘估算上调',
+  lgEngine.includes("const uvCache = join(dir, '.uv-cache')")
+  && lgEngine.includes('UV_CACHE_DIR: uvCache')
+  && !lgEngine.includes("UV_LINK_MODE: 'copy'")
+  && /platform === 'nvidia' \? 12 \* 1024 \*\* 3/.test(lgEngine))
+check('1.9.2：下载进度显示实时速度/剩余时间；Windows 便携包国内镜像回退',
+  /speedBps\?: number/.test(lgEngine) && /etaSeconds\?: number/.test(lgEngine)
+  && /function jobProgressWriter/.test(lgEngine) && read('src/client/model-config-panel.tsx').includes('约剩 {0}')
+  && lgEngine.includes('https://gh-proxy.org/') && lgEngine.includes('https://ghproxy.net/')
+  && lgEngine.includes('windowsArchiveSources'))
 check('测试脚本与 CI 纳入 1.9.0：smoke-ui19 / smoke-190-host / e2e-190', existsSync(join(root, 'scripts', 'smoke-ui19.mjs')) && existsSync(join(root, 'scripts', 'smoke-190-host.mjs')) && existsSync(join(root, 'scripts', 'e2e-190.mjs')))
 
 // ── E2. 实验性功能标注（2027-01-01 发布要求）────────────────────────────────
@@ -162,7 +177,7 @@ check('Linux 安装源全部国内优先：NJU 独立 Python 3.12、Gitee / gh-p
   && presets.includes('https://pypi.tuna.tsinghua.edu.cn/simple') && presets.includes('https://mirrors.aliyun.com/pypi/simple') && presets.includes('https://mirrors.cloud.tencent.com/pypi/simple'))
 check('Linux 引擎：独立 Python 解压 → 源码解压 → uv → PyTorch（变体索引）→ requirements（约束 torch 版本）→ 元数据 + 符号链接',
   /ensureLinuxInstalled/.test(lg) && /LINUX_PYTHON\.filename/.test(lg)
-  && /linuxComfySources/.test(lg) && /UV_LINK_MODE: 'copy'/.test(lg) && /--constraint/.test(lg) && /writeLinuxMeta/.test(lg) && /symlinkSync/.test(lg) && /localgen-linux\.json/.test(lg))
+  && /linuxComfySources/.test(lg) && /UV_CACHE_DIR: uvCache/.test(lg) && /--constraint/.test(lg) && /writeLinuxMeta/.test(lg) && /symlinkSync/.test(lg) && /localgen-linux\.json/.test(lg))
 check('Linux 启动参数：kind=linux 时不带 --windows-standalone-build，CPU 加 --cpu',
   /info\.kind === 'linux'/.test(lg) && /\.\.\.\(info\.platform === 'cpu' \? \['--cpu'\] : \[\]\)/.test(lg) && /--listen', '127\.0\.0\.1', '--port', String\(port\)/.test(lg))
 check('Linux 硬件探测：NVIDIA 需 /dev/nvidia0；Intel 需 /dev/dri/renderD* + DRM vendor 0x8086（仅宿主 sysfs 不算）；否则 CPU',

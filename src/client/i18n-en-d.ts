@@ -739,4 +739,5 @@ export const EN_D: Record<string, string> = {
   "本地生图": "Local Images",
   "高级": "Advanced",
   "关于": "About",
+  "约剩 {0}": "~{0} left",
 }

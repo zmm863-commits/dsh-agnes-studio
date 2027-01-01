@@ -20,8 +20,8 @@
  *     AGNES_LOCALGEN_7Z（解压命令）。
  */
 import {
-  closeSync, createWriteStream, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync,
-  renameSync, rmSync, statSync, statfsSync, symlinkSync, unlinkSync, writeFileSync,
+  closeSync, copyFileSync, createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync,
+  renameSync, rmSync, statSync, statfsSync, symlinkSync, unlinkSync, writeFileSync, writeSync,
 } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:net'
@@ -135,6 +135,9 @@ export interface LocalGenJob {
   bytes?: number
   totalBytes?: number
   percent?: number
+  /** 当前下载速度（字节/秒）与预计剩余秒数（仅下载阶段有值，1.9.2）。 */
+  speedBps?: number
+  etaSeconds?: number
   error?: string
   startedAt: number
   finishedAt?: number
@@ -324,17 +327,212 @@ function ensureDiskSpace(dir: string, needBytes: number): void {
   }
 }
 
-/** 流式下载一个文件（支持 Range 续传；.part 落盘）。 */
+// 大于 32MB 的文件才分段并行（4 连接）；AGNES_LOCALGEN_PARALLEL_MIN_BYTES 仅供测试夹具调低阈值。
+const PARALLEL_MIN_BYTES = (() => {
+  const override = Number(process.env.AGNES_LOCALGEN_PARALLEL_MIN_BYTES ?? '')
+  return Number.isFinite(override) && override > 0 ? Math.floor(override) : 32 * 1024 * 1024
+})()
+const PARALLEL_CONNECTIONS = 4
+const CONNECT_TIMEOUT_MS = 20_000
+
+class RangeUnsupportedError extends Error {
+  constructor(message = '镜像不支持分段下载') { super(message); this.name = 'RangeUnsupportedError' }
+}
+
+/** 清掉分段下载的临时分片与元数据（成功 / 回退单连接 / 换源时用）。 */
+function cleanupParallelParts(dest: string): void {
+  for (let i = 0; i < PARALLEL_CONNECTIONS; i++) {
+    try { rmSync(`${dest}.part.${i}`, { force: true }) } catch { /* ignore */ }
+  }
+  try { rmSync(`${dest}.part.parallel.json`, { force: true }) } catch { /* ignore */ }
+}
+
+/**
+ * 带「响应头超时」的 fetch：20 秒内拿不到响应头就放弃当前源（换下一个国内源），
+ * 已经连上的大文件传输不限制总时长。外部 signal 仍可用于取消整个任务。
+ */
+async function fetchWithConnectTimeout(url: string, init: RequestInit, signal: AbortSignal): Promise<Response> {
+  const controller = new AbortController()
+  let timedOut = false
+  const timer = setTimeout(() => { timedOut = true; controller.abort() }, CONNECT_TIMEOUT_MS)
+  const onAbort = (): void => { controller.abort() }
+  if (signal.aborted) controller.abort()
+  else signal.addEventListener('abort', onAbort, { once: true })
+  try {
+    const resp = await fetch(url, { ...init, signal: controller.signal })
+    clearTimeout(timer)
+    // 保留 onAbort 监听：响应头之后的流式读取也能被任务取消失时中止
+    return resp
+  } catch (error) {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', onAbort)
+    if (signal.aborted) throwIfAborted(signal)
+    if (timedOut) throw new Error(`连接超时（${CONNECT_TIMEOUT_MS / 1000} 秒内没有响应，换下一个源）`)
+    throw error
+  }
+}
+
+function contentRangeTotal(value: string | null): number | null {
+  const m = /^bytes\s+0-\d+\/(\d+)$/i.exec((value ?? '').trim())
+  return m === null ? null : Number(m[1])
+}
+
+/** 探测大文件是否支持 Range 与真实大小；不支持或不够大返回 null，走普通单连接。 */
+async function probeParallelTotal(url: string, signal: AbortSignal): Promise<number | null> {
+  const resp = await fetchWithConnectTimeout(url, {
+    headers: { 'User-Agent': 'curl/8.11.1', Accept: '*/*', Range: 'bytes=0-' }, redirect: 'follow',
+  }, signal)
+  if (resp.status !== 206) {
+    try { await resp.body?.cancel() } catch { /* ignore */ }
+    if (resp.status >= 400 && resp.status !== 416) throw new Error(`HTTP ${resp.status}`)
+    return null
+  }
+  const total = contentRangeTotal(resp.headers.get('content-range'))
+  try { await resp.body?.cancel() } catch { /* ignore */ }
+  return total !== null && total >= PARALLEL_MIN_BYTES ? total : null
+}
+
+/** 4 连接分段下载（支持每片 Range 续传）：模型 / 便携包 / Python 这类大文件用。 */
+async function downloadParallel(
+  url: string, dest: string, total: number, signal: AbortSignal, onProgress: (bytes: number, total: number) => void,
+): Promise<void> {
+  const part = `${dest}.part`
+  const metaPath = `${part}.parallel.json`
+  let sameTotal = false
+  try { sameTotal = (JSON.parse(readFileSync(metaPath, 'utf8')) as { total?: number }).total === total } catch { sameTotal = false }
+  if (!sameTotal) {
+    cleanupParallelParts(dest)
+    writeFileSync(metaPath, JSON.stringify({ total, connections: PARALLEL_CONNECTIONS }), 'utf8')
+  }
+  const segSize = Math.ceil(total / PARALLEL_CONNECTIONS)
+  const segs = Array.from({ length: PARALLEL_CONNECTIONS }, (_, index) => {
+    const start = index * segSize
+    const len = Math.max(0, Math.min(segSize, total - start))
+    const path = `${part}.${index}`
+    let have = 0
+    try {
+      have = existsSync(path) ? statSync(path).size : 0
+      if (have > len) { rmSync(path, { force: true }); have = 0 }
+    } catch { have = 0 }
+    return { index, start, len, path, have }
+  }).filter(seg => seg.len > 0)
+  let received = segs.reduce((sum, seg) => sum + seg.have, 0)
+  onProgress(received, total)
+  const local = new AbortController()
+  const onOuterAbort = (): void => local.abort()
+  if (signal.aborted) local.abort()
+  else signal.addEventListener('abort', onOuterAbort, { once: true })
+  let firstError: unknown
+  const worker = async (seg: (typeof segs)[number]): Promise<void> => {
+    while (seg.have < seg.len) {
+      throwIfAborted(local.signal)
+      const from = seg.start + seg.have
+      const resp = await fetchWithConnectTimeout(url, {
+        headers: { 'User-Agent': 'curl/8.11.1', Accept: '*/*', Range: `bytes=${from}-` }, redirect: 'follow',
+      }, local.signal)
+      if (resp.status === 200) {
+        try { await resp.body?.cancel() } catch { /* ignore */ }
+        throw new RangeUnsupportedError()
+      }
+      if (resp.status === 416) {
+        try { await resp.body?.cancel() } catch { /* ignore */ }
+        if (seg.have > 0) {
+          received -= seg.have; seg.have = 0
+          try { rmSync(seg.path, { force: true }) } catch { /* ignore */ }
+          throw new Error('HTTP 416（续传位置越界，已清掉分片）')
+        }
+        throw new Error('HTTP 416')
+      }
+      if (!resp.ok) {
+        try { await resp.body?.cancel() } catch { /* ignore */ }
+        throw new Error(`HTTP ${resp.status}`)
+      }
+      if (resp.body === null) throw new Error('响应没有内容')
+      const contentType = (resp.headers.get('content-type') ?? '').toLowerCase()
+      if (contentType.includes('text/html')) {
+        try { await resp.body.cancel() } catch { /* ignore */ }
+        throw new Error('镜像返回了网页而不是文件（可能被反爬拦截），换下一个源')
+      }
+      const cr = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec((resp.headers.get('content-range') ?? '').trim())
+      if (cr === null || Number(cr[1]) !== from) {
+        try { await resp.body.cancel() } catch { /* ignore */ }
+        throw new RangeUnsupportedError('镜像 Range 响应不匹配')
+      }
+      const fd = openSync(seg.path, 'a')
+      const reader = resp.body.getReader()
+      let ended = false
+      try {
+        while (seg.have < seg.len) {
+          throwIfAborted(local.signal)
+          const { done, value } = await reader.read()
+          if (done) { ended = true; break }
+          const take = Math.min(value.length, seg.len - seg.have)
+          if (take > 0) {
+            writeSync(fd, value, 0, take)
+            seg.have += take; received += take
+            onProgress(received, total)
+          }
+          if (seg.have >= seg.len) { try { await reader.cancel() } catch { /* ignore */ } break }
+        }
+      } finally {
+        closeSync(fd)
+      }
+      if (seg.have >= seg.len) break
+      if (ended) throw new Error('下载连接提前结束')
+    }
+  }
+  try {
+    await Promise.all(segs.map(async (seg) => {
+      try { await worker(seg) } catch (error) {
+        if (firstError === undefined) firstError = error
+        local.abort()
+      }
+    }))
+    if (firstError !== undefined) throw firstError
+    if (signal.aborted) throwIfAborted(signal)
+    for (const seg of segs) {
+      if (!existsSync(seg.path) || statSync(seg.path).size !== seg.len) throw new Error(`分片大小不一致：${basename(seg.path)}`)
+    }
+    if (existsSync(part)) { try { rmSync(part, { force: true }) } catch { /* ignore */ } }
+    copyFileSync(segs[0]!.path, part)
+    for (let i = 1; i < segs.length; i++) {
+      await pipeline(createReadStream(segs[i]!.path), createWriteStream(part, { flags: 'a' }))
+    }
+    if (statSync(part).size !== total) throw new Error('分段合并后文件大小不一致')
+    if (existsSync(dest)) { try { rmSync(dest, { force: true }) } catch { /* ignore */ } }
+    renameSync(part, dest)
+    cleanupParallelParts(dest)
+  } catch (error) {
+    local.abort()
+    if (error instanceof RangeUnsupportedError) cleanupParallelParts(dest)
+    throw error
+  } finally {
+    signal.removeEventListener('abort', onOuterAbort)
+  }
+}
+
+/** 流式下载一个文件（小文件单连接；≥32MB 且镜像支持 Range 时分 4 段并行；.part 续传）。 */
 async function downloadOne(
-  url: string, dest: string, signal: AbortSignal, onProgress: (bytes: number, total: number) => void,
+  url: string, dest: string, signal: AbortSignal, onProgress: (bytes: number, total: number) => void, expectedBytes = 0,
 ): Promise<void> {
   const part = `${dest}.part`
   ensureDir(dirname(dest))
   const partSize = existsSync(part) ? statSync(part).size : 0
+  if (partSize === 0 && expectedBytes >= PARALLEL_MIN_BYTES) {
+    const total = await probeParallelTotal(url, signal)
+    if (total !== null) {
+      try {
+        await downloadParallel(url, dest, total, signal, onProgress)
+        return
+      } catch (error) {
+        if (!(error instanceof RangeUnsupportedError)) throw error
+      }
+    }
+  }
   // 注意：Gitee 归档会对浏览器 UA 返回反爬 HTML（普通 curl UA 才给 tar 包），所以下载统一用 curl UA。
   const headers: Record<string, string> = { 'User-Agent': 'curl/8.11.1', Accept: '*/*' }
   if (partSize > 0) headers.Range = `bytes=${partSize}-`
-  const resp = await fetch(url, { headers, signal, redirect: 'follow' })
+  const resp = await fetchWithConnectTimeout(url, { headers, redirect: 'follow' }, signal)
   if (resp.status === 416) {
     // Range 越界：丢掉旧 .part，下一次（或重试）从头下
     try { unlinkSync(part) } catch { /* ignore */ }
@@ -376,14 +574,18 @@ async function downloadWithFallback(
   dest: string,
   signal: AbortSignal,
   onProgress: (bytes: number, total: number) => void,
+  expectedBytes = 0,
 ): Promise<void> {
   if (urls.length === 0) throw new Error('没有可用的下载地址')
   const errors: string[] = []
-  for (const item of urls) {
+  for (let urlIndex = 0; urlIndex < urls.length; urlIndex++) {
+    const item = urls[urlIndex]!
+    // 换源时不复用上一个源的分片，避免不同镜像内容/大小不一致；单连接 .part 续传仍保留
+    if (urlIndex > 0) cleanupParallelParts(dest)
     // 每个源最多 4 次（首次 + 3 次退避重试：3s / 12s / 27s）；429 限流与 5xx 往往稍等即可恢复
     for (let attempt = 1; attempt <= 4; attempt++) {
       try {
-        await downloadOne(item.url, dest, signal, onProgress)
+        await downloadOne(item.url, dest, signal, onProgress, expectedBytes)
         return
       } catch (error) {
         if (signal.aborted) throwIfAborted(signal)
@@ -574,12 +776,54 @@ function platformDef(platform: WindowsPlatform): { downloadUrl: string; archiveN
   return { downloadUrl: override !== '' ? override : def.downloadUrl, archiveName: def.archiveName, downloadSizeMB: def.downloadSizeMB }
 }
 
+/** Windows 便携包下载源：GitHub 官方优先，失败/超时换国内 GitHub 加速镜像（1.9.2）。 */
+function windowsArchiveSources(platform: WindowsPlatform, def: { downloadUrl: string }): Array<{ label: string; url: string }> {
+  const override = process.env[`AGNES_LOCALGEN_COMFY_URL_${platform.toUpperCase()}`]?.trim() ?? ''
+  if (override !== '') return [{ label: 'fixture', url: override }]
+  return [
+    { label: 'GitHub 官方', url: def.downloadUrl },
+    { label: 'gh-proxy（GitHub 加速）', url: `https://gh-proxy.org/${def.downloadUrl}` },
+    { label: 'gh-proxy.com（GitHub 加速）', url: `https://gh-proxy.com/${def.downloadUrl}` },
+    { label: 'ghproxy.net（GitHub 加速）', url: `https://ghproxy.net/${def.downloadUrl}` },
+  ]
+}
+
 function presetUrls(preset: LocalModelPreset, file: LocalModelPreset['files'][number]): Array<{ label: string; url: string }> {
   const base = process.env.AGNES_LOCALGEN_MODEL_BASE?.trim() ?? ''
   if (base !== '') {
     return [{ label: 'fixture', url: `${base.replace(/\/+$/, '')}/${encodeURIComponent(preset.id)}/${file.folder}/${encodeURIComponent(file.name)}` }]
   }
   return file.urls
+}
+
+/** 把下载进度写成任务字段：450ms 窗口计算平滑速度 + 预计剩余时间（1.9.2）。 */
+function jobProgressWriter(job: LocalGenJob, approxBytes: number): (bytes: number, contentTotal: number) => void {
+  let lastWrite = 0
+  let started = false
+  let sampleAt = Date.now()
+  let sampleBytes = 0
+  let speed = 0
+  return (bytes, contentTotal) => {
+    const now = Date.now()
+    if (!started) { started = true; sampleAt = now; sampleBytes = bytes }
+    else {
+      const dt = now - sampleAt
+      if (dt >= 450) {
+        const instant = Math.max(0, (bytes - sampleBytes) * 1000 / dt)
+        speed = speed > 0 ? speed * 0.65 + instant * 0.35 : instant
+        sampleAt = now; sampleBytes = bytes
+      }
+    }
+    if (now - lastWrite < 350 && (contentTotal === 0 || bytes < contentTotal)) return
+    lastWrite = now
+    const total = contentTotal > 0 ? contentTotal : approxBytes
+    const eta = speed > 0 && total > bytes ? Math.ceil((total - bytes) / speed) : undefined
+    updateJob(job, {
+      bytes, totalBytes: total,
+      speedBps: speed > 0 ? Math.round(speed) : undefined,
+      etaSeconds: eta,
+    })
+  }
 }
 
 /** 下载一个预设的全部模型文件（已存在的跳过）。 */
@@ -596,18 +840,13 @@ async function downloadPreset(
       phase: 'download-model',
       message: `正在下载模型：${preset.title}（${i + 1}/${total}）→ ${file.folder}/${file.name}`,
       file: `${file.folder}/${file.name}`, fileIndex: i + 1, fileTotal: total,
-      bytes: 0, totalBytes: Math.round(file.sizeBytes), percent: 0,
+      bytes: 0, totalBytes: Math.round(file.sizeBytes), percent: 0, speedBps: undefined, etaSeconds: undefined,
     })
-    let lastWrite = 0
-    await downloadWithFallback(presetUrls(preset, file), dest, signal, (bytes, contentTotal) => {
-      const now = Date.now()
-      if (now - lastWrite < 350 && bytes < contentTotal) return
-      lastWrite = now
-      updateJob(job, { bytes, totalBytes: contentTotal > 0 ? contentTotal : Math.round(file.sizeBytes) })
-    })
+    const expected = Math.round(file.sizeBytes)
+    await downloadWithFallback(presetUrls(preset, file), dest, signal, jobProgressWriter(job, expected), expected)
     if (!existsSync(dest) || statSync(dest).size <= 0) throw new Error(`模型文件下载后为空：${file.folder}/${file.name}`)
   }
-  updateJob(job, { bytes: undefined, totalBytes: undefined, fileIndex: undefined, fileTotal: undefined, percent: 100 })
+  updateJob(job, { bytes: undefined, totalBytes: undefined, fileIndex: undefined, fileTotal: undefined, percent: 100, speedBps: undefined, etaSeconds: undefined })
 }
 
 /** 下载对应平台的 ComfyUI 便携包。 */
@@ -617,17 +856,12 @@ async function downloadComfyArchive(job: LocalGenJob, platform: LocalPlatform, a
   updateJob(job, {
     phase: 'download-comfy',
     message: `正在下载 ComfyUI 便携版（${LOCAL_PLATFORMS[platform].packageLabel}，约 ${(def.downloadSizeMB / 1024).toFixed(1)}GB）…`,
-    file: def.archiveName, bytes: 0, totalBytes: def.downloadSizeMB * 1024 * 1024, percent: 0,
+    file: def.archiveName, bytes: 0, totalBytes: def.downloadSizeMB * 1024 * 1024, percent: 0, speedBps: undefined, etaSeconds: undefined,
   })
-  let lastWrite = 0
-  await downloadWithFallback([{ label: 'GitHub', url: def.downloadUrl }], archive, signal, (bytes, contentTotal) => {
-    const now = Date.now()
-    if (now - lastWrite < 350 && (contentTotal === 0 || bytes < contentTotal)) return
-    lastWrite = now
-    updateJob(job, { bytes, totalBytes: contentTotal > 0 ? contentTotal : def.downloadSizeMB * 1024 * 1024 })
-  })
+  const expected = def.downloadSizeMB * 1024 * 1024
+  await downloadWithFallback(windowsArchiveSources(platform, def), archive, signal, jobProgressWriter(job, expected), expected)
   if (!existsSync(archive) || statSync(archive).size <= 0) throw new Error('ComfyUI 安装包下载后为空，请重试')
-  updateJob(job, { bytes: undefined, totalBytes: undefined })
+  updateJob(job, { bytes: undefined, totalBytes: undefined, speedBps: undefined, etaSeconds: undefined })
 }
 
 /** 把 ComfyUI 的 baseUrl 写进 comfy 配置（保留令牌与默认 checkpoint）。 */
@@ -1032,21 +1266,17 @@ async function downloadTracked(job: LocalGenJob, opts: {
   updateJob(job, {
     phase: opts.phase, message: opts.message, file: opts.file,
     bytes: 0, totalBytes: opts.approxBytes, percent: 0, fileIndex: undefined, fileTotal: undefined,
+    speedBps: undefined, etaSeconds: undefined,
   })
-  let lastWrite = 0
-  await downloadWithFallback(opts.urls, opts.dest, opts.signal, (bytes, contentTotal) => {
-    const now = Date.now()
-    if (now - lastWrite < 350 && (contentTotal === 0 || bytes < contentTotal)) return
-    lastWrite = now
-    updateJob(job, { bytes, totalBytes: contentTotal > 0 ? contentTotal : opts.approxBytes })
-  })
+  await downloadWithFallback(opts.urls, opts.dest, opts.signal, jobProgressWriter(job, opts.approxBytes), opts.approxBytes)
   if (!existsSync(opts.dest) || statSync(opts.dest).size <= 0) throw new Error(`下载后文件为空：${basename(opts.dest)}`)
-  updateJob(job, { bytes: undefined, totalBytes: undefined, file: undefined })
+  updateJob(job, { bytes: undefined, totalBytes: undefined, file: undefined, speedBps: undefined, etaSeconds: undefined })
 }
 
 /** Linux 安装的磁盘估算（独立 Python + 源码 + uv + torch + 依赖 + 解压余量）。 */
 function linuxBaseBytes(platform: LocalPlatform): number {
-  return platform === 'nvidia' ? 8 * 1024 ** 3 : platform === 'intel' ? 6 * 1024 ** 3 : 5 * 1024 ** 3
+  // 1.9.2：uv 缓存改放安装目录同盘（硬链接，不再复制 1.7 万个小文件），多留约 3GB 缓存空间
+  return platform === 'nvidia' ? 12 * 1024 ** 3 : platform === 'intel' ? 10 * 1024 ** 3 : 8 * 1024 ** 3
 }
 
 function linuxPythonUrls(): Array<{ label: string; url: string }> {
@@ -1084,6 +1314,9 @@ async function ensureLinuxInstalled(job: LocalGenJob, rootRaw: string, platform:
   ensureDir(dir)
   const pyDir = join(dir, 'python')
   const py = join(pyDir, 'bin', 'python3')
+  // 1.9.2：uv 缓存放到安装目录同盘，uv 可硬链接而不是逐个复制 1.7 万个小文件（/root/.cache 与 /dsh 跨 dataset 会 EXDEV）
+  const uvCache = join(dir, '.uv-cache')
+  ensureDir(uvCache)
   // 1. 独立 Python 3.12
   if (!existsSync(py)) {
     const pyArchive = join(downloadsDir(), LINUX_PYTHON.filename)
@@ -1144,7 +1377,7 @@ async function ensureLinuxInstalled(job: LocalGenJob, rootRaw: string, platform:
     if (['cpu', 'nvidia', 'intel'].some(v => v !== platform && existsSync(join(dir, `.agnes-torch-${v}.json`)))) {
       updateJob(job, { phase: 'install-runtime', message: '正在切换 PyTorch 版本…', file: 'PyTorch' })
       try {
-        await runCommand(job, uv, ['pip', 'uninstall', '--python', py, 'torch', 'torchvision'], { message: '正在切换 PyTorch 版本…', timeoutMs: 120_000, signal, env: { UV_LINK_MODE: 'copy' } })
+        await runCommand(job, uv, ['pip', 'uninstall', '--python', py, 'torch', 'torchvision'], { message: '正在切换 PyTorch 版本…', timeoutMs: 120_000, signal, env: { UV_CACHE_DIR: uvCache } })
       } catch (error) { if (signal.aborted) throw error }
     }
     let installed = false
@@ -1154,7 +1387,7 @@ async function ensureLinuxInstalled(job: LocalGenJob, rootRaw: string, platform:
       try {
         await runCommand(job, uv, ['pip', 'install', '--python', py, 'torch', 'torchvision', '--index-url', index.url], {
           message: `正在安装 PyTorch（${variantLabel}，首次需下载约 0.5–3GB；${index.label}）…`,
-          timeoutMs: 45 * 60 * 1000, signal, env: { UV_LINK_MODE: 'copy' },
+          timeoutMs: 45 * 60 * 1000, signal, env: { UV_CACHE_DIR: uvCache },
         })
         installed = true
         break
@@ -1181,7 +1414,7 @@ async function ensureLinuxInstalled(job: LocalGenJob, rootRaw: string, platform:
   reqArgs.push('--constraint', constraints)
   await runCommand(job, uv, reqArgs, {
     message: '正在安装 ComfyUI 依赖（约 1GB；主源清华，阿里云 / 腾讯云补充）…',
-    timeoutMs: 45 * 60 * 1000, signal, env: { UV_LINK_MODE: 'copy' }, phase: 'install-runtime', file: 'ComfyUI 依赖',
+    timeoutMs: 45 * 60 * 1000, signal, env: { UV_CACHE_DIR: uvCache }, phase: 'install-runtime', file: 'ComfyUI 依赖',
   })
   // 6. 元数据 + python_embeded/python 链接
   updateJob(job, { phase: 'install-runtime', message: '正在完成 Linux 运行环境配置…', file: undefined })

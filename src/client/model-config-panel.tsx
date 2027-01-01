@@ -317,6 +317,8 @@ interface LocalGenJobView {
   bytes?: number
   totalBytes?: number
   percent?: number
+  speedBps?: number
+  etaSeconds?: number
   error?: string
 }
 
@@ -353,6 +355,15 @@ function formatDownloadBytes(n: unknown): string {
   if (v >= 1024 ** 3) return `${(v / 1024 ** 3).toFixed(2)} GB`
   if (v >= 1024 ** 2) return `${(v / 1024 ** 2).toFixed(1)} MB`
   return `${Math.max(1, Math.round(v / 1024))} KB`
+}
+
+/** 预计剩余时间 → mm:ss（语言无关，随进度文案显示）。 */
+function formatEta(seconds: unknown): string {
+  const v = Math.max(0, Math.ceil(Number(seconds)))
+  if (!Number.isFinite(v)) return ''
+  const m = Math.floor(v / 60)
+  const s = v % 60
+  return `${m}:${String(s).padStart(2, '0')}`
 }
 
 /**
@@ -528,6 +539,10 @@ function LocalGenSection(props: { onReady: (opts?: { preferredModel?: string; ba
         ? `${formatDownloadBytes(job.bytes)} / ${formatDownloadBytes(job.totalBytes)}`
         : (job.fileIndex !== undefined && job.fileTotal !== undefined ? `${job.fileIndex}/${job.fileTotal}` : ''))
     : ''
+  const speedText = running && job !== null && typeof job.speedBps === 'number' && job.speedBps > 0
+    ? `${formatDownloadBytes(job.speedBps)}/s` : ''
+  const etaText = running && job !== null && typeof job.etaSeconds === 'number' && job.etaSeconds > 0
+    ? t('约剩 {0}', [formatEta(job.etaSeconds)]) : ''
 
   return createElement('div', { 'data-agnes-localgen-section': '', style: { marginBottom: '12px' } },
     createElement('div', { className: 'agnes-section-title' }, t('本地生图 · 一键准备'), createElement(ExperimentalBadge)),
@@ -632,7 +647,7 @@ function LocalGenSection(props: { onReady: (opts?: { preferredModel?: string; ba
             createElement('div', { className: 'agnes-progress-fill', style: { width: `${Math.max(percent, 2)}%` } }),
           ),
           createElement('div', { style: { fontSize: '11px', marginTop: '4px', color: '#8fa1c0' } },
-            `${percent}%${progressText !== '' ? ` · ${progressText}` : ''}`),
+            `${percent}%${progressText !== '' ? ` · ${progressText}` : ''}${speedText !== '' ? ` · ${speedText}` : ''}${etaText !== '' ? ` · ${etaText}` : ''}`),
           createElement('button', {
             className: 'agnes-btn agnes-btn-ghost', 'data-agnes-cancel': '',
             onClick: () => { void (async () => { await post('job/cancel', {}, '') })() },

@@ -1,5 +1,23 @@
 # 更新日志
 
+## v1.9.2 — 2027-01-01
+
+主题：**本地生图下载提速（并行分段、换源超时、uv 同盘缓存、速度/剩余时间显示）。**
+
+### 改进
+
+- **并行分段下载**：≥32MB 的下载（Linux 独立 Python、Windows ComfyUI 便携包、SD1.5 / LCM / FLUX.2 模型）自动 4 连接分段并行；每个分片支持 Range 续传；服务器不支持 Range 时自动回退单连接。分片文件为 `*.part.N`，失败/取消保留以便续传；换源时清理旧分片避免混用。
+- **换源更快**：每个源建立连接最多等 20 秒，超时/失败自动换下一个源；Windows 便携包在 GitHub 官方之外增加 `gh-proxy.org`、`gh-proxy.com`、`ghproxy.net` 国内加速镜像回退（官方优先）。
+- **Linux 依赖安装加速**：uv 缓存改放到安装目录同盘的 `.uv-cache`，去掉 `UV_LINK_MODE=copy`；uv 用硬链接代替跨盘逐个复制 1.7 万个依赖文件（安装目录与 `/root/.cache` 跨 dataset 时硬链接会 EXDEV）。uv 缓存保留以便后续切换平台复用；磁盘估算同步增加约 3GB。
+- **进度显示**：任务状态新增 `speedBps` / `etaSeconds`，进度条显示实时速度与预计剩余时间（`约剩 {0}`，格式 mm:ss）。
+
+### 验证
+
+- `scripts/smoke-190-host.mjs`：夹具调低并行阈值，模型/便携包下载走 4 连接 Range 分段并行，断言夹具收到 ≥4 次 Range 分段请求、文件字节完整。
+- `scripts/smoke-191-linux-host.mjs`：并行 Range 下载 + `UV_CACHE_DIR=<install>/.uv-cache` 断言（假 uv 记录环境变量），全部通过。
+- 实测 uv 同盘缓存：`six` 安装后缓存与安装文件同 inode（3 links）；跨盘 `/root/.cache/uv` 为副本（1 link），确认硬链接生效。
+- 静态断言：`scripts/smoke-ui19.mjs` 增至 **52 项**（版本 1.9.2、并行下载器、uv 同盘缓存、速度/ETA、Windows 镜像回退）。
+
 ## v1.9.1 — 2027-01-01
 
 主题：**修复提示词专家等页面文本模型下拉列出未配置厂商模型的问题；设置页按类分栏。**
