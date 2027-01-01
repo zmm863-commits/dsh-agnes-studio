@@ -1,5 +1,22 @@
 # 更新日志
 
+## v1.9.3 — 2027-01-02
+
+主题：**修复侧栏「工作区」标题栏快捷入口按钮被固定在窗口正中央（issue #10）。**
+
+### 修复
+
+- **面板根节点样式作用域收紧**：`data-dsh-agnes-studio` 原先被同时用作「面板根节点」与「任意带该属性的节点」的作用域标记，根布局规则（`position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%)`、网格伪元素、窄屏 `100dvh` 等）会命中挂在侧栏「工作区」标题栏的快捷按钮，把它从标题栏里拽出来固定到视口中央。根级布局 / 主题规则（`[data-dsh-agnes-studio]`、`[data-ag-theme="dark"|"light"][data-dsh-agnes-studio]`、`[data-ag-size]`）全部用 `:where(.agnes-root)` 限定到真正的面板根节点（`panel.tsx` 的 `.agnes-root[data-dsh-agnes-studio]`），且 `:where` 不改变选择器优先级，不影响原有层叠结果。
+- **侧栏插槽节点不再携带面板作用域属性**：`sidebar.session.action` / `sidebar.workspaces.header.action` / `sidebar.panellist.trailing` 三个插槽的根节点不再打 `data-dsh-agnes-studio`，只保留自己的 `.agnes-dsh-*` 类名；快捷按钮样式改为直接匹配 `.agnes-dsh-quick`（工作区标题栏里按钮自身没有外层 wrap，原先后代选择器匹配不到它，只能靠宿主按钮样式保持 28px）。
+- **HMR 样式更新**：`injectStyles()` 发现 `<style>` 已存在时改为就地更新 `textContent`，插件热重载后无需整页刷新即可看到新样式。
+
+### 验证
+
+- `node scripts/style-audit.mjs --check`：12 层 / 12 文件 / 唯一选择器 1592 / 跨层重复 87 / shadowed 0，门禁通过。
+- `npm run build`：tsdown + host/client 冒烟全部通过。
+- `scripts/smoke-ui17.mjs` 新增 issue #10 回归断言（侧栏插槽不带 `data-dsh-agnes-studio`、侧栏样式不依赖该属性、所有根级规则都带 `:where(.agnes-root)`、`injectStyles` 就地更新）；`smoke-dsh14` / `smoke-ui14` / `smoke-ui19` 通过。
+- `scripts/e2e-170.mjs` 新增断言：工作区标题栏按钮 `position !== fixed`、不在视口中央、命中 `.agnes-dsh-quick`（border-radius 8px）。
+
 ## v1.9.2 — 2027-01-01
 
 主题：**本地生图下载提速（并行分段、换源超时、uv 同盘缓存、速度/剩余时间显示）。**

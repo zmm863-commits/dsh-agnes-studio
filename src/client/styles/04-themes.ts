@@ -735,7 +735,7 @@ export const THEMES_CSS = `/* ════════════════�
 
 
 /* faint engineering grid behind everything */
-[data-dsh-agnes-studio]::after {
+[data-dsh-agnes-studio]:where(.agnes-root)::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -1138,8 +1138,8 @@ export const THEMES_CSS = `/* ════════════════�
   background: #ffffff !important;
   color: #0c1a33 !important;
 }
-[data-dsh-agnes-studio] { color-scheme: light; }
-[data-ag-theme="dark"][data-dsh-agnes-studio] { color-scheme: dark; }
+[data-dsh-agnes-studio]:where(.agnes-root) { color-scheme: light; }
+[data-ag-theme="dark"][data-dsh-agnes-studio]:where(.agnes-root) { color-scheme: dark; }
 /* ═══════════════════════════════════════════════════════════════════════
    v6 — 结构大动：顶部标签 → 左侧竖向导航栏
    内容区因此拿到完整宽度（画布/封面/短剧尤其受益）。
@@ -1323,7 +1323,7 @@ export const THEMES_CSS = `/* ════════════════�
    工程网格），但底色改为与 DSH 外壳同色系的深蓝玻璃：
    消除"暗外壳 + 白面板"的明暗撕裂，也无需再用重遮罩压暗全世界。
    ═══════════════════════════════════════════════════════════════════════ */
-[data-ag-theme="dark"][data-dsh-agnes-studio] {
+[data-ag-theme="dark"][data-dsh-agnes-studio]:where(.agnes-root) {
   --ag-bg-0: #0b1020;
   --ag-bg-1: #101731;
   --ag-panel: rgba(21, 29, 54, 0.72);
@@ -1362,7 +1362,7 @@ export const THEMES_CSS = `/* ════════════════�
   /* [去重] 同选择器 + 同上下文，被后写声明覆盖，永不生效 */
   color: var(--ag-t1);
 }
-[data-ag-theme="dark"][data-dsh-agnes-studio]::after {
+[data-ag-theme="dark"][data-dsh-agnes-studio]:where(.agnes-root)::after {
   background-image:
     linear-gradient(rgba(125, 170, 255, 0.055) 1px, transparent 1px),
     linear-gradient(90deg, rgba(125, 170, 255, 0.055) 1px, transparent 1px);
@@ -1635,7 +1635,7 @@ export const THEMES_CSS = `/* ════════════════�
 
 
 /* --- light theme: solid base colours behind its gradients ------------ */
-[data-ag-theme="light"][data-dsh-agnes-studio] {
+[data-ag-theme="light"][data-dsh-agnes-studio]:where(.agnes-root) {
   background-color: #eef3fb;
   --ag-bg-0: #eef3fb;
   --ag-bg: #eef3fb;

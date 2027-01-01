@@ -86,6 +86,34 @@ check('侧栏快捷样式（.agnes-dsh-quick / .agnes-dsh-trailing）已入 11 �
 check('侧栏插槽组件使用 DSH 的 --dsw-alias-* 变量（面板外不依赖 --ag-*）', /--dsw-alias-label-secondary/.test(read('src/client/styles/11-shell-host.ts')))
 check('队列徽标文案（中/英）与快捷入口文案已入词典', /"打开影视工具": "Open the studio"/.test(en) && /"打开影视工具（生图 \/ 生视频 \/ 短剧）"/.test(en) && /\{0\} 个生成任务进行中 \/ 排队中/.test(en))
 
+// ── E. issue #10 回归：面板根作用域不误伤侧栏快捷入口 ────────────────────
+{
+  // 侧栏插槽的节点（快捷按钮 / 包裹层 / 行尾计数）不得再带 data-dsh-agnes-studio：
+  // 那是面板根节点的作用域标记，面板根布局规则会命中它，把按钮 fixed 到视口中央。
+  check('issue #10：侧栏插槽节点不带 data-dsh-agnes-studio 属性（只带自己的 .agnes-dsh-* 类）',
+    !/['"]data-dsh-agnes-studio['"]\s*:/.test(shellSlots) && /agnes-dsh-quick-wrap/.test(shellSlots) && /'data-agnes-workspace-action': ''/.test(shellSlots))
+  check('issue #10：侧栏快捷样式直接匹配 .agnes-dsh-quick（工作区按钮自身也能命中，不依赖 data 属性）',
+    /(^|\n)\.agnes-dsh-quick \{/.test(css) && !/\[data-dsh-agnes-studio\]\s*\.agnes-dsh-quick/.test(css) && !/\[data-dsh-agnes-studio\]\.agnes-dsh-quick-wrap/.test(css))
+
+  // 所有「面板根节点」布局/主题规则都必须限定到 .agnes-root（:where 不改变优先级），
+  // 否则任何带 data-dsh-agnes-studio 的节点都会吃到 position: fixed / 网格伪元素 / 100dvh。
+  const rootFiles = ['01-tokens', '04-themes', '07-spatial', '08-workspace']
+  const unguarded = []
+  for (const name of rootFiles) {
+    for (const line of read(`src/client/styles/${name}.ts`).split('\n')) {
+      const t = line.trimStart()
+      if (!/^\[data-dsh-agnes-studio\]/.test(t) && !/^\[data-ag-theme="(dark|light)"\]\[data-dsh-agnes-studio\]/.test(t)) continue
+      const rest = t.replace(/^(\[data-dsh-agnes-studio\]|\[data-ag-theme="(?:dark|light)"\]\[data-dsh-agnes-studio\])/, '')
+      // 只看根级选择器（其后的第一个有效记号是 { / ::after / [data-ag-size=...]）；后代选择器（有空格）不受影响
+      if (/^\s*(\{|::after|\[data-ag-size=)/.test(rest) && !rest.includes(':where(.agnes-root)')) unguarded.push(`${name}: ${t.slice(0, 60)}`)
+    }
+  }
+  check('issue #10：面板根节点的布局/主题规则全部限定到 :where(.agnes-root)', unguarded.length === 0, unguarded.join(' | '))
+  const stylesTs = read('src/client/styles.ts')
+  check('issue #10：injectStyles 对已存在的 <style> 就地更新（HMR 重载后无需整页刷新）',
+    /existing\.textContent !== CSS/.test(stylesTs) && /existing\.textContent = CSS/.test(stylesTs))
+}
+
 // ── 构建产物与版本 ─────────────────────────────────────────────────────────
 check('client 构建产物含角色卡 / EPUB / GIF 参数 / 侧栏插槽标记',
   built.includes('agnes-char-apply-select') && built.includes('导出 EPUB') && built.includes('agnes-lib-gif-opt')

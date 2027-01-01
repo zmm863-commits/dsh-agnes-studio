@@ -288,6 +288,20 @@ check('会话区标题栏出现快捷入口（sidebar.workspaces.header.action�
   const r = b.getBoundingClientRect()
   return r.width > 10 && r.height > 10
 }))
+check('issue #10：工作区标题栏按钮采用 .agnes-dsh-quick 样式且没有被面板根规则 fixed 到视口中央', await page.evaluate(() => {
+  const b = document.querySelector('[data-agnes-workspace-action]')
+  if (b === null) return false
+  const r = b.getBoundingClientRect()
+  const cs = getComputedStyle(b)
+  const nearViewportCenter = Math.abs((r.left + r.right) / 2 - window.innerWidth / 2) < 8
+    && Math.abs((r.top + r.bottom) / 2 - window.innerHeight / 2) < 8
+  return b.getAttribute('data-dsh-agnes-studio') === null
+    && cs.position !== 'fixed'
+    && !nearViewportCenter
+    && cs.borderRadius === '8px'
+    && r.width >= 24 && r.width <= 40
+    && r.left < window.innerWidth / 2
+}))
 await page.screenshot({ path: OUT + '32-sidebar-quick.png' })
 console.log('  shot 32-sidebar-quick.png')
 await page.evaluate(() => { document.querySelector('[data-agnes-quick-open]')?.click() })

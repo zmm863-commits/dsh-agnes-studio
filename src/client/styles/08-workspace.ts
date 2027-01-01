@@ -15,7 +15,7 @@ export const WORKSPACE_CSS = `
 /* ═══════════════════════════════════════════════════════════════════════
    0 · 容器底色：紫青双向的雾面，比纯黑有层次（对齐稿子的底）
    ═══════════════════════════════════════════════════════════════════════ */
-[data-ag-theme="dark"][data-dsh-agnes-studio] {
+[data-ag-theme="dark"][data-dsh-agnes-studio]:where(.agnes-root) {
   background:
     radial-gradient(780px 470px at 80% -10%, rgba(129, 102, 241, 0.30), transparent 62%),
     radial-gradient(660px 420px at 4% 98%, rgba(236, 72, 153, 0.15), transparent 66%),
@@ -1025,7 +1025,7 @@ export const WORKSPACE_CSS = `
      · 底部 dock、标题栏按钮加大触摸区，弹窗/灯箱按钮同样不小于 40px。
    ═══════════════════════════════════════════════════════════════════════ */
 @media (max-width: 720px) {
-  [data-dsh-agnes-studio] {
+  [data-dsh-agnes-studio]:where(.agnes-root) {
     position: fixed !important;
     top: 0 !important;
     left: 0 !important;
@@ -1043,7 +1043,7 @@ export const WORKSPACE_CSS = `
   }
   /* 移动浏览器地址栏伸缩时 100vh 会裁掉底部 dock，支持 dvh 就跟着视口走 */
   @supports (height: 100dvh) {
-    [data-dsh-agnes-studio] { height: 100dvh !important; }
+    [data-dsh-agnes-studio]:where(.agnes-root) { height: 100dvh !important; }
   }
   /* 面板根的直接子元素都是 z-index:1（.agnes-root > *），状态栏排在 shell 之后会
      盖住全屏灯箱（灯箱在 shell 的层叠上下文里）. 手机端把 shell 抬到状态栏之上。 */

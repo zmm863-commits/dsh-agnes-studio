@@ -16,7 +16,7 @@ export const SPATIAL_CSS = `
    J — spatial glass
    ═══════════════════════════════════════════════════════════════════════ */
 
-[data-ag-theme="dark"][data-dsh-agnes-studio] {
+[data-ag-theme="dark"][data-dsh-agnes-studio]:where(.agnes-root) {
   --sp-glass: rgba(255, 255, 255, 0.055);
   --sp-glass-2: rgba(255, 255, 255, 0.095);
   --sp-line: rgba(255, 255, 255, 0.12);
@@ -223,11 +223,11 @@ export const SPATIAL_CSS = `
   from { opacity: 0; transform: translate(-50%, calc(-50% + 10px)) scale(0.99); }
   to   { opacity: 1; transform: translate(-50%, -50%) scale(1); }
 }
-[data-ag-theme="dark"][data-dsh-agnes-studio] {
+[data-ag-theme="dark"][data-dsh-agnes-studio]:where(.agnes-root) {
   animation: ag-spatial-enter 0.32s cubic-bezier(0.22, 0.61, 0.36, 1) both;
 }
 @media (prefers-reduced-motion: reduce) {
-  [data-ag-theme="dark"][data-dsh-agnes-studio] { animation: none; }
+  [data-ag-theme="dark"][data-dsh-agnes-studio]:where(.agnes-root) { animation: none; }
 }
 
 .agnes-vpt { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
@@ -353,7 +353,7 @@ export const SPATIAL_CSS = `
 /* ═══════════════════════════════════════════════════════════════════════
    1 · 容器与排版基线
    ═══════════════════════════════════════════════════════════════════════ */
-[data-ag-theme="dark"][data-dsh-agnes-studio] {
+[data-ag-theme="dark"][data-dsh-agnes-studio]:where(.agnes-root) {
   font-feature-settings: "ss01" 1;
   letter-spacing: -0.005em;
 }
@@ -442,7 +442,7 @@ export const SPATIAL_CSS = `
 
 /* 撤掉旧语言：工程网格底纹 + HUD 角标。规范里"画面是主角，界面是玻璃框"，
    这类工程感装饰和极光玻璃是两种语言，混在一起就是"两个皮肤叠着"。 */
-[data-ag-theme="dark"][data-dsh-agnes-studio]::after { display: none; }
+[data-ag-theme="dark"][data-dsh-agnes-studio]:where(.agnes-root)::after { display: none; }
 [data-ag-theme="dark"][data-dsh-agnes-studio] .agnes-preview-area::before,
 [data-ag-theme="dark"][data-dsh-agnes-studio] .agnes-preview-area::after { display: none; }
 

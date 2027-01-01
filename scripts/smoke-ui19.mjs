@@ -119,7 +119,7 @@ check('随包 7zr.exe（存在且是 PE 可执行）+ 许可文件 + NOTICE 归�
 check('package files 含 vendor（7zr 随 npm 包发布）', Array.isArray(pkg.files) && pkg.files.includes('vendor'))
 check('client 构建产物含本地生图一键准备 UI 标记', built.includes('data-agnes-localgen-section') && built.includes('一键准备（ComfyUI + 推荐模型）') && built.includes('data-agnes-comfy-download') && built.includes('comfyui:local-'))
 check('host 构建产物含 localgen 路由 / 预设 / workflow', hostBuilt.includes('/agnes-studio/api/localgen') && hostBuilt.includes('localgen') && hostBuilt.includes('Flux2Scheduler') && hostBuilt.includes('LoraLoader'))
-check('版本 1.9.2：package / asset-meta / release-history 同步', pkg.version === '1.9.2' && read('src/asset-meta.ts').includes("PLUGIN_VERSION = '1.9.2'") && read('src/client/release-history.ts').includes("version: '1.9.2'"))
+check('版本 1.9.3：package / asset-meta / release-history 同步', pkg.version === '1.9.3' && read('src/asset-meta.ts').includes("PLUGIN_VERSION = '1.9.3'") && read('src/client/release-history.ts').includes("version: '1.9.3'"))
 check('1.9.1：提示词专家 / VPT / 画布改用宿主过滤后的 textModels（只含已配置厂商），不再传全量常量',
   /const \[textModels, setTextModels\]/.test(panel) && /setTextModels\(models\.text\)/.test(panel)
   && /createElement\(PromptExpertPanel, \{\s*textModels,/.test(panel) && /createElement\(VptPanel, \{ textModels \}\)/.test(panel)

@@ -80,10 +80,20 @@ const CSS = [
 
 const STYLE_ID = 'dsh-agnes-studio/styles.css'
 
-/** Inject the plugin stylesheet once (idempotent). */
+/**
+ * Inject the plugin stylesheet once (idempotent).
+ *
+ * 若样式表已存在则就地更新 textContent（issue #10 建议）：HMR 重载插件后
+ * 模块会重新执行而 <head> 里的旧 <style> 不会消失，直接 return 会继续用旧 CSS，
+ * 必须整页刷新才生效。就地替换后热重载即可看到新样式。
+ */
 export function injectStyles(): void {
   if (typeof document === 'undefined') return
-  if (document.querySelector('style[data-plugin-css="' + STYLE_ID + '"]') !== null) return
+  const existing = document.querySelector<HTMLStyleElement>('style[data-plugin-css="' + STYLE_ID + '"]')
+  if (existing !== null) {
+    if (existing.textContent !== CSS) existing.textContent = CSS
+    return
+  }
   const tag = document.createElement('style')
   tag.dataset.plugin = 'dsh-agnes-studio'
   tag.dataset.pluginCss = STYLE_ID

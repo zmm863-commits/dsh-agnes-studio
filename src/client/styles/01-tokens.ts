@@ -48,7 +48,7 @@ export const TOKENS_CSS = `
 /* The custom property --agnes-sidebar-w is set by the overlay owner in
    index.ts when the panel opens, so the window centres in the workspace and
    never covers the sidebar. */
-[data-dsh-agnes-studio] {
+[data-dsh-agnes-studio]:where(.agnes-root) {
   --ag-accent-soft: rgba(124, 92, 255, 0.16);
   --ag-glow: 0 0 24px -4px rgba(124, 92, 255, 0.65);
   --ag-kind-text: #7c5cff;
@@ -123,13 +123,13 @@ export const TOKENS_CSS = `
    「标准」就是上面的默认规则，这里只补另外两档。                            */
 
 /* 紧凑：小屏，或只想快速取用一次 */
-[data-dsh-agnes-studio][data-ag-size="compact"] {
+[data-dsh-agnes-studio]:where(.agnes-root)[data-ag-size="compact"] {
   width: min(calc(100vw - var(--agnes-sidebar-w, 0px) - 32px), 1040px);
   height: min(74vh, 700px);
 }
 
 /* 全屏：占满侧边栏右侧的全部空间（去圆角、去外阴影，三边贴边） */
-[data-dsh-agnes-studio][data-ag-size="full"] {
+[data-dsh-agnes-studio]:where(.agnes-root)[data-ag-size="full"] {
   top: 0;
   left: var(--agnes-sidebar-w, 0px);
   transform: none;

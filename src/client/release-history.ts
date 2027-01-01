@@ -19,6 +19,15 @@ export interface ReleaseEntry {
 
 export const RELEASE_HISTORY: ReleaseEntry[] = [
   {
+    version: '1.9.3',
+    date: '2027-01-02',
+    highlights: [
+      '修复：侧栏「工作区」标题栏的「打开影视工具」快捷按钮被固定在窗口正中央（面板根节点的定位规则误命中按钮自身）',
+      '侧栏快捷入口不再携带面板作用域属性，新建会话行 / 工作区标题栏两处的快捷按钮样式统一',
+      '插件样式热重载后就地替换旧样式表，不再需要整页刷新才生效',
+    ],
+  },
+  {
     version: '1.9.2',
     date: '2027-01-01',
     highlights: [

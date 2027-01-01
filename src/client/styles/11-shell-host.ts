@@ -234,8 +234,12 @@ export const SHELL_HOST_CSS = `
   font-size: 10px;
 }
 
-[data-dsh-agnes-studio].agnes-dsh-quick-wrap { display: contents; }
-[data-dsh-agnes-studio] .agnes-dsh-quick {
+/* 侧栏快捷入口（issue #10）：这些类名只在侧栏插槽里出现，不再依赖
+   data-dsh-agnes-studio（那是面板根节点的作用域标记，会误命中根布局规则）。
+   工作区标题栏里的按钮本身就是 .agnes-dsh-quick（没有外层 wrap），所以这里
+   直接写类选择器，让「新建会话行」与「工作区标题栏」两种位置都拿到同一套样式。 */
+.agnes-dsh-quick-wrap { display: contents; }
+.agnes-dsh-quick {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
@@ -249,15 +253,16 @@ export const SHELL_HOST_CSS = `
   color: var(--dsw-alias-label-secondary, #c3cbe0);
   cursor: pointer;
 }
-[data-dsh-agnes-studio] .agnes-dsh-quick:hover {
+.agnes-dsh-quick:hover {
   background: var(--dsw-alias-bg-hover, rgba(255, 255, 255, 0.08));
   color: var(--dsw-alias-label-primary, #f1f4ff);
 }
-[data-dsh-agnes-studio] .agnes-dsh-quick:focus-visible {
+.agnes-dsh-quick:focus-visible {
   outline: 2px solid var(--dsw-alias-brand-primary, #f59e0b);
   outline-offset: 1px;
 }
-[data-dsh-agnes-studio] .agnes-dsh-quick-icon { display: inline-flex; width: 15px; height: 15px; }[data-dsh-agnes-studio] .agnes-dsh-trailing {
+.agnes-dsh-quick-icon { display: inline-flex; width: 15px; height: 15px; }
+.agnes-dsh-trailing {
   margin-left: auto;
   padding: 0 4px;
   font-size: 11px;

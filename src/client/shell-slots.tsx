@@ -13,7 +13,9 @@
  * 按钮上（见 index.ts 的队列徽标），不去抢这个槽。
  *
  * 样式用 DSH 自己的 --dsw-alias-* 变量（侧栏在插件面板之外，不能依赖面板内的
- * --ag-* 主题令牌）；每个根节点带 data-dsh-agnes-studio，规则写在 12 层。
+ * --ag-* 主题令牌）；根节点只带自己的 .agnes-dsh-* 类名，**不要**再带
+ * data-dsh-agnes-studio —— 那个属性是面板根节点的作用域标记，面板根布局规则
+ * 会命中它，把侧栏按钮 fixed 到视口中央（issue #10）。规则写在 11-shell-host。
  * 点击统一走 setStudioOpener 注入的「打开面板」函数（由 index.ts 提供三处自愈逻辑）。
  */
 import { createElement, useEffect, useState } from './react-shim.ts'
@@ -63,7 +65,7 @@ function useQueueCount(): number {
 export function AgnesNewSessionAction(props: { children?: unknown; wide?: boolean }): unknown {
   const children = props.children
   if (props.wide !== true) return children
-  return createElement('span', { className: 'agnes-dsh-quick-wrap', 'data-dsh-agnes-studio': '' },
+  return createElement('span', { className: 'agnes-dsh-quick-wrap' },
     children,
     createElement('button', {
       type: 'button',
@@ -91,7 +93,6 @@ export function AgnesWorkspaceHeaderAction(): unknown {
     title: t('打开影视工具（生图 / 生视频 / 短剧）'),
     'aria-label': t('打开影视工具'),
     'data-agnes-workspace-action': '',
-    'data-dsh-agnes-studio': '',
     onClick: (event: Event) => {
       event.preventDefault()
       event.stopPropagation()
@@ -109,7 +110,6 @@ export function AgnesPanelTrailing(): unknown {
   if (count <= 0) return null
   return createElement('span', {
     className: 'agnes-dsh-trailing',
-    'data-dsh-agnes-studio': '',
     'aria-hidden': 'true',
   }, String(count))
 }
