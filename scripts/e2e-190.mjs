@@ -299,6 +299,12 @@ async function openTab(p, tabId) {
   }, tabId)
   await sleep(1000)
 }
+async function openSettingsLocal(p) {
+  await openTab(p, 'settings')
+  await p.waitForSelector('[data-agnes-settings-tab="local"]', { timeout: 15000 })
+  await p.evaluate(() => { document.querySelector('[data-agnes-settings-tab="local"]')?.click() })
+  await sleep(350)
+}
 async function waitFor(p, fn, timeoutMs, label) {
   const start = Date.now()
   while (Date.now() - start < timeoutMs) {
@@ -332,7 +338,7 @@ await waitFor(page, () => {
 await sleep(800)
 
 // ═══ A. 设置页：平台 / 链接 / 一键准备 ═══
-await openTab(page, 'settings')
+await openSettingsLocal(page)
 await page.waitForSelector('[data-agnes-localgen-section]', { timeout: 15000 })
 const expUi190 = await page.evaluate(() => {
   const seg = document.querySelector('[data-agnes-localgen-section]')
@@ -405,7 +411,7 @@ check('生图页本地模型提示实验性 + 未来探索本地化实验', imgU
 check('FLUX.2 默认尺寸为 1024×1024', imgUi1.activeSize.replace('×', 'x') === '1024x1024', imgUi1.activeSize)
 
 // 截图 35（设置页：NVIDIA 一键准备完成）
-await openTab(page, 'settings')
+await openSettingsLocal(page)
 await page.waitForSelector('[data-agnes-localgen-section]', { timeout: 10000 })
 await scrollToLocalGen(page)
 await page.screenshot({ path: OUT + '35-localgen-nvidia.png' })
@@ -445,7 +451,7 @@ check('下载完成后生图页自动选中 SD1.5 + LCM 本地模型', imgUi2.va
 check('SD1.5 + LCM 默认尺寸 512×512（核显优先）', imgUi2.activeSize.replace('×', 'x') === '512x512' && imgUi2.sizes.some((s) => s.replace('×', 'x') === '512x512'), JSON.stringify({ active: imgUi2.activeSize, sizes: imgUi2.sizes }))
 
 // 截图 36（设置页：Intel 一键准备 + SD1.5 已安装）
-await openTab(page, 'settings')
+await openSettingsLocal(page)
 await page.waitForSelector('[data-agnes-localgen-section]', { timeout: 10000 })
 await scrollToLocalGen(page)
 await page.screenshot({ path: OUT + '36-localgen-intel.png' })

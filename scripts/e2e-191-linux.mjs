@@ -257,6 +257,12 @@ async function openTab(p, tabId) {
   }, tabId)
   await sleep(1000)
 }
+async function openSettingsLocal(p) {
+  await openTab(p, 'settings')
+  await p.waitForSelector('[data-agnes-settings-tab="local"]', { timeout: 15000 })
+  await p.evaluate(() => { document.querySelector('[data-agnes-settings-tab="local"]')?.click() })
+  await sleep(350)
+}
 async function waitFor(p, fn, timeoutMs, label) {
   const start = Date.now()
   while (Date.now() - start < timeoutMs) {
@@ -280,7 +286,43 @@ await waitFor(page, () => {
 }, 8000, 'panel opened')
 await sleep(800)
 await openTab(page, 'settings')
+await page.waitForSelector('[data-agnes-settings-tabs]', { timeout: 15000 })
+// 1.9.1：设置页分类为 4 栏；默认显示「模型与密钥」，其余分栏隐藏
+const catUi = await page.evaluate(() => {
+  const tabs = [...document.querySelectorAll('[data-agnes-settings-tab]')].map(b => ({ id: b.getAttribute('data-agnes-settings-tab'), text: (b.textContent || '').trim(), active: b.classList.contains('active') }))
+  const vis = (id) => { const el = document.querySelector(`[data-agnes-settings-panel="${id}"]`); return el !== null && getComputedStyle(el).display !== 'none' }
+  return { tabs, models: vis('models'), local: vis('local'), advanced: vis('advanced'), about: vis('about') }
+})
+check('设置页分类：模型与密钥 / 本地生图 / 高级 / 关于；默认只显示模型与密钥',
+  catUi.tabs.length === 4 && catUi.tabs[0].text.includes('模型与密钥') && catUi.tabs[1].text.includes('本地生图') && catUi.tabs[2].text.includes('高级') && catUi.tabs[3].text.includes('关于')
+  && catUi.tabs[0].active && catUi.models && !catUi.local && !catUi.advanced && !catUi.about, JSON.stringify(catUi))
+// 关于：版本历史可见，本地生图隐藏
+await page.evaluate(() => { document.querySelector('[data-agnes-settings-tab="about"]')?.click() })
+await sleep(300)
+const aboutVis = await page.evaluate(() => ({
+  hist: (document.querySelector('[data-ag-release-history]')?.getBoundingClientRect().height || 0) > 0,
+  local: (document.querySelector('[data-agnes-localgen-section]')?.getBoundingClientRect().height || 0) > 0,
+}))
+check('设置页「关于」显示版本历史、隐藏本地生图', aboutVis.hist && !aboutVis.local, JSON.stringify(aboutVis))
+// 高级：任务提醒 / 打开耗时 / KEY 池 / 视频模型能力可见，本地生图与版本历史隐藏
+await page.evaluate(() => { document.querySelector('[data-agnes-settings-tab="advanced"]')?.click() })
+await sleep(300)
+const advVis = await page.evaluate(() => ({
+  notify: (document.querySelector('[data-ag-task-notify]')?.getBoundingClientRect().height || 0) > 0,
+  metrics: (document.querySelector('[data-agnes-settings-advanced-top]')?.getBoundingClientRect().height || 0) > 0,
+  local: (document.querySelector('[data-agnes-localgen-section]')?.getBoundingClientRect().height || 0) > 0,
+  hist: (document.querySelector('[data-ag-release-history]')?.getBoundingClientRect().height || 0) > 0,
+}))
+check('设置页「高级」显示任务提醒 / 面板打开耗时，隐藏本地生图与版本历史', advVis.notify && advVis.metrics && !advVis.local && !advVis.hist, JSON.stringify(advVis))
+// 本地生图：一键准备与 ComfyUI 手动区可见，模型与密钥隐藏
+await page.evaluate(() => { document.querySelector('[data-agnes-settings-tab="local"]')?.click() })
 await page.waitForSelector('[data-agnes-localgen-section]', { timeout: 15000 })
+const localVis = await page.evaluate(() => ({
+  local: (document.querySelector('[data-agnes-localgen-section]')?.getBoundingClientRect().height || 0) > 0,
+  comfy: (document.querySelector('[data-agnes-comfy-section]')?.getBoundingClientRect().height || 0) > 0,
+  models: (document.querySelector('[data-agnes-settings-panel="models"]')?.getBoundingClientRect().height || 0) > 0,
+}))
+check('设置页「本地生图」显示 ComfyUI 一键准备，隐藏模型与密钥', localVis.local && localVis.comfy && !localVis.models, JSON.stringify(localVis))
 const expUi191 = await page.evaluate(() => {
   const seg = document.querySelector('[data-agnes-localgen-section]')
   const comfy = document.querySelector('[data-agnes-comfy-section]')
@@ -364,7 +406,7 @@ check('生图页提示：本地生图为实验性功能 + 未来探索本地化�
 check('默认尺寸 512×512（CPU / 核显省时间）', img.activeSize.replace('×', 'x') === '512x512' && img.sizes.some((s) => s.replace('×', 'x') === '512x512'), JSON.stringify({ active: img.activeSize, sizes: img.sizes }))
 
 // ── D. 截图 37 ────────────────────────────────────────────────────────────────
-await openTab(page, 'settings')
+await openSettingsLocal(page)
 await page.waitForSelector('[data-agnes-localgen-section]', { timeout: 10000 })
 await page.evaluate(() => { document.querySelector('[data-agnes-localgen-section]')?.scrollIntoView({ block: 'start' }) })
 await sleep(400)

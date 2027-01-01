@@ -735,4 +735,8 @@ export const EN_D: Record<string, string> = {
   "本地生图（ComfyUI）为实验性功能，效果与速度取决于本机硬件；未来会继续探索更多本地化实验。": "Local image generation (ComfyUI) is an experimental feature; results and speed depend on your local hardware. We will keep exploring more local-first experiments.",
   "SD1.5 等本地模型的文本编码器只认英文，中文提示词会出乱码或跑偏，请改用英文描述；FLUX.2 Klein 4B 与云端模型支持中文。": "Text encoders in local models such as SD1.5 understand English only: Chinese prompts may produce gibberish or drift, so describe in English; FLUX.2 Klein 4B and cloud models support Chinese.",
   "本机或远程的 ComfyUI 实例（实验性功能，未来会继续探索更多本地化实验）。填好地址并测试连接后，它的模型会出现在「生图」页的模型下拉里（本地 · 模型名），出图只在本机 / 你的实例上跑。令牌只存本机，不发给浏览器。": "A local or remote ComfyUI instance (experimental feature; we will keep exploring more local-first experiments). Enter the address and test the connection, then its models appear in the image page model dropdown (Local · model name); generation runs only on your machine / instance. The token is stored locally and never sent to the browser.",
+  "模型与密钥": "Models & Keys",
+  "本地生图": "Local Images",
+  "高级": "Advanced",
+  "关于": "About",
 }

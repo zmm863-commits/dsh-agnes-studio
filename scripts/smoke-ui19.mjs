@@ -128,6 +128,14 @@ check('1.9.1：提示词专家 / VPT / 画布改用宿主过滤后的 textModels
 check('1.9.1：模型列表刷新后，提示词专家 / VPT 自动切到可用模型（避免停留在已不可用模型上）',
   /if \(textModels\[model\] !== undefined\) return/.test(promptExpert) && /\}, \[textModels, model\]\)/.test(promptExpert)
   && /if \(modelOptions\[model\] !== undefined\) return/.test(vptPanel) && /\}, \[textModels, model\]\)/.test(vptPanel))
+check('1.9.1：设置页按类分栏（模型与密钥 / 本地生图 / 高级 / 关于），display:none 保留挂载状态',
+  /SETTINGS_TABS/.test(mcfg) && /label: '模型与密钥'/.test(mcfg) && /label: '本地生图'/.test(mcfg) && /label: '高级'/.test(mcfg) && /label: '关于'/.test(mcfg)
+  && /data-agnes-settings-tabs/.test(mcfg) && /'data-agnes-settings-panel': 'models'/.test(mcfg) && /'data-agnes-settings-panel': 'local'/.test(mcfg)
+  && /'data-agnes-settings-panel': 'advanced'/.test(mcfg) && /'data-agnes-settings-panel': 'about'/.test(mcfg) && /settingsPanelStyle/.test(mcfg))
+check('1.9.1：任务提醒 / 面板打开耗时归入设置「高级」；分类英文词条齐备',
+  /advancedTop/.test(mcfg) && /props\.advancedTop \?\? null/.test(mcfg) && /data-agnes-settings-advanced-top/.test(panel)
+  && /createElement\(OpenMetrics, \{ times: openTimes \}\)/.test(panel) && /createElement\(TaskNotifyCard\)/.test(panel)
+  && en.includes('"模型与密钥": "Models & Keys"') && en.includes('"本地生图": "Local Images"') && en.includes('"高级": "Advanced"') && en.includes('"关于": "About"'))
 check('测试脚本与 CI 纳入 1.9.0：smoke-ui19 / smoke-190-host / e2e-190', existsSync(join(root, 'scripts', 'smoke-ui19.mjs')) && existsSync(join(root, 'scripts', 'smoke-190-host.mjs')) && existsSync(join(root, 'scripts', 'e2e-190.mjs')))
 
 // ── E2. 实验性功能标注（2027-01-01 发布要求）────────────────────────────────

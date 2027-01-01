@@ -2,7 +2,11 @@
 
 ## v1.9.1 — 2027-01-01
 
-主题：**修复提示词专家等页面文本模型下拉列出未配置厂商模型的问题。**
+主题：**修复提示词专家等页面文本模型下拉列出未配置厂商模型的问题；设置页按类分栏。**
+
+### 新增 / 改进
+
+- **设置页分类**：设置页从「一页到底」改为四栏——**模型与密钥**（默认模型、厂商密钥与端点、自定义模型、DSH 已配置的模型）、**本地生图**（ComfyUI 一键准备 / 手动连接）、**高级**（任务提醒、面板打开耗时、KEY 池、视频模型能力）、**关于**（版本历史）。分栏用 `display:none` 保留已挂载状态，切换回来不重跑 ComfyUI 探活、不丢一键准备进度；分类页签带 `data-agnes-settings-tab` 与 `aria-selected`；顶部不再常驻任务提醒与打开耗时卡。英文分类词条同步（Models & Keys / Local Images / Advanced / About）。
 
 ### 修复
 
@@ -12,8 +16,9 @@
 
 ### 验证
 
-- 静态断言：`scripts/smoke-ui19.mjs` 增至 **47 项**（版本 1.9.1、panel 的 `textModels` 状态与三个页面的传参、提示词专家 / VPT 的模型同步）。
-- 真实浏览器（极空间容器版 DSH，profile 已换装 1.9.1 客户端）：提示词专家 → 文本模型下拉只显示 **agnes-3.0-flash / agnes-2.5-flash / deepseek-v4-flash / deepseek-chat / deepseek-reasoner**，不再出现 MiniMax-M3 / qwen-turbo / qwen-plus；无 pageerror。
+- 静态断言：`scripts/smoke-ui19.mjs` 增至 **49 项**（版本 1.9.1、panel 的 `textModels` 状态与三个页面的传参、提示词专家 / VPT 的模型同步；设置页四栏 / 高级内容 / 英文词条）。
+- 浏览器 E2E：`e2e-191-linux` 增至 **24 项**（新增设置页四栏切换：默认模型与密钥、关于显示版本历史、高级显示任务提醒 / 打开耗时、本地生图显示 ComfyUI）；`e2e-180` 20 项、`e2e-190` 28 项通过（打开设置后先切「本地生图」栏）。
+- 真实浏览器（极空间容器版 DSH，profile 已换装 1.9.1 客户端）：提示词专家 → 文本模型下拉只显示 **agnes-3.0-flash / agnes-2.5-flash / deepseek-v4-flash / deepseek-chat / deepseek-reasoner**，不再出现 MiniMax-M3 / qwen-turbo / qwen-plus；设置页四栏切换正常（默认模型与密钥 / 本地生图 / 高级 / 关于）；无 pageerror。截图 15/25/34/35/36/37/39 重拍为带分类页签的界面。
 - 顺带修复 `scripts/e2e-190.mjs` 完成态竞态：一键准备完成后等待 ComfyUI 状态刷新再断言（与 e2e-191 一致）；修复后完整复跑通过。
 - 完整 `npm test` 39 个脚本通过；`style-audit --check` 通过。
 

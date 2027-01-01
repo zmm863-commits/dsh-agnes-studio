@@ -333,8 +333,15 @@ console.log('  shot 24-mobile-lightbox.png')
 await page.keyboard.press('Escape')
 await sleep(300)
 
-// 设置页（长表单页）在手机上
+// 设置页（长表单页）在手机上；等模型清单加载完再截图（避免截到「正在读取模型清单…」）
 await openTab(page, 'settings')
+await page.waitForSelector('[data-agnes-settings-tabs]', { timeout: 10000 })
+for (let i = 0; i < 30; i++) {
+  const loaded = await page.evaluate(() => !(document.querySelector('[data-agnes-settings-panel="models"]')?.textContent || '').includes('正在读取模型清单'))
+  if (loaded) break
+  await sleep(300)
+}
+await sleep(500)
 await page.screenshot({ path: OUT + '25-mobile-settings.png' })
 console.log('  shot 25-mobile-settings.png')
 check('手机：设置页无 pageerror', mobile.errors.length === 0, mobile.errors.slice(0, 3).join(' | '))

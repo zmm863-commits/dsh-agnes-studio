@@ -233,6 +233,12 @@ async function setField(p, selector, value, tag = 'textarea', index = 0) {
     el.dispatchEvent(new Event('input', { bubbles: true }))
   }, selector, value, tag, index)
 }
+async function openSettingsLocal(p) {
+  await openTab(p, 'settings')
+  await p.waitForSelector('[data-agnes-settings-tab="local"]', { timeout: 15000 })
+  await p.evaluate(() => { document.querySelector('[data-agnes-settings-tab="local"]')?.click() })
+  await sleep(350)
+}
 async function waitFor(p, fn, timeoutMs, label) {
   const start = Date.now()
   while (Date.now() - start < timeoutMs) {
@@ -262,7 +268,7 @@ await waitFor(page, () => {
 await sleep(800)
 
 // ═══ A. 设置 → ComfyUI ═══
-await openTab(page, 'settings')
+await openSettingsLocal(page)
 await page.waitForSelector('[data-agnes-comfy-section]', { timeout: 15000 })
 const secText0 = await page.evaluate(() => document.querySelector('[data-agnes-comfy-section]')?.textContent || '')
 check('设置页出现「ComfyUI（本地生图）」分区与未配置提示', secText0.includes('ComfyUI（本地生图）') && secText0.includes('还没配置'), secText0.slice(0, 120))

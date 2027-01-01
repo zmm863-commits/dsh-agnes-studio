@@ -1997,14 +1997,15 @@ export function StudioPanel({ onClose, sendTask }: PanelProps) {
           onGoImage: () => { setTab('image') },
         })
       case 'settings':
-        // 设置页主体是 ModelConfigPanel（不在本模块作用域内，改不了它），
-        // 打开耗时埋点作为它上面的一张卡由本模块拼装。
-        return createElement('div', { className: 'agnes-page-stack' },
-          createElement(OpenMetrics, { times: openTimes }),
-          // 1.4.0 · A10：任务提醒设置（完成/失败开关、声音、通知权限）
-          createElement(TaskNotifyCard),
-          createElement(ModelConfigPanel, {}),
-        )
+        // 1.9.1：设置页分类后，打开耗时与任务提醒卡归入「高级」分类（由 ModelConfigPanel 内部分栏渲染），
+        // 不再常驻设置页顶部；默认页签只显示「模型与密钥」相关内容。
+        return createElement(ModelConfigPanel, {
+          advancedTop: createElement('div', { 'data-agnes-settings-advanced-top': '' },
+            createElement(OpenMetrics, { times: openTimes }),
+            // 1.4.0 · A10：任务提醒设置（完成/失败开关、声音、通知权限）
+            createElement(TaskNotifyCard),
+          ),
+        })
       default:
         return createElement(ModelConfigPanel, {})
     }

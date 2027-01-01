@@ -977,7 +977,18 @@ function VideoCapabilitiesSection() {
   )
 }
 
-export function ModelConfigPanel(): unknown {
+// 1.9.1：设置页分类（模型与密钥 / 本地生图 / 高级 / 关于）。分栏用 display:none 保留已挂载状态，
+// 切回来不会重跑 ComfyUI 探活、也不会丢一键准备进度；标题栏右侧的更新徽标仍常驻。
+const SETTINGS_TABS: Array<{ id: 'models' | 'local' | 'advanced' | 'about'; label: string }> = [
+  { id: 'models', label: '模型与密钥' },
+  { id: 'local', label: '本地生图' },
+  { id: 'advanced', label: '高级' },
+  { id: 'about', label: '关于' },
+]
+const settingsPanelStyle = (active: boolean): Record<string, string> =>
+  active ? { display: 'flex', flexDirection: 'column', gap: '4px' } : { display: 'none' }
+
+export function ModelConfigPanel(props: { advancedTop?: unknown } = {}): unknown {
   const [view, setView] = useState<ConfigView | null>(null)
   const [catalog, setCatalog] = useState<ModelCatalog | null>(null)
   const [catalogError, setCatalogError] = useState('')
@@ -995,6 +1006,8 @@ export function ModelConfigPanel(): unknown {
   // 自定义模型表单
   const [newModel, setNewModel] = useState({ id: '', name: '', kind: 'text' as 'text' | 'image' | 'video', baseUrl: '', apiKey: '' })
 
+  // 1.9.1：设置分类；默认「模型与密钥」（原页面顶部内容）。
+  const [settingsTab, setSettingsTab] = useState<'models' | 'local' | 'advanced' | 'about'>('models')
   // 版本历史折叠态：默认只显示最近 3 个版本，点按钮展开全部（本地 UI 状态，不持久化）。
   const [historyAll, setHistoryAll] = useState(false)
   const shownHistory = historyAll ? RELEASE_HISTORY : RELEASE_HISTORY.slice(0, 3)
@@ -1234,7 +1247,20 @@ export function ModelConfigPanel(): unknown {
     error !== '' ? createElement('div', { style: { ...HINT, color: '#ff9a9a', marginBottom: '10px' } }, t('操作失败：{0}', [error])) : null,
     notice !== '' ? createElement('div', { style: { ...HINT, color: '#7ee0a8', marginBottom: '10px' } }, notice) : null,
 
-    // ── 默认模型（按用途）──
+    // ── 设置分类栏 ──
+    createElement('div', {
+      className: 'agnes-tabs agnes-mcfg-tabs', 'data-agnes-settings-tabs': '', role: 'tablist',
+      style: { marginBottom: '6px', paddingBottom: '0', gap: '8px', flexWrap: 'wrap', overflowX: 'visible' },
+    },
+      ...SETTINGS_TABS.map(tab => createElement('button', {
+        key: tab.id, type: 'button', role: 'tab', 'aria-selected': settingsTab === tab.id,
+        className: `agnes-history-filter${settingsTab === tab.id ? ' active' : ''}`,
+        'data-agnes-settings-tab': tab.id,
+        style: { height: '32px', padding: '0 14px', fontSize: '12.5px', fontWeight: 600, borderRadius: '999px', cursor: 'pointer' },
+        onClick: () => setSettingsTab(tab.id),
+      }, t(tab.label)))),
+    createElement('div', { 'data-agnes-settings-panel': 'models', style: settingsPanelStyle(settingsTab === 'models') },
+      // ── 默认模型（按用途）──
     createElement(DefaultsSection, {
       capability: view.capabilityDefaults ?? null,
       catalog,
@@ -1365,17 +1391,24 @@ export function ModelConfigPanel(): unknown {
           : createElement('div', { style: HINT }, t('宿主没有暴露 llm 服务（或没有配置任何厂商），这里为空。')),
       )
     })(),
+    ),
 
-    // ── ComfyUI ──
-    createElement(ComfySection),
+    // ── 本地生图（ComfyUI 一键准备 / 手动连接）──
+    createElement('div', { 'data-agnes-settings-panel': 'local', style: settingsPanelStyle(settingsTab === 'local') },
+      createElement(ComfySection),
+    ),
 
-    // ── KEY 池 ──
-    createElement(KeyPoolSection),
+    // ── 高级（KEY 池 / 视频模型能力）──
+    createElement('div', { 'data-agnes-settings-panel': 'advanced', style: settingsPanelStyle(settingsTab === 'advanced') },
+      // 1.9.1：任务提醒 / 面板打开耗时也归入「高级」，不再常驻设置页顶部。
+      props.advancedTop ?? null,
+      createElement(KeyPoolSection),
+      createElement(VideoCapabilitiesSection),
+    ),
 
-    // ── 视频模型能力（1.4.0 E1，只读）──
-    createElement(VideoCapabilitiesSection),
-
-    // ── 版本历史 ──
+    // ── 关于（版本历史）──
+    createElement('div', { 'data-agnes-settings-panel': 'about', style: settingsPanelStyle(settingsTab === 'about') },
+      // ── 版本历史 ──
     // 数据内置在 release-history.ts（离线可用、CHANGELOG 不在 npm 包里也能看）；
     // 默认只展开最近 3 个版本，否则设置页会被 17 个版本拉得过长。
     createElement('div', { className: 'agnes-section', 'data-ag-release-history': '' },
@@ -1402,6 +1435,7 @@ export function ModelConfigPanel(): unknown {
             onClick: () => setHistoryAll(!historyAll),
           }, historyAll ? t('收起版本历史') : t('展开全部 {0} 个版本', [RELEASE_HISTORY.length]))
         : null,
+      ),
     ),
   )
 }
