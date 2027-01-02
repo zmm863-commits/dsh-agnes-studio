@@ -19,6 +19,15 @@ export interface ReleaseEntry {
 
 export const RELEASE_HISTORY: ReleaseEntry[] = [
   {
+    version: '1.9.4',
+    date: '2027-01-02',
+    highlights: [
+      'Windows 便携包下载提速：新增 gh.2i.gs GitHub 加速源（本机实测约 10MB/s；完整 Intel 便携包 SHA256 与官方 GitHub Release 摘要一致）',
+      '大文件（≥256MB）多源下载前并发测速（每源读最多 256KB / 1.5 秒）并按真实速度排序，自动避开 21KB/s 的慢源（不再固定 GitHub 官方优先）',
+      '测速只读少量数据并 cancel，测速失败的源不会入选；下载仍支持 4 连接分段并行、断点续传与失败换源',
+    ],
+  },
+  {
     version: '1.9.3',
     date: '2027-01-02',
     highlights: [

@@ -161,6 +161,8 @@ const archiveNvidia = Buffer.from('MOCK-7Z-NVIDIA-'.repeat(200))
 const archiveIntel = Buffer.from('MOCK-7Z-INTEL-'.repeat(200))
 
 let rangeCalls = 0
+let slowHits = 0
+let fastHits = 0
 const fixtureServer = createServer((req, res) => {
   const url = new URL(req.url ?? '/', 'http://127.0.0.1')
   const sendBuf = (buf, type = 'application/octet-stream') => {
@@ -178,6 +180,16 @@ const fixtureServer = createServer((req, res) => {
   }
   if (url.pathname === '/comfy-nvidia.7z') return sendBuf(archiveNvidia)
   if (url.pathname === '/comfy-intel.7z') return sendBuf(archiveIntel)
+  // 1.9.4：多源测速夹具 —— 慢源只发 1KB 后挂住（测速会超时放弃），快源正常返回
+  if (url.pathname === '/slow-nvidia.7z') {
+    slowHits += 1
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': archiveNvidia.length })
+    res.write(archiveNvidia.subarray(0, 1024))
+    const timer = setTimeout(() => { try { res.end(archiveNvidia.subarray(1024)) } catch { /* ignore */ } }, 4000)
+    res.on('close', () => clearTimeout(timer))
+    return
+  }
+  if (url.pathname === '/fast-nvidia.7z') { fastHits += 1; return sendBuf(archiveNvidia) }
   if (url.pathname.startsWith('/models/')) {
     const rel = decodeURIComponent(url.pathname.slice('/models/'.length))
     const file = join(fixtureModels, rel)
@@ -203,6 +215,7 @@ const harness = spawn(process.execPath, [join(root, 'scripts', 'host-harness.mjs
     AGNES_LOCALGEN_OS: 'win32',
     AGNES_LOCALGEN_PARALLEL_MIN_BYTES: '1',
     AGNES_LOCALGEN_COMFY_URL_NVIDIA: `${fixtureBase}/comfy-nvidia.7z`,
+    AGNES_LOCALGEN_COMFY_URLS_NVIDIA: `${fixtureBase}/slow-nvidia.7z,${fixtureBase}/fast-nvidia.7z`,
     AGNES_LOCALGEN_COMFY_URL_INTEL: `${fixtureBase}/comfy-intel.7z`,
     AGNES_LOCALGEN_MODEL_BASE: `${fixtureBase}/models`,
     AGNES_LOCALGEN_7Z: fake7z,
@@ -283,11 +296,14 @@ try {
   const archivePath = join(dataDir, 'localgen', 'downloads', 'ComfyUI_windows_portable_nvidia.7z')
   check('ComfyUI 便携包下载到 dataRoot/localgen/downloads（夹具字节完整）', existsSync(archivePath) && readFileSync(archivePath).equals(archiveNvidia), archivePath)
   check('大文件下载走 4 连接分段并行（夹具收到 Range 分段请求）', rangeCalls >= 4, `rangeCalls=${rangeCalls}`)
+  check('多源下载先测速选最快源（慢源仅用于测速）', fastHits >= 1 && slowHits === 1, `slowHits=${slowHits} fastHits=${fastHits}`)
   const portableRoot = join(dataDir, 'localgen', 'install', 'ComfyUI_windows_portable')
   check('解压出便携版结构（python_embeded + ComfyUI/main.py）', existsSync(join(portableRoot, 'python_embeded', 'python')) && existsSync(join(portableRoot, 'ComfyUI', 'main.py')), portableRoot)
   const modelBase = join(portableRoot, 'ComfyUI', 'models')
   check('FLUX.2 Klein 4B 三个文件落到 ComfyUI/models 对应目录', ['diffusion_models/flux-2-klein-4b.safetensors', 'text_encoders/qwen_3_4b.safetensors', 'vae/flux2-vae.safetensors'].every((p) => existsSync(join(modelBase, p)) && readFileSync(join(modelBase, p), 'utf8').startsWith('MOCK-MODEL:flux2-klein-4b/')), readdirSync(modelBase).join(','))
-  const st1 = await call('GET', api('localgen/state'))
+  // 1.9.4：waitJob 轮询 state 可能把「启动中 false」写进 1.5s 的 reachableCache；等缓存过期后再断言
+  let st1 = await call('GET', api('localgen/state'))
+  for (let i = 0; i < 20 && st1.data?.runtime?.reachable !== true; i++) { await sleep(200); st1 = await call('GET', api('localgen/state')) }
   check('状态：portable 指向解压目录，runtime 运行且可达', st1.data?.portable?.root === portableRoot && st1.data?.runtime?.running === true && st1.data?.runtime?.reachable === true, JSON.stringify({ portable: st1.data?.portable, runtime: st1.data?.runtime }).slice(0, 300))
   const comfyCfg = JSON.parse(readFileSync(join(dataDir, 'comfyui', 'config.json'), 'utf8'))
   check('ComfyUI 配置已写入本机地址（http://127.0.0.1:<port>）', /^http:\/\/127\.0\.0\.1:\d+$/.test(comfyCfg.baseUrl) && comfyCfg.baseUrl === st1.data?.comfy?.baseUrl, JSON.stringify(comfyCfg))

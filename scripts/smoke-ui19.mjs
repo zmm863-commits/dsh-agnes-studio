@@ -119,7 +119,7 @@ check('随包 7zr.exe（存在且是 PE 可执行）+ 许可文件 + NOTICE 归�
 check('package files 含 vendor（7zr 随 npm 包发布）', Array.isArray(pkg.files) && pkg.files.includes('vendor'))
 check('client 构建产物含本地生图一键准备 UI 标记', built.includes('data-agnes-localgen-section') && built.includes('一键准备（ComfyUI + 推荐模型）') && built.includes('data-agnes-comfy-download') && built.includes('comfyui:local-'))
 check('host 构建产物含 localgen 路由 / 预设 / workflow', hostBuilt.includes('/agnes-studio/api/localgen') && hostBuilt.includes('localgen') && hostBuilt.includes('Flux2Scheduler') && hostBuilt.includes('LoraLoader'))
-check('版本 1.9.3：package / asset-meta / release-history 同步', pkg.version === '1.9.3' && read('src/asset-meta.ts').includes("PLUGIN_VERSION = '1.9.3'") && read('src/client/release-history.ts').includes("version: '1.9.3'"))
+check('版本 1.9.4：package / asset-meta / release-history 同步', pkg.version === '1.9.4' && read('src/asset-meta.ts').includes("PLUGIN_VERSION = '1.9.4'") && read('src/client/release-history.ts').includes("version: '1.9.4'"))
 check('1.9.1：提示词专家 / VPT / 画布改用宿主过滤后的 textModels（只含已配置厂商），不再传全量常量',
   /const \[textModels, setTextModels\]/.test(panel) && /setTextModels\(models\.text\)/.test(panel)
   && /createElement\(PromptExpertPanel, \{\s*textModels,/.test(panel) && /createElement\(VptPanel, \{ textModels \}\)/.test(panel)
@@ -151,6 +151,18 @@ check('1.9.2：下载进度显示实时速度/剩余时间；Windows 便携包�
   && /function jobProgressWriter/.test(lgEngine) && read('src/client/model-config-panel.tsx').includes('约剩 {0}')
   && lgEngine.includes('https://gh-proxy.org/') && lgEngine.includes('https://ghproxy.net/')
   && lgEngine.includes('windowsArchiveSources'))
+check('1.9.4：Windows 便携包新增 gh.2i.gs 加速源 + 多源测试覆盖（AGNES_LOCALGEN_COMFY_URLS）',
+  lgEngine.includes('https://gh.2i.gs/') && /gh\.2i\.gs（GitHub 加速）/.test(lgEngine)
+  && /AGNES_LOCALGEN_COMFY_URLS_\$\{platform\.toUpperCase\(\)\}/.test(lgEngine)
+  && read('scripts/smoke-190-host.mjs').includes('AGNES_LOCALGEN_COMFY_URLS_NVIDIA') && read('scripts/smoke-190-host.mjs').includes('多源下载先测速选最快源'))
+check('1.9.4：大文件多源下载前并发测速并按速度排序（≥256MB，读 256KB / 1.5s 后 cancel）',
+  /const SOURCE_PROBE_MIN_BYTES = 256 \* 1024 \* 1024/.test(lgEngine) && /const SOURCE_PROBE_BYTES = 256 \* 1024/.test(lgEngine)
+  && /const SOURCE_PROBE_TIMEOUT_MS = 1_500/.test(lgEngine) && /async function measureSourceSpeed/.test(lgEngine)
+  && /async function rankSourcesBySpeed/.test(lgEngine) && /reader\.cancel\(\)/.test(lgEngine)
+  && /expectedBytes >= SOURCE_PROBE_MIN_BYTES && urls\.length > 1/.test(lgEngine) && /await rankSourcesBySpeed\(urls, signal\)/.test(lgEngine))
+check('1.9.4：下载前测速排序保留 4 连接分段/续传/换源；gh.2i.gs 作默认首选源',
+  /candidates\[urlIndex\]/.test(lgEngine) && /cleanupParallelParts\(dest\)/.test(lgEngine)
+  && /\{ label: 'gh\.2i\.gs（GitHub 加速）', url: `https:\/\/gh\.2i\.gs\/\$\{def\.downloadUrl\}` \}/.test(lgEngine))
 check('测试脚本与 CI 纳入 1.9.0：smoke-ui19 / smoke-190-host / e2e-190', existsSync(join(root, 'scripts', 'smoke-ui19.mjs')) && existsSync(join(root, 'scripts', 'smoke-190-host.mjs')) && existsSync(join(root, 'scripts', 'e2e-190.mjs')))
 
 // ── E2. 实验性功能标注（2027-01-01 发布要求）────────────────────────────────

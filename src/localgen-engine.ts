@@ -563,6 +563,61 @@ async function downloadOne(
   renameSync(part, dest)
 }
 
+/** 大文件多源下载前测速：阈值（≥256MB 且多源才测）、单源最多读 256KB / 1.5 秒。 */
+const SOURCE_PROBE_MIN_BYTES = 256 * 1024 * 1024
+const SOURCE_PROBE_BYTES = 256 * 1024
+const SOURCE_PROBE_TIMEOUT_MS = 1_500
+
+/** 保守测速：只读取前 256KB 或 1.5 秒（先到先停并 cancel body），返回字节/秒；失败/HTML 返回 0。 */
+async function measureSourceSpeed(url: string, signal: AbortSignal): Promise<number> {
+  if (signal.aborted) return 0
+  const ac = new AbortController()
+  const onOuterAbort = (): void => ac.abort()
+  signal.addEventListener('abort', onOuterAbort, { once: true })
+  const timer = setTimeout(() => ac.abort(), SOURCE_PROBE_TIMEOUT_MS)
+  const started = Date.now()
+  let bytes = 0
+  try {
+    const resp = await fetch(url, {
+      headers: { 'User-Agent': 'curl/8.11.1', Accept: '*/*' }, redirect: 'follow', signal: ac.signal,
+    })
+    if (!resp.ok) {
+      try { await resp.body?.cancel() } catch { /* ignore */ }
+      return 0
+    }
+    const contentType = (resp.headers.get('content-type') ?? '').toLowerCase()
+    if (contentType.includes('text/html') || resp.body === null) {
+      try { await resp.body?.cancel() } catch { /* ignore */ }
+      return 0
+    }
+    const reader = resp.body.getReader()
+    while (bytes < SOURCE_PROBE_BYTES) {
+      const { done, value } = await reader.read()
+      if (done) break
+      bytes += value.length
+    }
+    try { await reader.cancel() } catch { /* ignore */ }
+  } catch {
+    // 超时 / 取消 / 网络错误：已读到的字节照算（可能为 0）
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', onOuterAbort)
+  }
+  const elapsed = Math.max(0.05, (Date.now() - started) / 1000)
+  return bytes > 0 ? bytes / elapsed : 0
+}
+
+/** 并发测速所有源并按速度降序稳定排序；全失败/全 0 保持原顺序。 */
+async function rankSourcesBySpeed<T extends { url: string }>(urls: T[], signal: AbortSignal): Promise<T[]> {
+  if (urls.length <= 1) return urls
+  const measured = await Promise.all(urls.map(async (item, index) => ({
+    item, index, bps: await measureSourceSpeed(item.url, signal),
+  })))
+  if (signal.aborted) return urls
+  measured.sort((a, b) => (b.bps - a.bps) || (a.index - b.index))
+  return measured.map(entry => entry.item)
+}
+
 /** 依次尝试每个国内源；都失败时抛出汇总错误。 */
 /** 可退避重试的下载错误：限流 429、服务端 5xx、网络抖动（换源前先原地重试，.part 会续传）。 */
 function isRetryableDownloadError(message: string): boolean {
@@ -577,9 +632,13 @@ async function downloadWithFallback(
   expectedBytes = 0,
 ): Promise<void> {
   if (urls.length === 0) throw new Error('没有可用的下载地址')
+  // 1.9.4：大文件多源先并发测速，最快源排最前（避免官方源 21KB/s 不断流就永远不换源）
+  const candidates = expectedBytes >= SOURCE_PROBE_MIN_BYTES && urls.length > 1
+    ? await rankSourcesBySpeed(urls, signal)
+    : urls
   const errors: string[] = []
-  for (let urlIndex = 0; urlIndex < urls.length; urlIndex++) {
-    const item = urls[urlIndex]!
+  for (let urlIndex = 0; urlIndex < candidates.length; urlIndex++) {
+    const item = candidates[urlIndex]!
     // 换源时不复用上一个源的分片，避免不同镜像内容/大小不一致；单连接 .part 续传仍保留
     if (urlIndex > 0) cleanupParallelParts(dest)
     // 每个源最多 4 次（首次 + 3 次退避重试：3s / 12s / 27s）；429 限流与 5xx 往往稍等即可恢复
@@ -776,11 +835,20 @@ function platformDef(platform: WindowsPlatform): { downloadUrl: string; archiveN
   return { downloadUrl: override !== '' ? override : def.downloadUrl, archiveName: def.archiveName, downloadSizeMB: def.downloadSizeMB }
 }
 
-/** Windows 便携包下载源：GitHub 官方优先，失败/超时换国内 GitHub 加速镜像（1.9.2）。 */
+/**
+ * Windows 便携包下载源（1.9.4）：gh.2i.gs 国内加速 + GitHub 官方 + 其它加速镜像。
+ * 顺序只是起点——大文件下载前会并发测速、按真实速度重排，避免「GitHub 官方能连但只有 21KB/s」
+ * 时一直卡在慢源上（1.9.2 的教训）。测试可用 AGNES_LOCALGEN_COMFY_URLS_<PLATFORM> 提供多源。
+ */
 function windowsArchiveSources(platform: WindowsPlatform, def: { downloadUrl: string }): Array<{ label: string; url: string }> {
+  const listOverride = process.env[`AGNES_LOCALGEN_COMFY_URLS_${platform.toUpperCase()}`]?.trim() ?? ''
+  if (listOverride !== '') {
+    return listOverride.split(',').map((url, index) => ({ label: `fixture-${index + 1}`, url: url.trim() })).filter(item => item.url !== '')
+  }
   const override = process.env[`AGNES_LOCALGEN_COMFY_URL_${platform.toUpperCase()}`]?.trim() ?? ''
   if (override !== '') return [{ label: 'fixture', url: override }]
   return [
+    { label: 'gh.2i.gs（GitHub 加速）', url: `https://gh.2i.gs/${def.downloadUrl}` },
     { label: 'GitHub 官方', url: def.downloadUrl },
     { label: 'gh-proxy（GitHub 加速）', url: `https://gh-proxy.org/${def.downloadUrl}` },
     { label: 'gh-proxy.com（GitHub 加速）', url: `https://gh-proxy.com/${def.downloadUrl}` },

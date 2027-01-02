@@ -98,6 +98,19 @@ dsh plugin --profile web add dsh-agnes-studio
 |---|---|
 | ![📕 封面](screenshots/13-cover.png) | ![✨ 提示词](screenshots/14-prompt.png) |
 
+### 1.9.4 修复：Windows 便携包下载慢（自动测速选最快源）
+
+- 现象：另一台 Windows 机器升级到 1.9.3 后，下载「Intel 便携版（约 1.3GB）」只有 **21 KB/s**，预计剩余 16 小时。
+- 根因：1.9.2 加了镜像，但源顺序仍是 GitHub 官方优先；下载器只在报错/超时时换源，**慢但没断**的官方源会一直占着（21KB/s）。
+- 修复：
+  - 新增 `gh.2i.gs` GitHub 加速源（本机实测约 10MB/s；完整 Intel 便携包 `1,403,003,776` 字节、SHA256 `85404bb9242ed73f56c0eef7eb67f766433632744ecd93bfbb4789f6a146bbc7` 与官方 Release 摘要一致）。
+  - **大文件（≥256MB）多源下载前先并发测速**：每个源最多读 256KB / 1.5 秒（随后 cancel），按真实速度从快到慢排序再下载；GitHub 官方 21KB/s 时会被 gh.2i.gs 取代。
+  - 默认源顺序：`gh.2i.gs` → GitHub 官方 → gh-proxy.org → gh-proxy.com → ghproxy.net；实际以测速结果为准。
+- 手动绕过（1.9.3 及以前）：在另一台机器取消下载，用浏览器/下载器下载  
+  `https://gh.2i.gs/https://github.com/Comfy-Org/ComfyUI/releases/latest/download/ComfyUI_windows_portable_intel.7z`  
+  把完整文件放到数据目录 `agnes-studio/localgen/downloads/ComfyUI_windows_portable_intel.7z`（NVIDIA 版文件名 `ComfyUI_windows_portable_nvidia.7z`），再点「一键准备」——已有安装包会跳过下载直接解压。
+- 测试：`smoke-190-host` 多源夹具（慢源 1KB 后挂住 / 快源正常）验证会选快源；smoke-ui19 增至 55 项。
+
 ### 1.9.3 修复：侧栏「工作区」标题栏快捷入口位置
 
 - 修复侧栏「工作区」标题栏里的场记板按钮被固定到窗口正中央的问题（issue #10）：面板根节点的定位 / 网格 / 窄屏全屏规则改用 `:where(.agnes-root)` 限定到真正的面板根，不再误命中侧栏快捷按钮。
